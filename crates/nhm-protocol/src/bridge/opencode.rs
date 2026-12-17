@@ -402,6 +402,7 @@ mod tests {
         assert_eq!(standalone.len(), 1);
         assert!(standalone[0].command.contains("--client antigravity"));
 
+        let _ = fs::remove_file(claude.join("settings.json"));
         assert!(
             fs::write(
                 claude.join("settings.local.json"),
