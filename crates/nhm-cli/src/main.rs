@@ -540,40 +540,43 @@ fn main() -> ExitCode {
         }
         Some(Commands::RunTestsGuarded(a)) => {
             let _ = (a.idle_timeout_seconds, a.heartbeat_seconds, a.max_memory_mb);
-            let mut arguments = Vec::new();
-            if !a.arguments_json.trim().is_empty() {
-                match serde_json::from_str::<Vec<String>>(&a.arguments_json) {
-                    Ok(parsed) => arguments.extend(parsed),
-                    Err(e) => {
-                        eprintln!("Invalid --arguments-json array: {e}");
-                        return 1;
-                    }
-                }
-            }
-            arguments.extend(a.arguments);
-            match run_tests_guarded(&GuardedRunRequest {
-                file_path: a.file_path,
-                arguments,
-                working_directory: a.working_directory,
-                timeout_seconds: a.timeout_seconds,
-                project_fingerprint: a.project_fingerprint,
-                run_id: a.run_id,
-                result_path: a.result_path,
-                max_workers: a.max_workers,
-                suite_label: a.suite_label,
-            }) {
-                Ok(rep) => {
-                    if !rep.stdout.is_empty() {
-                        print!("{}", rep.stdout);
-                    }
-                    if !rep.stderr.is_empty() {
-                        eprint!("{}", rep.stderr);
-                    }
-                    rep.exit_code
-                }
+            let parsed_json = if a.arguments_json.trim().is_empty() {
+                Ok(Vec::new())
+            } else {
+                serde_json::from_str::<Vec<String>>(&a.arguments_json)
+            };
+            match parsed_json {
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("Invalid --arguments-json array: {e}");
                     1
+                }
+                Ok(mut arguments) => {
+                    arguments.extend(a.arguments);
+                    match run_tests_guarded(&GuardedRunRequest {
+                        file_path: a.file_path,
+                        arguments,
+                        working_directory: a.working_directory,
+                        timeout_seconds: a.timeout_seconds,
+                        project_fingerprint: a.project_fingerprint,
+                        run_id: a.run_id,
+                        result_path: a.result_path,
+                        max_workers: a.max_workers,
+                        suite_label: a.suite_label,
+                    }) {
+                        Ok(rep) => {
+                            if !rep.stdout.is_empty() {
+                                print!("{}", rep.stdout);
+                            }
+                            if !rep.stderr.is_empty() {
+                                eprint!("{}", rep.stderr);
+                            }
+                            rep.exit_code
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            1
+                        }
+                    }
                 }
             }
         }
