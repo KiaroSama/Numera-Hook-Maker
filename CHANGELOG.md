@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.0.2] - 2026-12-18
+
+### Fixed
+- Restricted `cleanup_project_legacy_hook_dirs` strictly to built-in `HOOK_CATALOG` subdirectories and top-level legacy helper files inside `Hook-Maker/` / `Numera-Hook-Maker/`, ensuring custom project-specific hooks placed under `Hook-Maker/` are never deleted during installs or `update-fleet` sweeps.
+- Added explicit `--old-root --new-root` registry fallback in `relocate` CLI when the old directory still exists on disk as an empty/ghost folder.
+
 ## [2.0.1] - 2026-12-18
 
 ### Fixed
