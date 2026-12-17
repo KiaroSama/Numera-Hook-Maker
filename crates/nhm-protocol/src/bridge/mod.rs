@@ -560,6 +560,6 @@ pub fn translate_claude_results_to_antigravity(
 
 pub mod opencode;
 pub use opencode::{
-    collect_upstream_claude_handlers, translate_claude_results_to_opencode,
-    translate_opencode_to_claude,
+    collect_bridge_handlers, collect_upstream_claude_handlers,
+    translate_claude_results_to_opencode, translate_opencode_to_claude,
 };

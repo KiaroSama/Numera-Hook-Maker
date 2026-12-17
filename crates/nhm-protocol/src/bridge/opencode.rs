@@ -183,6 +183,63 @@ fn read_json_safe(path: &Path) -> Option<Value> {
     serde_json::from_str::<Value>(raw.trim_start_matches('\u{FEFF}')).ok()
 }
 
+fn collect_handlers_from_cfg(
+    cfg: &Value,
+    claude_event: &str,
+    match_target: &str,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<ClaudeHandlerSpec>,
+) {
+    let Some(entries) = cfg
+        .get("hooks")
+        .and_then(|h| h.get(claude_event))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for entry in entries {
+        let Some(entry_obj) = entry.as_object() else {
+            continue;
+        };
+        if let Some(matcher) = entry_obj.get("matcher").and_then(Value::as_str)
+            && !matcher.trim().is_empty()
+            && !Regex::new(matcher).is_ok_and(|re| re.is_match(match_target))
+        {
+            continue;
+        }
+        let nested: Vec<&Value> = match entry_obj.get("hooks").and_then(Value::as_array) {
+            Some(arr) => arr.iter().collect(),
+            None => vec![entry],
+        };
+        for h in nested {
+            if h.get("type").and_then(Value::as_str) != Some("command") {
+                continue;
+            }
+            let Some(cmd) = h.get("command").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if cmd.is_empty() {
+                continue;
+            }
+            let dedupe_key = cmd
+                .replace("--client antigravity", "--client claude")
+                .replace("--client opencode", "--client claude");
+            if !seen.insert(dedupe_key) {
+                continue;
+            }
+            let timeout_sec = h
+                .get("timeout")
+                .and_then(Value::as_u64)
+                .filter(|&t| t > 0)
+                .unwrap_or(DEFAULT_HANDLER_TIMEOUT_SEC);
+            out.push(ClaudeHandlerSpec {
+                command: cmd.to_owned(),
+                timeout_sec,
+            });
+        }
+    }
+}
+
 /// Collects matching command hook handlers from `.claude/settings.json` and
 /// `.claude/settings.local.json`, respecting `disableAllHooks: true`, regex `matcher`
 /// filtering, and exact command deduplication.
@@ -191,65 +248,54 @@ pub fn collect_upstream_claude_handlers(
     claude_event: &str,
     match_target: &str,
 ) -> Vec<ClaudeHandlerSpec> {
+    collect_bridge_handlers(project_root, "", claude_event, match_target)
+}
+
+/// Collects matching command hook handlers for an Antigravity or OpenCode bridge from both
+/// `.claude/settings*.json` (when not disabled) and the standalone client manifest
+/// (`.agents/numera-hooks.json` or `.opencode/numera-hooks.json`), deduplicating normalized
+/// commands so `All` installs never double-execute hooks while standalone installs work
+/// without any `.claude/` directory.
+pub fn collect_bridge_handlers(
+    project_root: &Path,
+    client_name: &str,
+    claude_event: &str,
+    match_target: &str,
+) -> Vec<ClaudeHandlerSpec> {
     let claude_dir = project_root.join(".claude");
     let base_cfg = read_json_safe(&claude_dir.join("settings.json"));
     let local_cfg = read_json_safe(&claude_dir.join("settings.local.json"));
 
-    if [&base_cfg, &local_cfg].iter().any(|cfg| {
+    let claude_disabled = [&base_cfg, &local_cfg].iter().any(|cfg| {
         cfg.as_ref()
             .and_then(|v| v.get("disableAllHooks"))
             .and_then(Value::as_bool)
             == Some(true)
-    }) {
-        return Vec::new();
-    }
+    });
 
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for cfg in [base_cfg, local_cfg].into_iter().flatten() {
-        let Some(entries) = cfg
-            .get("hooks")
-            .and_then(|h| h.get(claude_event))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        for entry in entries {
-            let Some(entry_obj) = entry.as_object() else {
-                continue;
-            };
-            if let Some(matcher) = entry_obj.get("matcher").and_then(Value::as_str)
-                && !matcher.trim().is_empty()
-                && !Regex::new(matcher).is_ok_and(|re| re.is_match(match_target))
-            {
-                continue;
-            }
-            let nested: Vec<&Value> = match entry_obj.get("hooks").and_then(Value::as_array) {
-                Some(arr) => arr.iter().collect(),
-                None => vec![entry],
-            };
-            for h in nested {
-                if h.get("type").and_then(Value::as_str) != Some("command") {
-                    continue;
-                }
-                let Some(cmd) = h.get("command").and_then(Value::as_str).map(str::trim) else {
-                    continue;
-                };
-                if cmd.is_empty() || !seen.insert(cmd.to_owned()) {
-                    continue;
-                }
-                let timeout_sec = h
-                    .get("timeout")
-                    .and_then(Value::as_u64)
-                    .filter(|&t| t > 0)
-                    .unwrap_or(DEFAULT_HANDLER_TIMEOUT_SEC);
-                out.push(ClaudeHandlerSpec {
-                    command: cmd.to_owned(),
-                    timeout_sec,
-                });
-            }
+    if !claude_disabled {
+        for cfg in [base_cfg, local_cfg].into_iter().flatten() {
+            collect_handlers_from_cfg(&cfg, claude_event, match_target, &mut seen, &mut out);
         }
     }
+
+    let standalone_path = if client_name.eq_ignore_ascii_case("antigravity") {
+        Some(project_root.join(".agents").join("numera-hooks.json"))
+    } else if client_name.eq_ignore_ascii_case("opencode") {
+        Some(project_root.join(".opencode").join("numera-hooks.json"))
+    } else {
+        None
+    };
+
+    if let Some(sp) = standalone_path
+        && let Some(cfg) = read_json_safe(&sp)
+        && cfg.get("disableAllHooks").and_then(Value::as_bool) != Some(true)
+    {
+        collect_handlers_from_cfg(&cfg, claude_event, match_target, &mut seen, &mut out);
+    }
+
     out
 }
 
@@ -340,6 +386,31 @@ mod tests {
             .is_ok()
         );
         assert!(collect_upstream_claude_handlers(&base, "PreToolUse", "Bash").is_empty());
+
+        // Standalone Antigravity manifest still resolves even when Claude hooks are disabled,
+        // and deduplicates normalized --client commands when both are active.
+        let agents_dir = base.join(".agents");
+        assert!(fs::create_dir_all(&agents_dir).is_ok());
+        assert!(
+            fs::write(
+                agents_dir.join("numera-hooks.json"),
+                r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"nhm\" hook Guard --client antigravity","timeout":15}]}]}}"#
+            )
+            .is_ok()
+        );
+        let standalone = collect_bridge_handlers(&base, "antigravity", "PreToolUse", "Bash");
+        assert_eq!(standalone.len(), 1);
+        assert!(standalone[0].command.contains("--client antigravity"));
+
+        assert!(
+            fs::write(
+                claude.join("settings.local.json"),
+                r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"nhm\" hook Guard --client claude","timeout":15}]}]}}"#
+            )
+            .is_ok()
+        );
+        let merged = collect_bridge_handlers(&base, "antigravity", "PreToolUse", "Bash");
+        assert_eq!(merged.len(), 1);
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -79,7 +79,10 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
         }
         if item.record.scope == "project" && Path::new(&item.record.target_project_root).is_dir() {
             reachable_project_roots.insert(item.record.target_project_root.clone());
-            if item.record.clients.contains_key("claude") {
+            if item.record.clients.contains_key("claude")
+                || item.record.clients.contains_key("antigravity")
+                || item.record.clients.contains_key("opencode")
+            {
                 claude_project_roots.insert(item.record.target_project_root.clone());
             }
         }

@@ -314,7 +314,9 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
     }
 
     if scope == "project"
-        && subrecords.contains_key("claude")
+        && (subrecords.contains_key("claude")
+            || subrecords.contains_key("antigravity")
+            || subrecords.contains_key("opencode"))
         && let Ok(bridge_rep) =
             sync_project_upstream_bridges(Path::new(&project_root), &binary_path)
         && (bridge_rep.antigravity_written || bridge_rep.opencode_written)

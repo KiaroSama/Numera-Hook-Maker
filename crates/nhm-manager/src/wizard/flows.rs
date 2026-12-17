@@ -281,7 +281,9 @@ fn run_sync_group_install<R: BufRead, W: Write>(
     let Some(roots) = prompt_project_roots(reader, writer, 2)? else {
         return Ok(());
     };
-    let clients = prompt_clients(reader, writer)?;
+    let Some(clients) = prompt_clients(reader, writer)? else {
+        return Ok(());
+    };
     if no_install {
         write_note_line("Dry run (-NoInstall): sync group changes skipped.");
         return Ok(());
@@ -372,7 +374,9 @@ fn install_selected_hooks<R: BufRead, W: Write>(
     no_install: bool,
     backup_stamp: &str,
 ) -> Result<(), &'static str> {
-    let clients = prompt_clients(reader, writer)?;
+    let Some(clients) = prompt_clients(reader, writer)? else {
+        return Ok(());
+    };
     let Some(targets) = prompt_project_roots(reader, writer, 1)? else {
         return Ok(());
     };
@@ -495,24 +499,70 @@ fn run_install_from_config<R: BufRead, W: Write>(
     Ok(())
 }
 
+/// Parses the 1-5 target client menu selection supporting single numbers, comma lists (`2,4`),
+/// ranges (`2-5`), mixed expressions (`2,4-5`), `1`/`All`/Enter (all 4 clients), and `0` (back).
+pub fn parse_client_menu_selection(raw: &str) -> Result<Option<Vec<String>>, String> {
+    let trimmed = raw.trim();
+    let effective = if trimmed.is_empty() { "1" } else { trimmed };
+    let sel = parse_menu_selection(effective, 5)?;
+    if sel.is_cancel() {
+        return Ok(None);
+    }
+    let indices = sel.indices();
+    if indices.contains(&1) {
+        return Ok(Some(vec![
+            "claude".to_owned(),
+            "codex".to_owned(),
+            "antigravity".to_owned(),
+            "opencode".to_owned(),
+        ]));
+    }
+    let mut out = Vec::new();
+    for &idx in indices {
+        let cid = match idx {
+            2 => "claude",
+            3 => "codex",
+            4 => "antigravity",
+            5 => "opencode",
+            _ => continue,
+        };
+        if !out.iter().any(|existing: &String| existing == cid) {
+            out.push(cid.to_owned());
+        }
+    }
+    if out.is_empty() {
+        return Err(
+            "Select at least one client (1-5, e.g. 2,4 or 2-5, Enter=All, 0=back).".to_owned(),
+        );
+    }
+    Ok(Some(out))
+}
+
 fn prompt_clients<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
-) -> Result<Vec<String>, &'static str> {
-    write_menu_title(
-        "Target AI clients (Claude installs also manage Antigravity/OpenCode bridges):",
+) -> Result<Option<Vec<String>>, &'static str> {
+    write_menu_title("Target AI clients:");
+    write_menu_line(
+        1,
+        "All",
+        "(Claude + Codex + Antigravity + OpenCode - default)",
     );
-    write_menu_line(1, "Claude + Codex", "(default)");
-    write_menu_line(2, "Claude only", "");
-    write_menu_line(3, "Codex only", "");
+    write_menu_line(2, "Claude", "");
+    write_menu_line(3, "Codex", "");
+    write_menu_line(4, "Antigravity", "");
+    write_menu_line(5, "OpenCode", "");
     loop {
-        let prompt = format_question_prompt("Select client(s)", Some("1-3"), Some("1"), false);
+        let prompt = format_question_prompt(
+            "Select client(s)",
+            Some("number, list, or range, e.g. 2,4 or 2-5"),
+            Some("1"),
+            false,
+        );
         let raw = read_answer(reader, writer, &prompt)?;
-        match raw.as_str() {
-            "" | "1" => return Ok(vec!["claude".to_owned(), "codex".to_owned()]),
-            "2" => return Ok(vec!["claude".to_owned()]),
-            "3" => return Ok(vec!["codex".to_owned()]),
-            _ => write_error_line("Enter 1, 2, or 3."),
+        match parse_client_menu_selection(&raw) {
+            Ok(clients) => return Ok(clients),
+            Err(e) => write_error_line(&e),
         }
     }
 }
@@ -671,4 +721,57 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_client_menu_selection;
+
+    #[test]
+    fn parses_all_single_list_range_and_cancel_client_selections() {
+        let all = vec![
+            "claude".to_owned(),
+            "codex".to_owned(),
+            "antigravity".to_owned(),
+            "opencode".to_owned(),
+        ];
+        assert_eq!(parse_client_menu_selection(""), Ok(Some(all.clone())));
+        assert_eq!(parse_client_menu_selection("1"), Ok(Some(all.clone())));
+        assert_eq!(parse_client_menu_selection("All"), Ok(Some(all.clone())));
+        assert_eq!(parse_client_menu_selection("1,4"), Ok(Some(all)));
+        assert_eq!(
+            parse_client_menu_selection("2"),
+            Ok(Some(vec!["claude".to_owned()]))
+        );
+        assert_eq!(
+            parse_client_menu_selection("4"),
+            Ok(Some(vec!["antigravity".to_owned()]))
+        );
+        assert_eq!(
+            parse_client_menu_selection("5"),
+            Ok(Some(vec!["opencode".to_owned()]))
+        );
+        assert_eq!(
+            parse_client_menu_selection("2,4"),
+            Ok(Some(vec!["claude".to_owned(), "antigravity".to_owned()]))
+        );
+        assert_eq!(
+            parse_client_menu_selection("3-5"),
+            Ok(Some(vec![
+                "codex".to_owned(),
+                "antigravity".to_owned(),
+                "opencode".to_owned()
+            ]))
+        );
+        assert_eq!(
+            parse_client_menu_selection("2,4-5"),
+            Ok(Some(vec![
+                "claude".to_owned(),
+                "antigravity".to_owned(),
+                "opencode".to_owned()
+            ]))
+        );
+        assert_eq!(parse_client_menu_selection("0"), Ok(None));
+        assert!(parse_client_menu_selection("6").is_err());
+    }
 }

@@ -100,15 +100,21 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
         }
     }
 
-    let missing_bridges = if record.scope == "project" && record.clients.contains_key("claude") {
+    let missing_bridges = if record.scope == "project" {
         let proj = Path::new(&record.target_project_root);
-        !proj.join(".agents").join("hooks.json").is_file()
-            || !proj
+        let needs_agy =
+            record.clients.contains_key("claude") || record.clients.contains_key("antigravity");
+        let needs_oc =
+            record.clients.contains_key("claude") || record.clients.contains_key("opencode");
+        let agy_missing = needs_agy && !proj.join(".agents").join("hooks.json").is_file();
+        let oc_missing = needs_oc
+            && !proj
                 .join(".opencode")
                 .join("plugins")
                 .join("numera-hook-maker-bridge")
                 .join("index.js")
-                .is_file()
+                .is_file();
+        agy_missing || oc_missing
     } else {
         false
     };

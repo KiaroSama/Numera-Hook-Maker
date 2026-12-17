@@ -5,10 +5,13 @@
 //! has active Claude hooks, forwarding to `Numera Hook Maker bridge <client>` so
 //! global dispatchers defer cleanly with zero double execution and zero dropped hooks.
 
-use crate::installer::settings::{project_has_active_claude_hooks, read_or_create_settings_object};
+use crate::installer::settings::{
+    project_has_active_claude_hooks, project_has_active_client_hooks,
+    read_or_create_settings_object,
+};
 use nhm_core::json_io::write_json_file_atomic;
 use nhm_protocol::bridge::{
-    ClaudeHookExecutionResult, collect_upstream_claude_handlers, translate_antigravity_to_claude,
+    ClaudeHookExecutionResult, collect_bridge_handlers, translate_antigravity_to_claude,
     translate_claude_results_to_antigravity, translate_claude_results_to_opencode,
     translate_opencode_to_claude,
 };
@@ -30,20 +33,25 @@ pub struct BridgeSyncReport {
 }
 
 /// Syncs `.agents/hooks.json` and `.opencode/plugins/numera-hook-maker-bridge/`
-/// based on whether the project has active Claude hooks registered.
+/// based on whether the project has active Claude hooks or standalone Antigravity/OpenCode hooks.
 pub fn sync_project_upstream_bridges(
     project_root: &Path,
     binary_path: &str,
 ) -> Result<BridgeSyncReport, String> {
-    let active = project_has_active_claude_hooks(project_root);
+    let claude_active = project_has_active_claude_hooks(project_root);
+    let agy_active = claude_active || project_has_active_client_hooks(project_root, "antigravity");
+    let oc_active = claude_active || project_has_active_client_hooks(project_root, "opencode");
     let mut report = BridgeSyncReport::default();
-    if active {
+    if agy_active {
         write_antigravity_bridge(project_root, binary_path)?;
         report.antigravity_written = true;
+    } else {
+        report.antigravity_removed = remove_antigravity_bridge_if_unused(project_root)?;
+    }
+    if oc_active {
         write_opencode_bridge(project_root, binary_path)?;
         report.opencode_written = true;
     } else {
-        report.antigravity_removed = remove_antigravity_bridge_if_unused(project_root)?;
         report.opencode_removed = remove_opencode_bridge_if_unused(project_root)?;
     }
     Ok(report)
@@ -309,8 +317,9 @@ pub fn execute_upstream_bridge_event(client_name: &str, stdin_raw: &str) -> Stri
         }
         let mut boundary_val = call.payload.clone();
         nhm_protocol::task_identity::register_user_task_boundary(&mut boundary_val);
-        let handlers = collect_upstream_claude_handlers(
+        let handlers = collect_bridge_handlers(
             &candidate_cwd,
+            "antigravity",
             &call.claude_event,
             &call.match_target,
         );
@@ -330,8 +339,9 @@ pub fn execute_upstream_bridge_event(client_name: &str, stdin_raw: &str) -> Stri
         };
         let mut boundary_val = call.payload.clone();
         nhm_protocol::task_identity::register_user_task_boundary(&mut boundary_val);
-        let handlers = collect_upstream_claude_handlers(
+        let handlers = collect_bridge_handlers(
             &candidate_cwd,
+            "opencode",
             &call.claude_event,
             &call.match_target,
         );

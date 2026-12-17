@@ -7,7 +7,7 @@ use crate::installer::bridges::{
 use crate::installer::native_git::{LEGACY_PRE_PUSH_MARKER, PRE_PUSH_MARKER};
 use crate::installer::settings::{
     backup_settings_file, normalize_client_ids, project_has_active_claude_hooks,
-    prune_event_handlers, read_or_create_settings_object,
+    project_has_active_client_hooks, prune_event_handlers, read_or_create_settings_object,
 };
 use crate::path_canonical::paths_equal_platform;
 use crate::registry::model::{InstallRecord, InstallRegistry, RegistryRecord};
@@ -192,12 +192,27 @@ pub fn uninstall_hook(req: &UninstallRequest) -> UninstallReport {
         );
     }
 
-    // Clean Antigravity + OpenCode upstream bridges when the last Claude hook leaves the project.
+    // Clean Antigravity + OpenCode upstream bridges (and empty standalone manifests) when no hooks remain.
     if record.scope == "project" && !record.target_project_root.is_empty() {
         let proj = Path::new(&record.target_project_root);
-        if !project_has_active_claude_hooks(proj) {
-            let _ = remove_antigravity_bridge_if_unused(proj);
-            let _ = remove_opencode_bridge_if_unused(proj);
+        let claude_active = project_has_active_claude_hooks(proj);
+        if !project_has_active_client_hooks(proj, "antigravity") {
+            let standalone = proj.join(".agents").join("numera-hooks.json");
+            if standalone.is_file() {
+                let _ = fs::remove_file(&standalone);
+            }
+            if !claude_active {
+                let _ = remove_antigravity_bridge_if_unused(proj);
+            }
+        }
+        if !project_has_active_client_hooks(proj, "opencode") {
+            let standalone = proj.join(".opencode").join("numera-hooks.json");
+            if standalone.is_file() {
+                let _ = fs::remove_file(&standalone);
+            }
+            if !claude_active {
+                let _ = remove_opencode_bridge_if_unused(proj);
+            }
         }
     }
 

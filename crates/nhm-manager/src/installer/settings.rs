@@ -356,11 +356,17 @@ pub fn migrate_legacy_user_env(project_root: &Path, client_id: &str, hook_name: 
     }
 }
 
-fn is_obsolete_script_file(path: &Path) -> bool {
+fn is_obsolete_legacy_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return false;
     };
-    if name.contains(".bak-") {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains(".bak-")
+        || matches!(
+            lower.as_str(),
+            ".hookmaker-runtime.json" | "_ci-policy.json" | "sync-hooks.json" | "sync-projects.txt"
+        )
+    {
         return true;
     }
     let ext = path
@@ -377,11 +383,34 @@ fn remove_obsolete_files_in_dir(dir: &Path) -> usize {
     let mut removed = 0usize;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() && is_obsolete_script_file(&p) && fs::remove_file(&p).is_ok() {
+        if p.is_file() && is_obsolete_legacy_file(&p) && fs::remove_file(&p).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+fn remove_duplicate_migrated_env(project_root: &Path, client_id: &str, hook_name: &str) -> usize {
+    let Ok(cap) = get_client_capability(client_id) else {
+        return 0;
+    };
+    let new_env = project_root
+        .join(cap.runtime_relative_root)
+        .join(hook_name)
+        .join(".env");
+    let legacy_env = project_root
+        .join(cap.legacy_runtime_relative_root)
+        .join(hook_name)
+        .join(".env");
+    if new_env.is_file()
+        && legacy_env.is_file()
+        && let (Ok(new_bytes), Ok(old_bytes)) = (fs::read(&new_env), fs::read(&legacy_env))
+        && new_bytes == old_bytes
+        && fs::remove_file(&legacy_env).is_ok()
+    {
+        return 1;
+    }
+    0
 }
 
 fn remove_dir_if_empty(dir: &Path) {
@@ -392,8 +421,9 @@ fn remove_dir_if_empty(dir: &Path) {
     }
 }
 
-/// Removes obsolete legacy `.ps1`/`.cs`/script files for one installed hook after migrating
-/// any user `.env`, without touching `.env`, `.json`, `.log`, or custom sibling hooks.
+/// Removes obsolete legacy script and runtime metadata files for one installed hook after
+/// migrating any user `.env` (and removing the byte-identical legacy `.env` duplicate so
+/// empty `Hook-Maker/` folders disappear completely), without touching custom hooks.
 pub fn cleanup_legacy_hook_scripts(project_root: &Path, client_id: &str, hook_name: &str) -> usize {
     let Ok(cap) = get_client_capability(client_id) else {
         return 0;
@@ -411,7 +441,10 @@ pub fn cleanup_legacy_hook_scripts(project_root: &Path, client_id: &str, hook_na
         removed += remove_obsolete_files_in_dir(base);
         let hook_dir = base.join(hook_name);
         if hook_dir.is_dir() {
-            removed += remove_obsolete_files_in_dir(&hook_dir);
+            removed += cleanup_managed_runtime_root(&hook_dir, false);
+            if base == &legacy_root {
+                removed += remove_duplicate_migrated_env(project_root, client_id, hook_name);
+            }
             remove_dir_if_empty(&hook_dir);
         }
         remove_dir_if_empty(base);
@@ -419,10 +452,10 @@ pub fn cleanup_legacy_hook_scripts(project_root: &Path, client_id: &str, hook_na
     removed
 }
 
-/// Sweeps legacy `Hook-Maker/` and `Numera-Hook-Maker/` runtime script directories across
+/// Sweeps legacy `Hook-Maker/` and `Numera-Hook-Maker/` runtime directories across
 /// Claude and Codex for a project root, migrating `.env` files first and strictly limiting
-/// script deletion to built-in `HOOK_CATALOG` subdirectories plus top-level `_*.ps1`/`*.cs`
-/// helpers so custom project hooks placed under `Hook-Maker/` are never touched.
+/// deletion to built-in `HOOK_CATALOG` subdirectories plus top-level legacy helpers so
+/// empty `Hook-Maker/` folders disappear cleanly while custom hooks are never touched.
 pub fn cleanup_project_legacy_hook_dirs(project_root: &Path) -> usize {
     let mut removed = 0usize;
     for client_id in ["claude", "codex"] {
@@ -441,6 +474,8 @@ pub fn cleanup_project_legacy_hook_dirs(project_root: &Path) -> usize {
                         && find_catalog_entry(hook_name).is_some()
                     {
                         migrate_legacy_user_env(project_root, client_id, hook_name);
+                        removed +=
+                            remove_duplicate_migrated_env(project_root, client_id, hook_name);
                     }
                 }
             }
@@ -479,17 +514,36 @@ pub fn project_has_active_claude_hooks(project_root: &Path) -> bool {
     let local = project_root.join(".claude").join("settings.local.json");
     let shared = project_root.join(".claude").join("settings.json");
     for path in [local, shared] {
-        if let Ok(doc) = read_or_create_settings_object(&path) {
-            if doc.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            if let Some(hooks) = doc.get("hooks").and_then(Value::as_object)
-                && hooks
-                    .values()
-                    .any(|arr| arr.as_array().is_some_and(|a| !a.is_empty()))
-            {
-                return true;
-            }
+        if settings_file_has_active_hooks(&path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns true when a standalone Antigravity or OpenCode manifest has active hooks.
+pub fn project_has_active_client_hooks(project_root: &Path, client_id: &str) -> bool {
+    let path = if client_id.eq_ignore_ascii_case("antigravity") {
+        project_root.join(".agents").join("numera-hooks.json")
+    } else if client_id.eq_ignore_ascii_case("opencode") {
+        project_root.join(".opencode").join("numera-hooks.json")
+    } else {
+        return false;
+    };
+    settings_file_has_active_hooks(&path)
+}
+
+fn settings_file_has_active_hooks(path: &Path) -> bool {
+    if let Ok(doc) = read_or_create_settings_object(path) {
+        if doc.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
+            return false;
+        }
+        if let Some(hooks) = doc.get("hooks").and_then(Value::as_object)
+            && hooks
+                .values()
+                .any(|arr| arr.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            return true;
         }
     }
     false
@@ -585,6 +639,7 @@ mod tests {
         fs::write(legacy_root.join("_hooklib.ps1"), "# lib\n").expect("lib");
         fs::write(legacy_hook.join("Secrets-Check.ps1"), "# hook\n").expect("ps1");
         fs::write(legacy_hook.join("Helper.cs"), "// cs\n").expect("cs");
+        fs::write(legacy_hook.join(".hookmaker-runtime.json"), "{}\n").expect("rt");
         fs::write(legacy_hook.join(".env"), "API_KEY=keep\n").expect("env");
         fs::write(custom_hook.join("Custom.ps1"), "# keep custom\n").expect("custom ps1");
         fs::write(
@@ -594,10 +649,9 @@ mod tests {
         .expect("custom in hm");
 
         let removed = cleanup_project_legacy_hook_dirs(root);
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 5);
         assert!(!legacy_root.join("_hooklib.ps1").exists());
-        assert!(!legacy_hook.join("Secrets-Check.ps1").exists());
-        assert!(!legacy_hook.join("Helper.cs").exists());
+        assert!(!legacy_hook.exists());
         assert!(
             root.join(".claude")
                 .join("hooks")

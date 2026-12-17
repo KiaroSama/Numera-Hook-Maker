@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.0.3] - 2026-12-18
+
+### Added
+- First-class standalone **Antigravity** (`.agents/numera-hooks.json` + `.agents/hooks.json`) and **OpenCode** (`.opencode/numera-hooks.json` + `.opencode/plugins/numera-hook-maker-bridge/`) client support with normalized command deduplication when paired with Claude.
+- Updated interactive wizard `Target AI clients` menu to `1. All`, `2. Claude`, `3. Codex`, `4. Antigravity`, `5. OpenCode` supporting single choices, comma lists (`2,4`), ranges (`2-5`), `All` default on Enter, and `0` to go back.
+
+### Changed
+- Expanded catalog-only legacy `Hook-Maker/` cleanup to remove obsolete runtime metadata (`.hookmaker-runtime.json`, `_ci-policy.json`, `sync-hooks.json`, `SYNC-PROJECTS.txt`) and byte-identical already-migrated `.env` duplicates so empty legacy `Hook-Maker/` directories disappear completely while keeping `Numera-Hook-Maker/` and non-catalog custom hooks intact.
+
 ## [2.0.2] - 2026-12-18
 
 ### Fixed

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const CLIENT_IDS: &[&str] = &["claude", "codex"];
+pub const CLIENT_IDS: &[&str] = &["claude", "codex", "antigravity", "opencode"];
 
 pub const LOGICAL_EVENTS: &[&str] = &[
     "SessionStart",
@@ -121,6 +121,44 @@ const CODEX_CAP: ClientCapability = ClientCapability {
     ],
 };
 
+const ANTIGRAVITY_CAP: ClientCapability = ClientCapability {
+    id: "antigravity",
+    selection_value: "Antigravity",
+    display_name: "Antigravity",
+    registration_kind: RegistrationKind::SharedSettingsFile,
+    project_registration: ".agents/numera-hooks.json",
+    global_registration: ".agents/numera-hooks.json",
+    runtime_relative_root: ".agents/hooks/Numera-Hook-Maker",
+    legacy_runtime_relative_root: ".agents/hooks/Hook-Maker",
+    timeout_field: "timeout",
+    timeout_units: "seconds",
+    matcher_supported: true,
+    supported_events: LOGICAL_EVENTS,
+    block_capable_events: &["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"],
+    capability_notes: &[
+        "Executed via the thin .agents/hooks.json bridge alongside any active Claude hooks.",
+    ],
+};
+
+const OPENCODE_CAP: ClientCapability = ClientCapability {
+    id: "opencode",
+    selection_value: "OpenCode",
+    display_name: "OpenCode",
+    registration_kind: RegistrationKind::SharedSettingsFile,
+    project_registration: ".opencode/numera-hooks.json",
+    global_registration: ".opencode/numera-hooks.json",
+    runtime_relative_root: ".opencode/hooks/Numera-Hook-Maker",
+    legacy_runtime_relative_root: ".opencode/hooks/Hook-Maker",
+    timeout_field: "timeout",
+    timeout_units: "seconds",
+    matcher_supported: true,
+    supported_events: LOGICAL_EVENTS,
+    block_capable_events: &["UserPromptSubmit", "PreToolUse", "Stop"],
+    capability_notes: &[
+        "Executed via the thin .opencode/plugins/numera-hook-maker-bridge plugin alongside any active Claude hooks.",
+    ],
+};
+
 pub fn client_ids() -> &'static [&'static str] {
     CLIENT_IDS
 }
@@ -130,7 +168,7 @@ pub fn logical_events() -> &'static [&'static str] {
 }
 
 pub fn client_selection_values() -> &'static [&'static str] {
-    &["Claude", "Codex", "All"]
+    &["All", "Claude", "Codex", "Antigravity", "OpenCode"]
 }
 
 /// Returns canonical PascalCase event name when recognized case-insensitively.
@@ -149,6 +187,8 @@ pub fn get_client_capability(client_id: &str) -> Result<&'static ClientCapabilit
     match client_id.trim().to_ascii_lowercase().as_str() {
         "claude" => Ok(&CLAUDE_CAP),
         "codex" => Ok(&CODEX_CAP),
+        "antigravity" | "agy" => Ok(&ANTIGRAVITY_CAP),
+        "opencode" => Ok(&OPENCODE_CAP),
         _ => Err(format!(
             "Unknown client '{client_id}'. Known clients: {}.",
             CLIENT_IDS.join(", ")
@@ -156,23 +196,43 @@ pub fn get_client_capability(client_id: &str) -> Result<&'static ClientCapabilit
     }
 }
 
-/// Fail-closed resolution of Claude / Codex / All / Both selections.
+/// Fail-closed resolution of All / Claude / Codex / Antigravity / OpenCode selections.
 pub fn resolve_client_set(value: &str) -> Result<Vec<&'static str>, String> {
     let raw = value.trim();
     if raw.is_empty() {
         return Err(
-            "A client selection is required. Accepted values: Claude, Codex, All (legacy: Both = Claude + Codex)."
+            "A client selection is required. Accepted values: All, Claude, Codex, Antigravity, OpenCode (legacy: Both = Claude + Codex)."
                 .to_owned(),
         );
     }
-    match raw.to_ascii_lowercase().as_str() {
-        "claude" => Ok(vec!["claude"]),
-        "codex" => Ok(vec!["codex"]),
-        "all" | "both" => Ok(vec!["claude", "codex"]),
-        _ => Err(format!(
-            "Unknown client selection '{raw}'. Accepted values: Claude, Codex, All (legacy: Both = Claude + Codex)."
-        )),
+    let mut out: Vec<&'static str> = Vec::new();
+    for part in raw.split(',') {
+        let token = part.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return Err(format!(
+                "Empty client token in '{raw}'. Accepted values: All, Claude, Codex, Antigravity, OpenCode."
+            ));
+        }
+        let expanded: &[&'static str] = match token.as_str() {
+            "all" => CLIENT_IDS,
+            "both" => &["claude", "codex"],
+            "claude" => &["claude"],
+            "codex" => &["codex"],
+            "antigravity" | "agy" => &["antigravity"],
+            "opencode" => &["opencode"],
+            _ => {
+                return Err(format!(
+                    "Unknown client selection '{part}'. Accepted values: All, Claude, Codex, Antigravity, OpenCode (legacy: Both = Claude + Codex)."
+                ));
+            }
+        };
+        for &cid in expanded {
+            if !out.contains(&cid) {
+                out.push(cid);
+            }
+        }
     }
+    Ok(out)
 }
 
 pub fn resolve_event_plan(
@@ -242,7 +302,16 @@ mod tests {
     fn resolves_clients_fail_closed() {
         assert_eq!(resolve_client_set("Claude"), Ok(vec!["claude"]));
         assert_eq!(resolve_client_set("both"), Ok(vec!["claude", "codex"]));
-        assert_eq!(resolve_client_set("ALL"), Ok(vec!["claude", "codex"]));
+        assert_eq!(
+            resolve_client_set("ALL"),
+            Ok(vec!["claude", "codex", "antigravity", "opencode"])
+        );
+        assert_eq!(resolve_client_set("Antigravity"), Ok(vec!["antigravity"]));
+        assert_eq!(resolve_client_set("OpenCode"), Ok(vec!["opencode"]));
+        assert_eq!(
+            resolve_client_set("claude,opencode"),
+            Ok(vec!["claude", "opencode"])
+        );
         assert!(resolve_client_set("Cluade").is_err());
         assert!(resolve_client_set("").is_err());
     }
