@@ -102,6 +102,7 @@ static QUESTION_NUMBER: AtomicUsize = AtomicUsize::new(0);
 /// Returns clamped terminal width (`[20, 120]`, defaulting to `80`).
 pub fn term_width() -> usize {
     crossterm::terminal::size()
+        .ok()
         .map(|(w, _)| w as usize)
         .filter(|&w| w >= 20)
         .map(|w| w.min(120))
