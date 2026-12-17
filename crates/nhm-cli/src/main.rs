@@ -17,7 +17,7 @@ use nhm_manager::installer::bridges::execute_upstream_bridge_event;
 use nhm_manager::installer::install::{InstallRequest, install_hook};
 use nhm_manager::installer::repair::repair_hook_by_id;
 use nhm_manager::path_canonical::trim_trailing_dir_sep;
-use nhm_manager::registry::model::RegistryRecord;
+use nhm_manager::registry::model::InstallRecord;
 use nhm_manager::registry::storage::read_install_registry;
 use nhm_manager::relocate::{get_relocation_candidates, invoke_project_relocation};
 use nhm_manager::results::OverallResult;
@@ -700,7 +700,7 @@ fn run_relocate_cli(a: &RelocateArgs) -> i32 {
 
     if !a.old_root.trim().is_empty() && !a.new_root.trim().is_empty() {
         let candidates = get_relocation_candidates(&tr, &cfg);
-        let mut matching_records: Vec<RegistryRecord> = candidates
+        let mut matching_records: Vec<InstallRecord> = candidates
             .into_iter()
             .find(|c| Path::new(&c.old_root) == Path::new(&a.old_root))
             .map(|c| c.records)
@@ -711,8 +711,9 @@ fn run_relocate_cli(a: &RelocateArgs) -> i32 {
             matching_records = reg
                 .installs
                 .into_iter()
+                .filter_map(|rec| rec.into_managed())
                 .filter(|rec| {
-                    let root = trim_trailing_dir_sep(rec.target_project_root().trim());
+                    let root = trim_trailing_dir_sep(rec.target_project_root.trim());
                     if cfg!(windows) {
                         root.eq_ignore_ascii_case(&wanted)
                     } else {
