@@ -11,8 +11,8 @@ use crate::wizard::create_hook::{
 };
 use crate::wizard::flows::{run_custom_hook_menu, run_uninstall_flow};
 use crate::wizard::presentation::{
-    pause_if_interactive, read_answer, show_banner, write_error_line, write_menu_line,
-    write_menu_title, write_note_line,
+    format_question_prompt, pause_if_interactive, read_answer, reset_question_number, show_banner,
+    write_error_line, write_menu_line, write_menu_title, write_note_line,
 };
 use chrono::Utc;
 use serde_json::json;
@@ -64,8 +64,10 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
         }),
     );
 
-    show_banner();
+    show_banner(audit.log_path());
     loop {
+        reset_question_number();
+        println!();
         write_menu_title("Main menu:");
         write_menu_line(
             1,
@@ -80,7 +82,8 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
             "(enter its folder; individual or all)",
         );
 
-        let choice = match read_answer(reader, writer, "Select an option [1-4, Enter=1] (0=Exit)") {
+        let prompt = format_question_prompt("Select an option", None, Some("1"), true);
+        let choice = match read_answer(reader, writer, &prompt) {
             Ok(s) => s,
             Err(_) => {
                 write_note_line("Exiting.");

@@ -539,7 +539,6 @@ fn main() -> ExitCode {
             }
         }
         Some(Commands::RunTestsGuarded(a)) => {
-            let _ = (a.idle_timeout_seconds, a.heartbeat_seconds, a.max_memory_mb);
             let parsed_json = if a.arguments_json.trim().is_empty() {
                 Ok(Vec::new())
             } else {
@@ -557,6 +556,9 @@ fn main() -> ExitCode {
                         arguments,
                         working_directory: a.working_directory,
                         timeout_seconds: a.timeout_seconds,
+                        idle_timeout_seconds: a.idle_timeout_seconds,
+                        heartbeat_seconds: a.heartbeat_seconds,
+                        max_memory_mb: a.max_memory_mb,
                         project_fingerprint: a.project_fingerprint,
                         run_id: a.run_id,
                         result_path: a.result_path,
@@ -665,13 +667,20 @@ fn print_fleet_summary(s: &FleetSummary, as_json: bool) {
                 "updated": s.updated,
                 "failed": s.failed,
                 "bridgesSynced": s.bridges_synced,
+                "legacyScriptsCleaned": s.legacy_scripts_cleaned,
                 "errors": s.errors,
             })
         );
     } else {
         println!(
-            "Fleet update: total={} updated={} current={} unreachable={} failed={} bridgesSynced={}",
-            s.total_managed, s.updated, s.current, s.unreachable, s.failed, s.bridges_synced
+            "Fleet update: total={} updated={} current={} unreachable={} failed={} bridgesSynced={} legacyScriptsCleaned={}",
+            s.total_managed,
+            s.updated,
+            s.current,
+            s.unreachable,
+            s.failed,
+            s.bridges_synced,
+            s.legacy_scripts_cleaned
         );
         for err in &s.errors {
             eprintln!("ERROR: {err}");

@@ -7,8 +7,8 @@ use crate::installer::bridges::sync_project_upstream_bridges;
 use crate::installer::native_git::install_ignore_pre_push;
 use crate::installer::settings::{
     SettingsRegistrationSpec, build_hook_command_with_profile, build_status_message,
-    client_runtime_root, migrate_legacy_user_env, normalize_client_ids,
-    resolve_binary_command_path, upsert_client_settings_registration,
+    cleanup_legacy_hook_scripts, client_runtime_root, migrate_legacy_user_env,
+    normalize_client_ids, resolve_binary_command_path, upsert_client_settings_registration,
 };
 use crate::path_canonical::{resolve_real_directory_path, trim_trailing_dir_sep};
 use crate::registry::model::{
@@ -218,6 +218,13 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
             backup_stamp: &req.batch_backup_stamp,
         }) {
             Ok(()) => {
+                if scope == "project" {
+                    let _ = cleanup_legacy_hook_scripts(
+                        Path::new(&project_root),
+                        &plan.client_id,
+                        &friendly_name,
+                    );
+                }
                 let cap = get_client_capability(&plan.client_id).ok();
                 let runtime_root =
                     client_runtime_root(&scope, &project_root, &plan.client_id).unwrap_or_default();

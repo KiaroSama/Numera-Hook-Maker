@@ -13,8 +13,9 @@ use crate::wizard::create_hook::{
     prompt_project_roots, run_create_custom_hook, run_reset_sync_groups, slugify,
 };
 use crate::wizard::presentation::{
-    read_answer, read_yes_no, write_error_line, write_field, write_menu_line, write_menu_title,
-    write_note_line, write_ok_line, write_phase_header,
+    PhaseColor, TagHue, format_question_prompt, read_answer, read_yes_no, write_error_line,
+    write_field, write_hook_menu_line, write_menu_line, write_menu_title, write_note_line,
+    write_ok_line, write_phase_header, write_tagged_menu_line,
 };
 use crate::wizard::relocate_flow::run_fix_relocated_projects;
 use nhm_core::json_io::{read_json_file, write_json_file_atomic};
@@ -41,7 +42,7 @@ pub fn run_custom_hook_menu<R: BufRead, W: Write>(
 ) -> Result<(), &'static str> {
     let shipped_count = shipped_non_sync_hooks().len();
     let update_index = shipped_count + 3;
-    write_phase_header("Create or Install a Hook", '=');
+    write_phase_header("Create or Install a Hook", PhaseColor::Input, '=');
     write_menu_title("Options:");
     write_menu_line(
         1,
@@ -61,7 +62,8 @@ pub fn run_custom_hook_menu<R: BufRead, W: Write>(
     );
 
     loop {
-        let choice = read_answer(reader, writer, "Select an option [1-4, Enter=1] (0=back)")?;
+        let prompt = format_question_prompt("Select an option", Some("1-4"), Some("1"), false);
+        let choice = read_answer(reader, writer, &prompt)?;
         match choice.as_str() {
             "" | "1" => {
                 run_install_existing_hook(
@@ -117,59 +119,78 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
     let hook_end = hooks.len() + 2;
 
     loop {
-        write_phase_header("Available Hooks", '-');
+        write_phase_header("Available Hooks", PhaseColor::Input, '-');
         write_menu_title("Available hooks (hooks\\):");
-        write_menu_line(
+        write_tagged_menu_line(
             1,
             "Select all hooks",
-            &format!("[all] - run the sync group (2) and install every hook below (3-{hook_end})"),
+            "[all]",
+            TagHue::Orchid,
+            &format!("run the sync group (2) and install every hook below (3-{hook_end})"),
+            "",
         );
-        write_menu_line(
+        write_tagged_menu_line(
             2,
             "Create or update a sync group",
-            "[pre-task] - sync .ai knowledge across projects",
+            "[pre-task]",
+            TagHue::Mint,
+            "sync .ai knowledge across projects",
+            "",
         );
         for (i, h) in hooks.iter().enumerate() {
-            write_menu_line(
-                i + 3,
-                h.label,
-                &format!("{} {}", h.when.tag(), h.description),
-            );
+            write_hook_menu_line(i + 3, h, "");
         }
-        write_menu_line(
+        write_tagged_menu_line(
             update_index,
             "Update installed hooks",
-            "[manage] - refresh installed hooks from current source",
+            "[manage]",
+            TagHue::Teal,
+            "refresh installed hooks from current source",
+            "",
         );
-        write_menu_line(
+        write_tagged_menu_line(
             status_index,
             "Get hook status",
-            "[manage] - scan a path for installed hooks and track results",
+            "[manage]",
+            TagHue::Teal,
+            "scan a path for installed hooks and track results",
+            "",
         );
-        write_menu_line(
+        write_tagged_menu_line(
             uninstall_index,
             "Uninstall installed hooks",
-            "[manage] - remove installed hooks (keeps sources)",
+            "[manage]",
+            TagHue::Teal,
+            "remove installed hooks (keeps sources)",
+            "",
         );
-        write_menu_line(
+        write_tagged_menu_line(
             reset_index,
             "Reset sync groups",
-            "[manage] - clear sync groups from config (files untouched)",
+            "[manage]",
+            TagHue::Teal,
+            "clear sync groups from config (files untouched)",
+            "",
         );
-        write_menu_line(
+        write_tagged_menu_line(
             relocate_index,
             "Fix a renamed or moved project",
-            "[manage] - repoint hooks for a moved folder",
+            "[manage]",
+            TagHue::Teal,
+            "repoint hooks for a moved folder",
+            "",
         );
         write_note_line(&format!(
-            "Tip: use lists and ranges, e.g. 3-8 (1 alone runs everything: the sync group AND every hook). Hooks are 3-{hook_end}; {update_index}/{status_index}/{uninstall_index}/{reset_index}/{relocate_index} are management actions - pick one on its own."
+            "  Tip: use lists and ranges, e.g. 3-8 (1 alone runs everything: the sync group AND every hook). Hooks are 3-{hook_end}; {update_index}/{status_index}/{uninstall_index}/{reset_index}/{relocate_index} are management actions - pick one on its own."
         ));
 
-        let raw = read_answer(
-            reader,
-            writer,
-            "Select a hook (number, list, or range, Enter=2, 0=back)",
-        )?;
+        let prompt = format_question_prompt(
+            "Select a hook",
+            Some("number, list, or range"),
+            Some("2"),
+            false,
+        );
+        let raw = read_answer(reader, writer, &prompt)?;
         if raw == "0" {
             return Ok(());
         }
@@ -251,8 +272,9 @@ fn run_sync_group_install<R: BufRead, W: Write>(
     no_install: bool,
     backup_stamp: &str,
 ) -> Result<(), &'static str> {
-    write_phase_header("Create or Update a Sync Group", '-');
-    let group_name = read_answer(reader, writer, "Sync group name (0=skip)")?;
+    write_phase_header("Create or Update a Sync Group", PhaseColor::Input, '-');
+    let prompt = format_question_prompt("Sync group name", None, None, false);
+    let group_name = read_answer(reader, writer, &prompt)?;
     if group_name == "0" || group_name.is_empty() {
         return Ok(());
     }
@@ -400,7 +422,7 @@ fn install_selected_hooks<R: BufRead, W: Write>(
         }
     }
 
-    write_phase_header("Install Summary", '-');
+    write_phase_header("Install Summary", PhaseColor::Done, '-');
     write_field("Installed", &ok_count.to_string());
     write_field("Failed", &fail_count.to_string());
     Ok(())
@@ -414,16 +436,13 @@ fn run_install_from_config<R: BufRead, W: Write>(
     no_install: bool,
     backup_stamp: &str,
 ) -> Result<(), &'static str> {
-    write_phase_header("Install from Config", '-');
+    write_phase_header("Install from Config", PhaseColor::Input, '-');
     let hooks = shipped_non_sync_hooks();
     for (idx, h) in hooks.iter().enumerate() {
-        write_menu_line(
-            idx + 1,
-            h.label,
-            &format!("{} {}", h.when.tag(), h.description),
-        );
+        write_hook_menu_line(idx + 1, h, "");
     }
-    let raw = read_answer(reader, writer, "Select hook number (0=back)")?;
+    let prompt = format_question_prompt("Select hook number", None, None, false);
+    let raw = read_answer(reader, writer, &prompt)?;
     if raw == "0" || raw.is_empty() {
         return Ok(());
     }
@@ -487,7 +506,8 @@ fn prompt_clients<R: BufRead, W: Write>(
     write_menu_line(2, "Claude only", "");
     write_menu_line(3, "Codex only", "");
     loop {
-        let raw = read_answer(reader, writer, "Select client(s) [1-3, Enter=1]")?;
+        let prompt = format_question_prompt("Select client(s)", Some("1-3"), Some("1"), false);
+        let raw = read_answer(reader, writer, &prompt)?;
         match raw.as_str() {
             "" | "1" => return Ok(vec!["claude".to_owned(), "codex".to_owned()]),
             "2" => return Ok(vec!["claude".to_owned()]),
@@ -498,14 +518,23 @@ fn prompt_clients<R: BufRead, W: Write>(
 }
 
 pub fn run_update_fleet_flow(tool_root: &Path, config_path: &Path) {
-    write_phase_header("Update Previously Installed Hooks", '=');
+    write_phase_header(
+        "Update Previously Installed Hooks",
+        PhaseColor::Process,
+        '=',
+    );
     let summary = run_fleet_update(tool_root, Some(config_path));
+    write_phase_header("Update Summary", PhaseColor::Done, '-');
     write_field("Total records", &summary.total_managed.to_string());
     write_field("Refreshed", &summary.updated.to_string());
     write_field("Current", &summary.current.to_string());
     write_field("Unreachable", &summary.unreachable.to_string());
     write_field("Failed", &summary.failed.to_string());
     write_field("Bridges synced", &summary.bridges_synced.to_string());
+    write_field(
+        "Legacy scripts cleaned",
+        &summary.legacy_scripts_cleaned.to_string(),
+    );
     if !summary.errors.is_empty() {
         for err in summary.errors.iter().take(10) {
             write_error_line(err);
@@ -520,8 +549,9 @@ fn run_status_scan_flow<R: BufRead, W: Write>(
     writer: &mut W,
     tool_root: &Path,
 ) -> Result<(), &'static str> {
-    write_phase_header("Scan for Installed Hooks", '-');
-    let root_input = read_answer(reader, writer, "Folder to scan (0=back)")?;
+    write_phase_header("Scan for Installed Hooks", PhaseColor::Input, '-');
+    let prompt = format_question_prompt("Folder to scan", None, None, false);
+    let root_input = read_answer(reader, writer, &prompt)?;
     if root_input == "0" || root_input.is_empty() {
         return Ok(());
     }
@@ -546,8 +576,9 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
     tool_root: &Path,
     backup_stamp: &str,
 ) -> Result<(), &'static str> {
-    write_phase_header("Remove Hooks from a Project", '=');
-    let project_input = read_answer(reader, writer, "Project root path (Enter=list all, 0=back)")?;
+    write_phase_header("Remove Hooks from a Project", PhaseColor::Input, '=');
+    let prompt = format_question_prompt("Project root path", Some("Enter=list all"), None, false);
+    let project_input = read_answer(reader, writer, &prompt)?;
     if project_input == "0" {
         return Ok(());
     }
@@ -598,11 +629,13 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
     }
 
     let selected: Vec<usize> = loop {
-        let raw = read_answer(
-            reader,
-            writer,
-            "Select hook(s) to remove [e.g. 1,3 or 1-4, Enter=All, 0=back]",
-        )?;
+        let prompt = format_question_prompt(
+            "Select hook(s) to remove",
+            Some("e.g. 1,3 or 1-4"),
+            Some("All"),
+            false,
+        );
+        let raw = read_answer(reader, writer, &prompt)?;
         match parse_menu_selection(&raw, matching_ids.len()) {
             Ok(sel) if sel.is_cancel() => return Ok(()),
             Ok(sel) => break sel.indices().to_vec(),

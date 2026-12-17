@@ -24,6 +24,9 @@ pub struct GuardedRunRequest {
     pub arguments: Vec<String>,
     pub working_directory: Option<PathBuf>,
     pub timeout_seconds: u64,
+    pub idle_timeout_seconds: Option<u64>,
+    pub heartbeat_seconds: Option<u64>,
+    pub max_memory_mb: Option<u64>,
     pub project_fingerprint: String,
     pub run_id: String,
     pub result_path: Option<PathBuf>,
@@ -133,7 +136,7 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
     let child_pid = child.id();
 
     #[cfg(windows)]
-    let job_guard = WindowsJobGuard::attach(&child);
+    let job_guard = WindowsJobGuard::attach(&child, req.max_memory_mb);
 
     write_active_marker(
         &marker_path,
@@ -152,9 +155,23 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
 
     let start = Instant::now();
     let deadline = Duration::from_secs(timeout_secs);
+    let idle_limit = req
+        .idle_timeout_seconds
+        .filter(|&v| v > 0)
+        .map(Duration::from_secs);
+    let heartbeat_interval = Duration::from_secs(req.heartbeat_seconds.unwrap_or(10).max(1));
+    let max_mem_mb = req.max_memory_mb.filter(|&v| v > 0);
+    let mut last_bytes = 0u64;
+    let mut last_progress = Instant::now();
+    let mut last_heartbeat = Instant::now();
     let final_exit: Option<i32>;
 
     loop {
+        let cur_bytes = out_bytes.load(Ordering::Relaxed) + err_bytes.load(Ordering::Relaxed);
+        if cur_bytes > last_bytes {
+            last_bytes = cur_bytes;
+            last_progress = Instant::now();
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 final_exit = status.code();
@@ -175,7 +192,55 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
                     final_exit = Some(124);
                     break;
                 }
-                result.heartbeats += 1;
+                if let Some(idle_dur) = idle_limit
+                    && last_progress.elapsed() >= idle_dur
+                {
+                    result.terminated = true;
+                    result.terminate_reason = "idleTimeout".to_owned();
+                    result.terminate_detail =
+                        format!("No stdout/stderr progress for {}s.", idle_dur.as_secs());
+                    terminate_tree(&mut child);
+                    #[cfg(windows)]
+                    if let Some(ref jg) = job_guard {
+                        jg.terminate();
+                    }
+                    let _ = child.wait();
+                    final_exit = Some(124);
+                    break;
+                }
+                if last_heartbeat.elapsed() >= heartbeat_interval {
+                    last_heartbeat = Instant::now();
+                    result.heartbeats += 1;
+                    result.no_progress_seconds =
+                        (last_progress.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+                    let mem_mb = sample_process_memory_mb(
+                        child_pid,
+                        #[cfg(windows)]
+                        job_guard.as_ref(),
+                    );
+                    result.peak_memory_mb =
+                        result.peak_memory_mb.max((mem_mb * 100.0).round() / 100.0);
+                    write_active_marker(
+                        &marker_path,
+                        &build_active_marker_payload(&result, child_pid),
+                    );
+                    if let Some(cap) = max_mem_mb
+                        && mem_mb > cap as f64
+                    {
+                        result.terminated = true;
+                        result.terminate_reason = "memoryLimit".to_owned();
+                        result.terminate_detail =
+                            format!("Exceeded {cap} MB memory ceiling ({mem_mb:.1} MB).");
+                        terminate_tree(&mut child);
+                        #[cfg(windows)]
+                        if let Some(ref jg) = job_guard {
+                            jg.terminate();
+                        }
+                        let _ = child.wait();
+                        final_exit = Some(124);
+                        break;
+                    }
+                }
                 thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
@@ -188,6 +253,16 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
             }
         }
     }
+
+    let final_mem_mb = sample_process_memory_mb(
+        child_pid,
+        #[cfg(windows)]
+        job_guard.as_ref(),
+    );
+    result.peak_memory_mb = result
+        .peak_memory_mb
+        .max((final_mem_mb * 100.0).round() / 100.0);
+    result.no_progress_seconds = (last_progress.elapsed().as_secs_f64() * 10.0).round() / 10.0;
 
     let stdout_text = out_handle.join().unwrap_or_default();
     let stderr_text = err_handle.join().unwrap_or_default();
@@ -272,18 +347,43 @@ fn terminate_tree(child: &mut Child) {
 }
 
 #[cfg(windows)]
+fn sample_process_memory_mb(_pid: u32, job_guard: Option<&WindowsJobGuard>) -> f64 {
+    job_guard.map_or(0.0, WindowsJobGuard::peak_memory_mb)
+}
+
+#[cfg(not(windows))]
+fn sample_process_memory_mb(pid: u32) -> f64 {
+    let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return 0.0;
+    };
+    for key in ["VmHWM:", "VmRSS:"] {
+        if let Some(line) = status.lines().find(|l| l.starts_with(key)) {
+            let kb = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if kb > 0.0 {
+                return kb / 1024.0;
+            }
+        }
+    }
+    0.0
+}
+
+#[cfg(windows)]
 struct WindowsJobGuard {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
 
 #[cfg(windows)]
 impl WindowsJobGuard {
-    fn attach(child: &Child) -> Option<Self> {
+    fn attach(child: &Child, max_memory_mb: Option<u64>) -> Option<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_JOB_MEMORY,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
         };
 
         // SAFETY: Win32 CreateJobObjectW creates a valid anonymous job handle when ptr is null.
@@ -293,6 +393,10 @@ impl WindowsJobGuard {
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if let Some(mb) = max_memory_mb.filter(|&v| v > 0) {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = (mb as usize).saturating_mul(1024 * 1024);
+        }
         let info_size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
 
         // SAFETY: `info` is properly initialized and sized for JobObjectExtendedLimitInformation.
@@ -306,6 +410,30 @@ impl WindowsJobGuard {
             AssignProcessToJobObject(job, child.as_raw_handle());
         }
         Some(Self { handle: job })
+    }
+
+    fn peak_memory_mb(&self) -> f64 {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject,
+        };
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let info_size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        // SAFETY: `self.handle` is an open Job handle and `info` has exact byte size `info_size`.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.handle,
+                JobObjectExtendedLimitInformation,
+                (&raw mut info).cast(),
+                info_size,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return 0.0;
+        }
+        (info.PeakJobMemoryUsed as f64) / (1024.0 * 1024.0)
     }
 
     fn terminate(&self) {
@@ -350,6 +478,9 @@ mod tests {
             arguments: args,
             working_directory: Some(tmp.path().to_path_buf()),
             timeout_seconds: 15,
+            idle_timeout_seconds: None,
+            heartbeat_seconds: None,
+            max_memory_mb: None,
             project_fingerprint: "proj-fp".to_owned(),
             run_id: "run-1".to_owned(),
             result_path: Some(res_path.clone()),
@@ -382,6 +513,9 @@ mod tests {
             arguments: args,
             working_directory: Some(tmp.path().to_path_buf()),
             timeout_seconds: 1,
+            idle_timeout_seconds: None,
+            heartbeat_seconds: None,
+            max_memory_mb: None,
             project_fingerprint: String::new(),
             run_id: "timeout-run".to_owned(),
             result_path: Some(res_path.clone()),
@@ -393,6 +527,41 @@ mod tests {
         assert_eq!(report.exit_code, 124);
         assert!(report.result.terminated);
         assert_eq!(report.result.terminate_reason, "wallTimeout");
+        assert_eq!(report.result.overall, "terminated");
+        assert!(res_path.is_file());
+    }
+
+    #[test]
+    fn guarded_runner_enforces_idle_timeout() {
+        let tmp = TempDir::new().expect("temp dir");
+        let res_path = tmp.path().join("idle.json");
+        let (exe, args) = if cfg!(windows) {
+            (
+                "cmd.exe",
+                vec!["/C".to_owned(), "ping -n 10 127.0.0.1 >NUL".to_owned()],
+            )
+        } else {
+            ("sh", vec!["-c".to_owned(), "sleep 10".to_owned()])
+        };
+        let report = run_tests_guarded(&GuardedRunRequest {
+            file_path: exe.to_owned(),
+            arguments: args,
+            working_directory: Some(tmp.path().to_path_buf()),
+            timeout_seconds: 15,
+            idle_timeout_seconds: Some(1),
+            heartbeat_seconds: Some(1),
+            max_memory_mb: Some(2048),
+            project_fingerprint: String::new(),
+            run_id: "idle-run".to_owned(),
+            result_path: Some(res_path.clone()),
+            max_workers: None,
+            suite_label: "idle".to_owned(),
+        })
+        .expect("idle run returns report");
+
+        assert_eq!(report.exit_code, 124);
+        assert!(report.result.terminated);
+        assert_eq!(report.result.terminate_reason, "idleTimeout");
         assert_eq!(report.result.overall, "terminated");
         assert!(res_path.is_file());
     }

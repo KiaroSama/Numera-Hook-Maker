@@ -356,6 +356,115 @@ pub fn migrate_legacy_user_env(project_root: &Path, client_id: &str, hook_name: 
     }
 }
 
+fn is_obsolete_script_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if name.contains(".bak-") {
+        return true;
+    }
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("ps1" | "cs" | "cmd" | "bat" | "sh"))
+}
+
+fn remove_obsolete_files_in_dir(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && is_obsolete_script_file(&p) && fs::remove_file(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn remove_dir_if_empty(dir: &Path) {
+    if let Ok(mut entries) = fs::read_dir(dir)
+        && entries.next().is_none()
+    {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+/// Removes obsolete legacy `.ps1`/`.cs`/script files for one installed hook after migrating
+/// any user `.env`, without touching `.env`, `.json`, `.log`, or custom sibling hooks.
+pub fn cleanup_legacy_hook_scripts(project_root: &Path, client_id: &str, hook_name: &str) -> usize {
+    let Ok(cap) = get_client_capability(client_id) else {
+        return 0;
+    };
+    migrate_legacy_user_env(project_root, client_id, hook_name);
+
+    let legacy_root = project_root.join(cap.legacy_runtime_relative_root);
+    let runtime_root = project_root.join(cap.runtime_relative_root);
+    let mut removed = 0usize;
+
+    for base in [&legacy_root, &runtime_root] {
+        if !base.is_dir() {
+            continue;
+        }
+        removed += remove_obsolete_files_in_dir(base);
+        let hook_dir = base.join(hook_name);
+        if hook_dir.is_dir() {
+            removed += remove_obsolete_files_in_dir(&hook_dir);
+            remove_dir_if_empty(&hook_dir);
+        }
+        remove_dir_if_empty(base);
+    }
+    removed
+}
+
+/// Sweeps legacy `Hook-Maker/` and `Numera-Hook-Maker/` runtime script directories across
+/// Claude and Codex for a project root, migrating `.env` files first and preserving custom hooks.
+pub fn cleanup_project_legacy_hook_dirs(project_root: &Path) -> usize {
+    let mut removed = 0usize;
+    for client_id in ["claude", "codex"] {
+        let Ok(cap) = get_client_capability(client_id) else {
+            continue;
+        };
+        let legacy_root = project_root.join(cap.legacy_runtime_relative_root);
+        let runtime_root = project_root.join(cap.runtime_relative_root);
+
+        if legacy_root.is_dir() {
+            if let Ok(entries) = fs::read_dir(&legacy_root) {
+                for entry in entries.flatten() {
+                    let sub = entry.path();
+                    if sub.is_dir()
+                        && let Some(hook_name) = sub.file_name().and_then(|s| s.to_str())
+                    {
+                        migrate_legacy_user_env(project_root, client_id, hook_name);
+                    }
+                }
+            }
+            removed += cleanup_managed_runtime_root(&legacy_root);
+        }
+        if runtime_root.is_dir() {
+            removed += cleanup_managed_runtime_root(&runtime_root);
+        }
+    }
+    removed
+}
+
+fn cleanup_managed_runtime_root(root: &Path) -> usize {
+    let mut removed = remove_obsolete_files_in_dir(root);
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let sub = entry.path();
+            if sub.is_dir() {
+                removed += cleanup_managed_runtime_root(&sub);
+                remove_dir_if_empty(&sub);
+            }
+        }
+    }
+    remove_dir_if_empty(root);
+    removed
+}
+
 /// Returns true when any client capability has at least one active Claude hook registered.
 pub fn project_has_active_claude_hooks(project_root: &Path) -> bool {
     let local = project_root.join(".claude").join("settings.local.json");
@@ -446,5 +555,41 @@ mod tests {
             cmd,
             "\"G:/bin/Numera Hook Maker.exe\" hook Secrets-Check --client claude"
         );
+    }
+
+    #[test]
+    fn cleans_legacy_ps1_and_cs_while_preserving_env_and_custom_sibling_hooks() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = tmp.path();
+        let legacy_hook = root
+            .join(".claude")
+            .join("hooks")
+            .join("Hook-Maker")
+            .join("Secrets-Check");
+        let legacy_root = legacy_hook.parent().expect("parent");
+        let custom_hook = root.join(".claude").join("hooks").join("Custom-Hook");
+
+        fs::create_dir_all(&legacy_hook).expect("mkdir legacy");
+        fs::create_dir_all(&custom_hook).expect("mkdir custom");
+        fs::write(legacy_root.join("_hooklib.ps1"), "# lib\n").expect("lib");
+        fs::write(legacy_hook.join("Secrets-Check.ps1"), "# hook\n").expect("ps1");
+        fs::write(legacy_hook.join("Helper.cs"), "// cs\n").expect("cs");
+        fs::write(legacy_hook.join(".env"), "API_KEY=keep\n").expect("env");
+        fs::write(custom_hook.join("Custom.ps1"), "# keep custom\n").expect("custom ps1");
+
+        let removed = cleanup_project_legacy_hook_dirs(root);
+        assert_eq!(removed, 3);
+        assert!(!legacy_root.join("_hooklib.ps1").exists());
+        assert!(!legacy_hook.join("Secrets-Check.ps1").exists());
+        assert!(!legacy_hook.join("Helper.cs").exists());
+        assert!(
+            root.join(".claude")
+                .join("hooks")
+                .join("Numera-Hook-Maker")
+                .join("Secrets-Check")
+                .join(".env")
+                .is_file()
+        );
+        assert!(custom_hook.join("Custom.ps1").is_file());
     }
 }

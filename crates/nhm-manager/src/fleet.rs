@@ -6,7 +6,7 @@ use crate::installer::evaluate::{
     RecordEvaluation, RecordUpdateState, evaluate_record_update_state,
 };
 use crate::installer::install::{InstallRequest, install_hook};
-use crate::installer::settings::resolve_binary_command_path;
+use crate::installer::settings::{cleanup_project_legacy_hook_dirs, resolve_binary_command_path};
 use crate::registry::model::{InstallRecord, RegistryRecord};
 use crate::registry::storage::{read_install_registry, save_install_registry};
 use crate::relocate::rebase_legacy_paths;
@@ -32,6 +32,7 @@ pub struct FleetSummary {
     pub updated: usize,
     pub failed: usize,
     pub bridges_synced: usize,
+    pub legacy_scripts_cleaned: usize,
     pub errors: Vec<String>,
 }
 
@@ -66,6 +67,7 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
 
     let mut project_groups: BTreeMap<String, Vec<FleetRecordEval>> = BTreeMap::new();
     let mut claude_project_roots = HashSet::new();
+    let mut reachable_project_roots = HashSet::new();
 
     for item in evals {
         match item.eval.state {
@@ -75,11 +77,11 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
             RecordUpdateState::Unreachable => summary.unreachable += 1,
             RecordUpdateState::Skipped => {}
         }
-        if item.record.scope == "project"
-            && Path::new(&item.record.target_project_root).is_dir()
-            && item.record.clients.contains_key("claude")
-        {
-            claude_project_roots.insert(item.record.target_project_root.clone());
+        if item.record.scope == "project" && Path::new(&item.record.target_project_root).is_dir() {
+            reachable_project_roots.insert(item.record.target_project_root.clone());
+            if item.record.clients.contains_key("claude") {
+                claude_project_roots.insert(item.record.target_project_root.clone());
+            }
         }
         if matches!(
             item.eval.state,
@@ -197,6 +199,18 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
         })
         .sum();
     summary.bridges_synced = bridge_ok;
+
+    // Clean leftover legacy `.ps1`/`.cs` runtime script copies across ALL reachable managed projects
+    // (including already-Current records) while migrating `.env` files first and preserving custom hooks.
+    let cleanup_roots: Vec<PathBuf> = reachable_project_roots
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    let cleaned_count: usize = cleanup_roots
+        .into_par_iter()
+        .map(|proj| cleanup_project_legacy_hook_dirs(&proj))
+        .sum();
+    summary.legacy_scripts_cleaned = cleaned_count;
 
     // Normalize any remaining non-updated discovered coverage checks.
     let _ = RegistryRecord::Managed;

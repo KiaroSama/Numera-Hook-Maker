@@ -3,8 +3,8 @@
 use crate::ci_tools::validate_sync_config_file;
 use crate::path_canonical::{resolve_real_directory_path, trim_trailing_dir_sep};
 use crate::wizard::presentation::{
-    read_answer, read_yes_no, write_error_line, write_field, write_menu_line, write_menu_title,
-    write_note_line, write_ok_line, write_phase_header,
+    PhaseColor, format_question_prompt, read_answer, read_yes_no, write_error_line, write_field,
+    write_menu_line, write_menu_title, write_note_line, write_ok_line, write_phase_header,
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -72,12 +72,13 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
     writer: &mut W,
     tool_root: &Path,
 ) -> Result<(), &'static str> {
-    write_phase_header("Create a Custom Hook", '=');
+    write_phase_header("Create a Custom Hook", PhaseColor::Input, '=');
     write_menu_title("Template:");
     for (idx, t) in HOOK_TEMPLATES.iter().enumerate() {
         write_menu_line(idx + 1, t.label, &format!("({})", t.hint));
     }
-    let choice = read_answer(reader, writer, "Select template [1-5] (0=back)")?;
+    let tmpl_prompt = format_question_prompt("Select template", Some("1-5"), None, false);
+    let choice = read_answer(reader, writer, &tmpl_prompt)?;
     if choice == "0" || choice.is_empty() {
         return Ok(());
     }
@@ -85,7 +86,8 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
         write_error_line("Invalid template selection.");
         return Ok(());
     };
-    let name = read_answer(reader, writer, "Custom hook name (0=back)")?;
+    let name_prompt = format_question_prompt("Custom hook name", None, None, false);
+    let name = read_answer(reader, writer, &name_prompt)?;
     if name == "0" || name.is_empty() {
         return Ok(());
     }
@@ -95,7 +97,8 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
         return Ok(());
     }
     let note = if tmpl.key == "1" || tmpl.key == "2" {
-        read_answer(reader, writer, "Note or pattern text")?
+        let note_prompt = format_question_prompt("Note or pattern text", None, None, false);
+        read_answer(reader, writer, &note_prompt)?
     } else {
         String::new()
     };
@@ -141,7 +144,7 @@ pub fn ensure_sync_config_seeded(tool_root: &Path, config_path: &Path) {
 }
 
 pub fn show_configured_profiles(config_path: &Path) {
-    write_phase_header("Configured Sync Profiles", '-');
+    write_phase_header("Configured Sync Profiles", PhaseColor::Summary, '-');
     if !config_path.is_file() {
         write_note_line(&format!(
             "No config file found at {}",
@@ -186,7 +189,7 @@ pub fn run_reset_sync_groups<R: BufRead, W: Write>(
     writer: &mut W,
     config_path: &Path,
 ) -> Result<(), &'static str> {
-    write_phase_header("Reset Sync Groups", '-');
+    write_phase_header("Reset Sync Groups", PhaseColor::Confirm, '-');
     if !config_path.is_file() {
         write_note_line("No sync-hooks.json exists to reset.");
         return Ok(());
@@ -210,7 +213,7 @@ pub fn run_reset_sync_groups<R: BufRead, W: Write>(
 }
 
 pub fn run_validate_config_flow(config_path: &Path) {
-    write_phase_header("Validate Configuration", '-');
+    write_phase_header("Validate Configuration", PhaseColor::Summary, '-');
     match validate_sync_config_file(config_path) {
         Ok(msg) => write_ok_line(&msg),
         Err(err) => write_error_line(&err),
@@ -223,13 +226,18 @@ pub fn prompt_project_roots<R: BufRead, W: Write>(
     writer: &mut W,
     min_count: usize,
 ) -> Result<Option<Vec<String>>, &'static str> {
-    write_phase_header("Add Target Projects", '-');
+    write_phase_header("Add Target Projects", PhaseColor::Input, '-');
     write_note_line(&format!(
         "Enter project directory path(s), one per line (at least {min_count}). Type 'done' when finished or '0' to cancel."
     ));
     let mut roots: Vec<String> = Vec::new();
     loop {
-        let prompt = format!("Project #{} path (done/undo/0)", roots.len() + 1);
+        let prompt = format_question_prompt(
+            &format!("Project #{} path", roots.len() + 1),
+            Some("done/undo"),
+            None,
+            false,
+        );
         let ans = read_answer(reader, writer, &prompt)?;
         if ans == "0" {
             return Ok(None);

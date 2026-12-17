@@ -4,8 +4,8 @@ use crate::relocate::{
     get_relocation_candidates, invoke_project_relocation, parse_relocation_selection,
 };
 use crate::wizard::presentation::{
-    read_answer, write_error_line, write_field, write_menu_line, write_note_line, write_ok_line,
-    write_phase_header,
+    PhaseColor, format_question_prompt, read_answer, write_error_line, write_field,
+    write_menu_line, write_note_line, write_ok_line, write_phase_header,
 };
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -17,7 +17,7 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
     tool_root: &Path,
     config_path: &Path,
 ) -> Result<(), &'static str> {
-    write_phase_header("Fix Relocated Projects", '=');
+    write_phase_header("Fix Relocated Projects", PhaseColor::Input, '=');
     let candidates = get_relocation_candidates(tool_root, config_path);
     if candidates.is_empty() {
         write_note_line("No missing or relocated tracked project roots were found.");
@@ -33,11 +33,13 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
     }
 
     let selected_indices: Vec<usize> = loop {
-        let raw = read_answer(
-            reader,
-            writer,
-            "Select project(s) [e.g. 2,4 or 3-6, Enter=All, 0=cancel]",
-        )?;
+        let prompt = format_question_prompt(
+            "Select project(s)",
+            Some("e.g. 2,4 or 3-6"),
+            Some("All"),
+            false,
+        );
+        let raw = read_answer(reader, writer, &prompt)?;
         match parse_relocation_selection(&raw, candidates.len()) {
             Ok(sel) if sel.is_cancel() => {
                 write_note_line("Relocation canceled.");
@@ -61,11 +63,13 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
             cand.records.len()
         ));
         let new_root = loop {
-            let input = read_answer(
-                reader,
-                writer,
-                &format!("New path for '{}' (skip/0)", cand.old_root),
-            )?;
+            let prompt = format_question_prompt(
+                &format!("New path for '{}'", cand.old_root),
+                Some("skip"),
+                None,
+                false,
+            );
+            let input = read_answer(reader, writer, &prompt)?;
             if input == "0" || input.eq_ignore_ascii_case("skip") || input.is_empty() {
                 break None;
             }
@@ -100,7 +104,7 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
         }
     }
 
-    write_phase_header("Relocation Summary", '-');
+    write_phase_header("Relocation Summary", PhaseColor::Done, '-');
     write_field("Projects processed", &processed.to_string());
     write_field("Hooks reinstalled", &total_reinstalled.to_string());
     write_field("Failures", &total_failed.to_string());

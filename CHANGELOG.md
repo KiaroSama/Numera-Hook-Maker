@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1] - 2026-12-18
+
+### Fixed
+- Restored the original 24-bit + 256-color ANSI wizard palette, centered hot-pink `Numera Hook Maker` banner, `Logging to:` note line, sky-blue section headers, five distinct `[pre-task]`/`[post-task]`/`[pre+post-task]`/`[all]`/`[manage]` tag hues, pipe separators, and sequential `{back=0, quit=exit}` question prompts.
+- Enforced `--idle-timeout-seconds`, `--heartbeat-seconds`, and `--max-memory-mb` in `run-tests-guarded` (Win32 Job Object memory caps + peak tracking, Linux `/proc/<pid>/status` RSS sampling, idle stdout/stderr stalls, and periodic heartbeat marker updates).
+- Automatically cleaned up obsolete `.ps1`/`.cs` runtime script copies inside `.claude/hooks/Hook-Maker/`, `.codex/hooks/Hook-Maker/`, and `.claude/hooks/Numera-Hook-Maker/` across single-project installs and full `update-fleet` sweeps after migrating any `.env` files, while leaving custom sibling hooks untouched.
+
 ## [2.0.0] - 2026-12-17
 
 ### Changed
