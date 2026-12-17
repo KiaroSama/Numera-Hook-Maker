@@ -2,7 +2,7 @@
 
 **FIRST: fully obey every applicable owner Rules file, global/repository/client instruction, installed hook and the prescribed Spec Kit chain. Never disable a gate, erase an incident or weaken a regression to produce DONE. Every published author and committer email must be exactly `Kiaro.Sama.Dev@gmail.com`. The audit assistant may create/update PRs only; the authorized reviewing agent owns integration, rewriting pre-existing branch/tag history, merge and closure under the actual Rules.**
 
-Code-bearing PR: https://github.com/KiaroSama/Hook-Maker/pull/32 . Baseline: `23a2f04955e9c6b6a92e22ce409b33d40a43b364`. Work on the existing PR branch, `fix/receipt-isolation-20260930`, unless a real protection/conflict requirement forces another. Do not apply a historical candidate ZIP over the current code.
+Code-bearing PR: https://github.com/KiaroSama/Numera-Hook-Maker/pull/32 . Baseline: `23a2f04955e9c6b6a92e22ce409b33d40a43b364`. Work on the existing PR branch, `fix/receipt-isolation-20260930`, unless a real protection/conflict requirement forces another. Do not apply a historical candidate ZIP over the current code.
 
 ## 1. Root causes, implementation and acceptance
 
@@ -38,7 +38,7 @@ The repair retains `Process.Handle` before the bounded wait in the shared `Start
 
 The read-only `receipt-isolation.yml` workflow runs the current implementation and exact historical source on Windows PowerShell 5.1 and PowerShell 7. The final suite has 41 named executions per subject/host. Historical failures are separately designated: 30 expected failures on PowerShell 7 and 32 on 5.1; current source must have none. A harness exception, absent case, timeout, cancelled job or wrong expected-failure set is not success. Each current leg also runs the existing 48-assertion generation suite. Every ordinary CI and prior regression workflow remains a prerequisite, not just this focused matrix.
 
-The first red run remains available: https://github.com/KiaroSama/Hook-Maker/actions/runs/36712738381 . It is not called a pass and was not retried unchanged. Final exact-head URLs, counts and artifact digests are recorded in the PR conversation and downloadable handoff after observation. The expected counts above are acceptance requirements, not a predeclared execution result.
+The first red run remains available: https://github.com/KiaroSama/Numera-Hook-Maker/actions/runs/36712738381 . It is not called a pass and was not retried unchanged. Final exact-head URLs, counts and artifact digests are recorded in the PR conversation and downloadable handoff after observation. The expected counts above are acceptance requirements, not a predeclared execution result.
 
 Action references are immutable commits; jobs have deadlines, explicit owned-process/workspace cleanup and retained source/result provenance. Existing GitHub Actions Dependabot coverage includes this workflow; there is no new package ecosystem or auto-merge. No temporary write-enabled patch worker belongs in the integrated tree. Do not reopen a repaired finding without a new failing acceptance reproducer, or expand this focused correction into unrelated refactors.
 

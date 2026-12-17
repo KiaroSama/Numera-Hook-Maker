@@ -109,10 +109,10 @@ ownership or ACL change is used. A deliberately non-Git workspace remains
 Ownership refusal, missing Git, permission failure, missing repository, concurrent
 state changes and other Git errors have distinct sanitized diagnoses. An owner
 may explicitly approve one physical repository root, not a parent collection or
-wildcard. General project selection is not approval. From Hook Maker's checkout:
+wildcard. General project selection is not approval. From Numera Hook Maker's checkout:
 
 ```powershell
-& './scripts/Set-RepositoryTrust.ps1' -ProjectRoot '<exact physical root>' -Approve -OwnerConfirmed
+& './Numera Hook Maker repo-trust' -ProjectRoot '<exact physical root>' -Approve -OwnerConfirmed
 ```
 
 Use `-Status` to inspect or `-Revoke` to revoke, instead of `-Approve`. The user-local
@@ -183,7 +183,7 @@ For an explicit, read-only reconciliation report, choose a new local destination
 in an existing directory:
 
 ```powershell
-& '<installed runtime>\Test-Completion-Check.ps1' `
+& '".\bin\Numera Hook Maker.exe" hook Test-Completion-Check' `
   -AuditEvidence -ProjectRoot '<affected project>' `
   -AuditPath '<new local report path>.json'
 ```
@@ -208,7 +208,7 @@ a repaired wrapper whose COMMAND identity legitimately changed. An operator who 
 independently verified equivalent test scope can use:
 
 ```powershell
-& '<installed runtime>\Test-Completion-Check.ps1' `
+& '".\bin\Numera Hook Maker.exe" hook Test-Completion-Check' `
   -ResolveIncident '<incident key>' -RecoveryRunId '<actual recovery run id>' `
   -ProjectRoot '<affected project>' `
   -Reason '<substantive explanation of equivalent scope and verified repair>'
@@ -246,7 +246,7 @@ Use this only for an already-ended historical failure whose resource was retired
 4. Run the existing installed entry point:
 
 ```powershell
-& '<installed runtime>\Test-Completion-Check.ps1' `
+& '".\bin\Numera Hook Maker.exe" hook Test-Completion-Check' `
   -ProjectRoot '<exact project>' -DispositionRequest '<absolute request.json>' `
   -AuthorizationTranscript '<real client transcript.jsonl>' `
   -AuthorizationRecordId '<real human message UUID>'

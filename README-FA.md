@@ -1,85 +1,100 @@
 <div align="center">
 
-# Hook Maker
+<img src="assets/logo.png" alt="لوگوی Numera Hook Maker" width="240" />
 
-‏⁧**هوک‌های Claude Code و Codex CLI را در ویندوز بسازید، نصب کنید و مدیریت کنید.**⁩
+# Numera Hook Maker
 
-[![GitHub Actions CI workflow on main](https://img.shields.io/badge/CI-GitHub%20Actions-16a34a)](.github/workflows/ci.yml)
-[![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
-[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-c2415b)](https://github.com/KiaroSama/Hook-Maker/releases/tag/v1.0.0)
-[![PowerShell 7.6.10 and Windows PowerShell 5.1.26100.10068 measured locally](https://img.shields.io/badge/PowerShell-7.6.10%20%7C%205.1.26100.10068-8b5cf6)](.github/workflows/ci.yml)
-[![Runs on Windows](https://img.shields.io/badge/platform-Windows-0891b2)](.github/workflows/ci.yml)
-[![Launch the setup wizard with run.ps1](https://img.shields.io/badge/install-PowerShell%20wizard-4f46e5)](run.ps1)
-[![Hook reference with events and configuration](https://img.shields.io/badge/docs-Hook%20reference-0284c7)](docs/HOOKS.md)
-[![Measured size of tracked repository files in decimal megabytes](https://img.shields.io/badge/repo%20size-7.8%20MB-ca8a04)](README.md)
-[![Registers hooks for Claude Code and Codex CLI](https://img.shields.io/badge/clients-Claude%20Code%20%7C%20Codex%20CLI-b45309)](docs/HOOKS.md)
-[![Shipped hook count includes 30 packages and the sync engine](https://img.shields.io/badge/hooks-31%20shipped-15803d)](docs/HOOKS.md)
-[![Cross-project knowledge sync lists changed source notes](https://img.shields.io/badge/sync-Knowledge%20sync-0d9488)](sync-hooks.example.json)
-[![Read the registry and sync transaction contracts](https://img.shields.io/badge/registry-Transactional%20updates-334155)](docs/STORAGE-TRANSACTIONS.md)
-[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
+‏⁧**ابزار تک‌فایلیِ Rust برای ساخت، نصب، پل‌زدن و مدیریت هوک‌های عامل‌های کدنویسی در ویندوز و لینوکس.**⁩
+
+[![وضعیت CI روی شاخه اصلی](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](.github/workflows/ci.yml)
+[![اسکن اسرار Gitleaks در پوش‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](.github/workflows/gitleaks.yml)
+[![مجوز اختصاصی نرم‌افزار](https://img.shields.io/badge/license-Proprietary-2563eb?style=flat-square)](LICENSE)
+[![آخرین تگ Git](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
+[![آخرین نسخه امضاشده](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
+[![۹۲ تست پاس‌شده](https://img.shields.io/badge/tests-92%20passing-65a30d?style=flat-square)](crates/nhm-cli/tests)
+[![ساخته‌شده با Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](rust-toolchain.toml)
+[![پشتیبانی از ویندوز و لینوکس ۶۴بیتی](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2?style=flat-square)](.github/workflows/release.yml)
+[![نصب باینری امضاشده و لانچر](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5?style=flat-square)](#شروع-کار)
+[![مرجع هوک‌ها](https://img.shields.io/badge/docs-Hook%20reference-0284c7?style=flat-square)](docs/HOOKS-FA.md)
+[![اندازه زنده مخزن](https://img.shields.io/github/repo-size/KiaroSama/Numera-Hook-Maker?style=flat-square&color=ca8a04)](https://github.com/KiaroSama/Numera-Hook-Maker)
+[![کلاینت‌های پشتیبانی‌شده](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309?style=flat-square)](docs/HOOKS-FA.md)
+[![۳۱ هوک آماده داخلی](https://img.shields.io/badge/hooks-31%20built--in-15803d?style=flat-square)](docs/HOOKS-FA.md)
+[![امضای Authenticode و RSA SHA-256](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-0d9488?style=flat-square)](docs/signing/publisher.json)
+[![حمایت مالی](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
 </div>
 
-‏⁧[English](README.md) · [مرجع هوک‌ها](docs/HOOKS-FA.md) · [راهنمای مدیریت](docs/OPERATIONS-FA.md)⁩
+‏⁧[English](README.md) · [مرجع هوک‌ها](docs/HOOKS-FA.md) · [راهنمای مدیریت](docs/OPERATIONS-FA.md) · [تغییرات](CHANGELOG.md)⁩
 
-## Hook Maker چه می‌کند؟
+## Numera Hook Maker چه کاری انجام می‌دهد؟
 
-‏⁧۳۱ هوک همراه Hook Maker عرضه می‌شود: ۳۰ بستهٔ هوک و یک موتور همگام‌سازی دانش میان پروژه‌ها. ابزار راه‌اندازی هوک‌های انتخابی را در پوشهٔ هر پروژه نصب می‌کند و آن‌ها را برای یک یا هر دو کلاینت ثبت می‌کند. موتور همگام‌سازی مسیر یادداشت‌های مارک‌داون تغییرکرده را نشان می‌دهد. عامل پروژهٔ مقصد همان فایل‌ها را می‌خواند و تجربه‌های قابل استفاده را در حافظهٔ خودش ثبت می‌کند.⁩
+‏⁧این ابزار همهٔ ۳۱ هوک داخلی و کل مجموعهٔ مدیریت را درون یک فایل اجراییِ مستقل به زبان Rust (`bin/Numera Hook Maker.exe` در ویندوز و `bin/Numera Hook Maker` در لینوکس) جمع می‌کند. هوک‌ها را برای Claude Code و Codex CLI نصب و به‌روز می‌کند، برای هر پروژه‌ای که هوک Claude دارد به‌صورت خودکار پل‌های هم‌سو را در Antigravity و OpenCode می‌گذارد و دیگر برای اجرای هوک‌ها نیازی به اسکریپت‌های PowerShell نیست.⁩
 
 ## شروع کار
 
-‏⁧به ویندوز، `PowerShell 7` (پیشنهادی) یا `Windows PowerShell 5.1` و کلاینتی که می‌خواهید استفاده کنید نیاز دارید. برای هوک‌های مربوط به Git، خود Git را هم نصب کنید. بعضی هوک‌ها ابزار جداگانه می‌خواهند؛ پیش از نصب، [مرجع هوک‌ها](docs/HOOKS-FA.md) را بخوانید.⁩
+‏⁧بستهٔ امضاشدهٔ متناسب با سیستم ۶۴بیتی خود (`windows-x64`، `windows-arm64`، `linux-x64` یا `linux-arm64`) را از صفحهٔ [نسخه‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/releases) بگیرید و طوری استخراج کنید که فایل اجرایی در `bin/Numera Hook Maker.exe` (ویندوز) یا `bin/Numera Hook Maker` (لینوکس) قرار بگیرد.⁩
 
-‏⁧در پوشهٔ Hook Maker، PowerShell را باز کنید و این فرمان را اجرا کنید:⁩
+‏⁧برای باز کردن منوی ابزار می‌توانید لانچر سبک را در پوشهٔ پروژه اجرا کنید:⁩
 
-```powershell
-.\run.ps1
-```
+- **ویندوز:** `.\run.ps1`
+- **لینوکس:** `./run.sh`
 
-1. ‏⁧گزینهٔ `1` را برای ساخت یا نصب هوک بزنید و سپس `1` را برای «نصب هوک موجود» بزنید.⁩
-2. ‏⁧برای نصب یک هوک آن را انتخاب کنید، برای گروه همگام‌سازی `2` را بزنید و برای نصب گروه و همهٔ بسته‌های آماده `1` را بزنید. برای چند هوک از فهرست یا بازه‌ای مانند `3-8,20` استفاده کنید.⁩
-3. ‏⁧Claude Code، Codex CLI یا هر دو را انتخاب کنید. مسیر پروژه‌ها را وارد کنید، رویدادها و مقصدها را بخوانید و نصب را تأیید کنید.⁩
-4. ‏⁧کلاینت را دوباره باز کنید. در Codex با `/hooks` فرمان ثبت‌شده را بررسی کنید و پیش از استفاده آن را تأیید کنید.⁩
+‏⁧این دو لانچر منطق مستقلی ندارند؛ فقط وجود باینری را بررسی می‌کنند و بدون آرگومان منوی اصلی (`wizard`) را با همان گزینه‌های قبلی باز می‌کنند یا هر زیرفرمانی را مستقیم به باینری می‌سپارند.⁩
 
-‏⁧هر هوک ابتدا رویدادهای پیشنهادی خودش را نشان می‌دهد. پس از نصب، پروژه نسخهٔ اجرایی خودش را دارد؛ تغییر فایل‌های Hook Maker نسخهٔ نصب‌شده را خودکار به‌روز نمی‌کند.⁩
+1. ‏⁧گزینهٔ `1` را برای ساخت یا نصب هوک و بعد `1` را برای «نصب هوک موجود» بزنید.⁩
+2. ‏⁧می‌توانید یک هوک، گزینهٔ `2` برای گروه همگام‌سازی یا گزینهٔ `1` برای نصب گروه و همهٔ ۳۱ هوک را انتخاب کنید؛ انتخاب با فهرست و بازه مانند `3-8,20` هم پشتیبانی می‌شود.⁩
+3. ‏⁧کلاینت مورد نظر (Claude Code، Codex CLI یا هر دو) و مسیر پروژه‌ها را وارد کنید. اگر هوک Claude روی پروژه‌ای نصب شود، پل‌های Antigravity (`.agents/hooks.json`) و OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) نیز خودکار ساخته می‌شوند.⁩
+4. ‏⁧کلاینت را ببندید و دوباره باز کنید؛ در Codex با دستور `/hooks` فرمان ثبت‌شده را تایید کنید.⁩
 
-## تنظیم هوک‌ها و همگام‌سازی
+## پل‌های خودکار Antigravity و OpenCode
 
-‏⁧هر بسته یک `.env.example` دارد. در پوشهٔ هوک از آن یک کپی با نام `.env` بسازید و `TARGET_PROJECTS` (مسیرها با جداکنندهٔ `;`)، `EVENTS` و `CLIENTS` (`Both`، `Claude` یا `Codex`) را تنظیم کنید. در منو `1` و بعد `3` را بزنید تا نصب از روی تنظیمات و بدون پرسش انجام شود. فایل تنظیمات محلی را وارد Git نکنید.⁩
+‏⁧به جای نگهداری نسخهٔ جداگانهٔ هر هوک برای هر کلاینت، هر پروژه‌ای که هوک Claude دارد به‌صورت خودکار دو پل سبک دریافت می‌کند:⁩
 
-‏⁧برای همگام‌سازی، یک گروه با دست‌کم دو مسیر ریشه بسازید. ابزار راه‌اندازی مسیرهای `sync-hooks.json` را طوری تنظیم می‌کند که هر عضو مسیر یادداشت‌های تغییرکردهٔ دیگر اعضا را ببیند. هوک فایلی کپی نمی‌کند و چیزی در پروژهٔ منبع نمی‌نویسد. [نمونهٔ تنظیمات](sync-hooks.example.json) و [راهنمای همگام‌سازی](docs/OPERATIONS-FA.md#sync-config) را ببینید.⁩
+- ‏⁧**Antigravity:** فایل `.agents/hooks.json` زیرفرمان `"<binary>" bridge antigravity` را صدا می‌زند و رویدادها را به هوک‌های همان پروژه می‌فرستد.⁩
+- ‏⁧**OpenCode:** افزونهٔ `.opencode/plugins/numera-hook-maker-bridge/` زیرفرمان `"<binary>" bridge opencode` را اجرا می‌کند.⁩
 
-## مدیریت هوک‌های نصب‌شده
+‏⁧هر وقت این پل‌های محلی روی پروژه باشند، دیسپچرهای سراسری خودکار کنار می‌روند تا هوکی دو بار اجرا نشود و هنگام حذف آخرین هوک Claude، پل‌های خالی نیز پاک می‌شوند.⁩
 
-| گزینه | کاربرد |
-| --- | --- |
-| `33` | نسخه‌های نصب‌شده را به‌روز می‌کند و تغییرات را گزارش می‌دهد. |
-| `34` | ثبت‌ها و فایل‌های نصب‌شده را بدون اجرای هوک بررسی می‌کند. |
-| `35` | ثبت‌های انتخاب‌شده و فایل‌هایی را که Hook Maker مالک آن‌هاست حذف می‌کند. |
-| `36` | فهرست گروه‌ها را نشان می‌دهد و پس از تأیید، همه را حذف می‌کند. هوک‌های نصب‌شده سر جایشان می‌مانند. |
-| `37` | پروژهٔ تغییرنام‌یافته یا جابه‌جاشده را دوباره متصل می‌کند. |
+## مدیریت موازی و بازآدرس‌دهی پروژه‌ها
 
-‏⁧از پوشهٔ Hook Maker می‌توانید به‌روزرسانی گروهی را هم پیش‌نمایش کنید:⁩
+- ‏⁧**آپدیت موازی (`update-fleet`):** تمام پروژه‌های ثبت‌شده را هم‌زمان با `rayon` به‌روز می‌کند و پل‌های Antigravity و OpenCode را روی پروژه‌هایی که هوک Claude دارند نصب یا تازه نگه می‌دارد.⁩
+- ‏⁧**اصلاح پروژه‌های تغییرنام‌یافته (`relocate`):** مسیرهای قدیمی را قبل از اعتبارسنجی بازنویسی می‌کند و انتخاب چندتایی را با کاما و خط تیره (`2,4` یا `3-6`) و مقدار پیش‌فرض `All` (با زدن Enter) می‌پذیرد.⁩
 
-```powershell
-pwsh -NoProfile -File .\scripts\Update-Fleet.ps1 -WhatIf
-```
+## بنچمارک مقایسه (PowerShell در برابر Rust)
 
-‏⁧پیش‌نمایش وضعیت ثبت‌ها را نشان می‌دهد: به‌روز، قدیمی، نیازمند مهاجرت، دور از دسترس یا ردشده. پیش از اعمال تغییرات آن را بخوانید. برای به‌روزرسانی، حذف، محل فایل‌های اجرایی، گزارش‌ها و نمونهٔ هوک سفارشی به [راهنمای مدیریت](docs/OPERATIONS-FA.md) بروید.⁩
+‏⁧اندازه‌گیری‌شده روی ویندوز ۶۴بیتی (میانهٔ ۵ اجرا پس از warmup برای نسخهٔ `--release` راست `1.100.1` در مقایسه با `pwsh 7.6.11`):⁩
 
-## رفع مشکل و منابع
+| سناریو | نسخهٔ قبلی (`pwsh`) ms | نسخهٔ Rust ms | افزایش سرعت | کاهش اوج مصرف رم |
+| --- | ---: | ---: | ---: | ---: |
+| `Hook: Secrets-Check` | ۳۱۷۳٫۳ | ۱۹۶۸٫۰ | ۱٫۶۱ برابر سریع‌تر | ۹۴٫۳٪ کاهش (`176.2` -> `10.1 MB`) |
+| `Hook: Writing-Voice-Check` | ۱۲۳۶٫۸ | ۶۵٫۱ | ۱۹٫۰۰ برابر سریع‌تر | ۹۰٫۵٪ کاهش (`98.3` -> `9.4 MB`) |
+| `Hook: Ci-Status-Check` | ۱۴۸۳٫۵ | ۴۶٫۵ | ۳۱٫۹۰ برابر سریع‌تر | ۹۱٫۷٪ کاهش (`107.0` -> `8.9 MB`) |
+| `CLI: Validate-Config` | ۱۰۶۸٫۰ | ۴۲٫۹ | ۲۴٫۹۰ برابر سریع‌تر | ۹۱٫۷٪ کاهش (`97.9` -> `8.1 MB`) |
+| `CLI: Report-HookCost` | ۱۰۷۵٫۷ | ۵۳٫۲ | ۲۰٫۲۲ برابر سریع‌تر | ۹۱٫۰٪ کاهش (`106.9` -> `9.7 MB`) |
+| `CLI: Status scan` | ۹۲۰۷٫۰ | ۹۴٫۰ | ۹۷٫۹۵ برابر سریع‌تر | ۹۶٫۳٪ کاهش (`315.1` -> `11.8 MB`) |
+| `CLI: Update-Fleet` (۱۰ پروژه) | ۲۲۱۹٫۱ | ۳۶۸٫۶ | ۶٫۰۲ برابر سریع‌تر | ۸۹٫۲٪ کاهش (`181.8` -> `19.7 MB`) |
 
-- ‏⁧[مرجع هوک‌ها](docs/HOOKS-FA.md): رویدادها، تنظیمات و شیوهٔ گزارش هر هوک.⁩
-- ‏⁧[اجرای CI در ابر و انتظار بی‌صدا](docs/HOOKS-FA.md#ci-status-check) و [اجازهٔ اجرای محلی](docs/HOOKS-FA.md#test-run-guard): بررسی کامیت فعلی و استثنای اجرای محلی در هر دو کلاینت.⁩
-- ‏⁧[بازیابی آزمون و به‌روزرسانی](docs/TEST-HOOK-RECOVERY.md): رسیدگی به کارهای متوقف یا ناقص. رکورد بازیابی قدیمی، موفقیت اجرای تازه را ثابت نمی‌کند.⁩
-- ‏⁧[شواهد ورودی CI](docs/ci-input-evidence.md): بررسی بدون تغییر فایل‌هایی که گردش کار ممکن است بخواند.⁩
-- ‏⁧[تراکنش‌های ذخیره‌سازی](docs/STORAGE-TRANSACTIONS.md) و [ادامهٔ کار](docs/TASK-CONTINUATION-CONTRACT.md): داده‌هایی که Hook Maker پس از خطا یا راه‌اندازی دوباره حفظ می‌کند.⁩
+‏⁧حجم کل فایل‌های اجرایی قبلی ۴۶۰ اسکریپت (`6.87 MB` نیازمند PowerShell) بود که اکنون به یک باینری مستقل (`11.45 MB` روی ویندوز با لوگوی داخلی و بدون وابستگی بیرونی) به همراه دو لانچر سبک کاهش یافته است.⁩
 
-‏⁧گزارش‌های مدیریت با UTF-8 و زمان UTC در `logs/` نوشته می‌شوند. آن‌ها را محلی بررسی کنید و پیش از به‌اشتراک‌گذاری، مسیر پروژه و شناسهٔ حساب را بپوشانید. گزینه‌های گزارش و دورهٔ نگهداری در راهنمای مدیریت آمده‌اند.⁩
+<a name="releases-and-tags"></a>
+
+## نسخه‌ها و تگ‌ها
+
+‏⁧همهٔ نسخه‌های ۶۴بیتی ویندوز و لینوکس در محیط محافظت‌شدهٔ `numera-signing` داخل GitHub Actions ساخته و با گواهی Authenticode (به همراه تایم‌استمپ RFC 3161) و امضای RSA-3072 (`SHA256SUMS.sig`) و attestation منتشر می‌شوند. برای بررسی اصالت دانلود از فایل [docs/signing/publisher.json](docs/signing/publisher.json) استفاده کنید؛ فهرست کامل را در [تگ‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/tags)، [نسخه‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/releases) و [تغییرات](CHANGELOG.md) ببینید.⁩
+
+## منابع و عیب‌یابی
+
+- ‏⁧[مرجع هوک‌ها](docs/HOOKS-FA.md): رویدادها، تنظیمات و شیوهٔ گزارش هر ۳۱ هوک.⁩
+- ‏⁧[راهنمای مدیریت](docs/OPERATIONS-FA.md): آپدیت گروهی، بازآدرس‌دهی، حذف، گزارش‌ها و قرارداد ذخیره‌سازی.⁩
+- ‏⁧[بازیابی آزمون و به‌روزرسانی](docs/TEST-HOOK-RECOVERY.md) · [شواهد ورودی CI](docs/ci-input-evidence.md) · [تراکنش‌های ذخیره‌سازی](docs/STORAGE-TRANSACTIONS.md)⁩
+
+## نویسنده
+
+‏⁧[KiaroSama](https://github.com/KiaroSama) ([Kiaro.Sama.Dev@gmail.com](mailto:Kiaro.Sama.Dev@gmail.com))⁩
 
 ## مجوز
 
-‏⁧نرم‌افزار اختصاصی است. [متن مجوز](LICENSE) را بخوانید.⁩
+‏⁧تمام حقوق این نرم‌افزار اختصاصی برای KiaroSama محفوظ است؛ متن کامل در [LICENSE](LICENSE) آمده است.⁩
 
 <a name="donate"></a>
 

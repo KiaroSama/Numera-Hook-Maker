@@ -1,6 +1,6 @@
 # Read-only CI input evidence
 
-`Get-CiInputEvidence.ps1` inventories immutable local Git evidence before attempting
+`Numera Hook Maker ci-evidence` inventories immutable local Git evidence before attempting
 semantic CI-input analysis. It is a diagnostic tool, **not an input certificate**.
 Every report has `verdict: UNKNOWN` and `gateWaived: false`. No hook consumes the
 report, and a successful command does not establish docs-only carryover or CI green.
@@ -13,12 +13,12 @@ output and diagnostics must be outside the inspected repository. Existing output
 never overwritten. Separate output names permit repeated comparisons.
 
 ```powershell
-& ./scripts/Get-CiInputEvidence.ps1 `
-  -ProjectRoot 'D:/Projects/Example' `
-  -Commit '<exact-40-hex-commit>' `
-  -Document @('docs/guide.md', 'docs/format.md') `
-  -ResultPath 'D:/Evidence/example-inputs.json' `
-  -LogDirectory 'D:/Evidence/logs'
+& ".\bin\Numera Hook Maker.exe" ci-evidence `
+  --project-root 'D:/Projects/Example' `
+  --commit '<exact-40-hex-commit>' `
+  --document 'docs/guide.md' --document 'docs/format.md' `
+  --result-path 'D:/Evidence/example-inputs.json' `
+  --log-directory 'D:/Evidence/logs'
 ```
 
 The example commit is a placeholder, not executable input. Git must support
@@ -57,9 +57,9 @@ limits; the existing hook's 40-second/100-candidate/1-MiB limits are unchanged.
 ## Diagnostics
 
 A new UTF-8 `Get-CiInputEvidence_YYYY-MM-DD_HH-mm-ss_UTC.log` is allocated per run,
-with a collision suffix when necessary. Default directory is Hook Maker's `logs`,
-resolved relative to the tool, not caller CWD. Use `-LogDirectory` when inspecting
-Hook Maker itself. Entries use `[timestamp UTC] [INFO] [AUDIT]` and sanitized
+with a collision suffix when necessary. Default directory is Numera Hook Maker's `logs`,
+resolved relative to the tool, not caller CWD. Use `--log-directory` when inspecting
+Numera Hook Maker itself. Entries use `[timestamp UTC] [INFO] [AUDIT]` and sanitized
 execution/start/completion/failure metadata; raw source, commands, environment and
 credential values are omitted. Logging failure uses a console warning rather than
 claiming a log exists. Logs close after each append; retention is manual. Inspect

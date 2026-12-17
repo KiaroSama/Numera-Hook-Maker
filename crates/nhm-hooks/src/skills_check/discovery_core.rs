@@ -1,0 +1,409 @@
+//! Discovery types and helpers for `Skills-Check` (`_desktopskills.ps1`,
+//! `_pluginidentity.ps1`, `_skilldiscovery.ps1`).
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+use chrono::DateTime;
+use nhm_core::hash::sha256_hex;
+use nhm_core::paths::{is_path_inside, normalize_path};
+use nhm_protocol::scope::is_reparse_or_symlink;
+use regex::Regex;
+use serde_json::Value;
+
+pub(super) const DISCOVERY_MAX_SKILLS: usize = 1200;
+pub(super) const DISCOVERY_MAX_JSON_BYTES: u64 = 4_194_304;
+pub(super) const MAX_SKILL_HASH_BYTES: u64 = 262_144;
+pub(super) const SKILL_INDEX_VERSION: &str = "7";
+
+#[derive(Debug, Clone, Default)]
+pub struct DiscoveredSkill {
+    pub plugin: String,
+    pub leaf: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
+    pub source: String,
+    pub version: String,
+    pub status: String,
+    pub explicit: String,
+    pub invocation: String,
+    pub installation_key: String,
+    pub definition_hash: String,
+    pub reference_state: String,
+    pub source_identity: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LibrarySkill {
+    pub leaf: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SkillIndex {
+    pub plugin: Vec<DiscoveredSkill>,
+    pub library: Vec<LibrarySkill>,
+    pub partial: Vec<String>,
+    pub install_keys: Vec<String>,
+    pub install_known: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SkillDiscoveryConfig {
+    pub client: String,
+    pub plugins_file: String,
+    pub settings_files: Vec<String>,
+    pub desktop_root: String,
+    pub desktop_roots: Vec<String>,
+    pub relevant_names: Vec<String>,
+    pub codex_home: String,
+    pub codex_config: String,
+    pub codex_shared_dir: String,
+}
+
+impl SkillDiscoveryConfig {
+    pub fn to_stamp_json(&self) -> Value {
+        serde_json::json!({
+            "Client": self.client,
+            "PluginsFile": self.plugins_file,
+            "SettingsFiles": self.settings_files,
+            "DesktopRoot": self.desktop_root,
+            "DesktopRoots": self.desktop_roots,
+            "RelevantNames": self.relevant_names,
+            "CodexHome": self.codex_home,
+            "CodexConfig": self.codex_config,
+            "CodexSharedDir": self.codex_shared_dir,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct SkillIdentity {
+    pub name: String,
+    pub description: String,
+    pub explicit: bool,
+}
+
+pub(super) fn convert_to_skill_index_field(value: &str, max_len: usize) -> String {
+    if value.trim().is_empty() {
+        return String::new();
+    }
+    let flat_ws: String = value
+        .chars()
+        .map(|c| {
+            if matches!(c, '\r' | '\n' | '\t' | '|') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut out = String::new();
+    let mut prev_ws = false;
+    for ch in flat_ws.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+            }
+            prev_ws = true;
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    if out.chars().count() > max_len {
+        out.chars().take(max_len).collect()
+    } else {
+        out
+    }
+}
+
+pub(super) fn get_skill_identity(skill_file: &Path, max_bytes: usize) -> SkillIdentity {
+    let mut identity = SkillIdentity::default();
+    let Ok(mut file) = File::open(skill_file) else {
+        return identity;
+    };
+    let Ok(meta) = file.metadata() else {
+        return identity;
+    };
+    let take = (max_bytes as u64).min(meta.len()) as usize;
+    if take == 0 {
+        return identity;
+    }
+    let mut buf = vec![0u8; take];
+    let mut filled = 0usize;
+    while filled < take {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => return identity,
+        }
+    }
+    if filled == 0 {
+        return identity;
+    }
+    let text = String::from_utf8_lossy(&buf[..filled]).into_owned();
+    let mut body = text.as_str();
+    if let Some(re_open) = Regex::new(r"^\s*---").ok()
+        && re_open.is_match(&text)
+        && let Some(after_open) = text.find("---")
+        && let Some(rel_end) = text[(after_open + 3)..].find("\n---")
+    {
+        body = &text[..after_open + 3 + rel_end];
+    }
+    if let Ok(re_name) = Regex::new(r"(?im)^[ \t]*name[ \t]*:[ \t]*(.+)$")
+        && let Some(caps) = re_name.captures(body)
+    {
+        let raw = caps[1]
+            .trim()
+            .trim_matches(|c: char| c == '"' || c == '\'' || c == ' ');
+        identity.name = convert_to_skill_index_field(raw, 120);
+    }
+    if let Ok(re_desc) = Regex::new(r"(?im)^[ \t]*description[ \t]*:[ \t]*(.+)$")
+        && let Some(caps) = re_desc.captures(body)
+    {
+        let raw = caps[1]
+            .trim()
+            .trim_matches(|c: char| c == '"' || c == '\'' || c == ' ');
+        identity.description = convert_to_skill_index_field(raw, 240);
+    }
+    if let Ok(re_exp) = Regex::new(r"(?im)^[ \t]*disable-model-invocation[ \t]*:[ \t]*true\b") {
+        identity.explicit = re_exp.is_match(body);
+    }
+    identity
+}
+
+pub(super) fn push_unique_partial(partial: &mut Vec<String>, msg: impl Into<String>) {
+    let m = msg.into();
+    if !partial.contains(&m) {
+        partial.push(m);
+    }
+}
+
+pub(super) fn file_mtime_ticks(path: &Path) -> Option<(u64, i64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    let secs_since_unix = mtime.duration_since(UNIX_EPOCH).ok()?;
+    let ticks = (secs_since_unix.as_secs() as i64) * 10_000_000
+        + (secs_since_unix.subsec_nanos() as i64) / 100
+        + 621_355_968_000_000_000;
+    Some((meta.len(), ticks))
+}
+
+pub(super) fn dir_mtime_ticks(path: &Path) -> Option<i64> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    let secs = mtime.duration_since(UNIX_EPOCH).ok()?;
+    Some(
+        (secs.as_secs() as i64) * 10_000_000
+            + (secs.subsec_nanos() as i64) / 100
+            + 621_355_968_000_000_000,
+    )
+}
+
+pub(super) fn convert_to_discovery_ticks(value: Option<&Value>) -> i64 {
+    let Some(s) = value.and_then(Value::as_str) else {
+        return 0;
+    };
+    let Ok(dt) = DateTime::parse_from_rfc3339(s.trim()) else {
+        return 0;
+    };
+    let u = dt.with_timezone(&chrono::Utc);
+    u.timestamp() * 10_000_000
+        + i64::from(u.timestamp_subsec_nanos()) / 100
+        + 621_355_968_000_000_000
+}
+
+pub(super) fn read_discovery_json(
+    path: &Path,
+    partial: &mut Vec<String>,
+    label: &str,
+) -> Option<Value> {
+    if path.as_os_str().is_empty() || !path.is_file() {
+        return None;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        partial.push(format!("{label} unreadable"));
+        return None;
+    };
+    if meta.len() > DISCOVERY_MAX_JSON_BYTES {
+        partial.push(format!("{label} oversized"));
+        return None;
+    }
+    if is_reparse_or_symlink(path) {
+        partial.push(format!("{label} reparse skipped"));
+        return None;
+    }
+    let Ok(bytes) = fs::read(path) else {
+        partial.push(format!("{label} unreadable"));
+        return None;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        partial.push(format!("{label} unreadable"));
+        return None;
+    };
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
+    match serde_json::from_str::<Value>(clean) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            partial.push(format!("{label} unreadable"));
+            None
+        }
+    }
+}
+
+pub(super) fn get_discovery_skill_hash(folder: &Path) -> String {
+    let path = folder.join("SKILL.md");
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return String::new();
+    };
+    if meta.len() > MAX_SKILL_HASH_BYTES || is_reparse_or_symlink(&path) {
+        return String::new();
+    }
+    let Ok(bytes) = fs::read(&path) else {
+        return String::new();
+    };
+    if std::str::from_utf8(&bytes).is_err() {
+        return String::new();
+    }
+    sha256_hex(&bytes)
+}
+
+pub(super) fn test_discovery_contained_path(path: &Path, root: &Path) -> bool {
+    let Ok(mut cur) = std::path::absolute(path) else {
+        return false;
+    };
+    let Ok(boundary) = std::path::absolute(root) else {
+        return false;
+    };
+    let cur_str = normalize_path(&cur.to_string_lossy());
+    let bnd_str = normalize_path(&boundary.to_string_lossy());
+    if !is_path_inside(&cur_str, &bnd_str) {
+        return false;
+    }
+    while !normalize_path(&cur.to_string_lossy()).eq_ignore_ascii_case(&bnd_str) {
+        if is_reparse_or_symlink(&cur) {
+            return false;
+        }
+        let Some(parent) = cur.parent() else {
+            return false;
+        };
+        if parent == cur {
+            return false;
+        }
+        cur = parent.to_path_buf();
+    }
+    !is_reparse_or_symlink(&boundary)
+}
+
+pub(super) fn get_discovery_reference_state(folder: &Path) -> &'static str {
+    let path = folder.join("SKILL.md");
+    let Ok(meta) = fs::metadata(&path) else {
+        return "unknown";
+    };
+    if meta.len() > MAX_SKILL_HASH_BYTES {
+        return "unknown";
+    }
+    let Ok(bytes) = fs::read(&path) else {
+        return "unknown";
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return "unknown";
+    };
+    let Ok(re_links) = Regex::new(r"\[[^\]\r\n]*\]\(([^)\r\n]+)\)") else {
+        return "unknown";
+    };
+    let Ok(re_scheme) = Regex::new(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|#)") else {
+        return "unknown";
+    };
+    let caps: Vec<_> = re_links.captures_iter(text).collect();
+    if caps.len() > 64 {
+        return "partial";
+    }
+    for cap in caps {
+        let mut target = cap[1].trim();
+        if re_scheme.is_match(target) {
+            continue;
+        }
+        if let Some((before, _)) = target.split_once('#') {
+            target = before;
+        }
+        if target.is_empty() {
+            continue;
+        }
+        let full = folder.join(target);
+        if !test_discovery_contained_path(&full, folder) {
+            return "incomplete";
+        }
+    }
+    "complete"
+}
+
+pub(super) fn new_discovered_skill(
+    plugin: &str,
+    folder: &Path,
+    source: &str,
+    version: &str,
+    enabled: bool,
+    client: &str,
+    explicit_hint: bool,
+) -> DiscoveredSkill {
+    let identity = get_skill_identity(&folder.join("SKILL.md"), 4096);
+    let leaf = folder
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = if identity.name.trim().is_empty() {
+        leaf.clone()
+    } else {
+        identity.name
+    };
+    let mut explicit = explicit_hint || (client != "codex" && identity.explicit);
+    let yaml = folder.join("agents").join("openai.yaml");
+    if client == "codex"
+        && !explicit
+        && yaml.is_file()
+        && let Ok(text) = fs::read_to_string(&yaml)
+        && Regex::new(r"(?im)^[ \t]*allow_implicit_invocation[ \t]*:[ \t]*false\b")
+            .is_ok_and(|r| r.is_match(&text))
+    {
+        explicit = true;
+    }
+    let invocation = if client == "codex" || plugin.trim().is_empty() {
+        name.clone()
+    } else {
+        let dashed = Regex::new(r"\s+")
+            .map(|r| r.replace_all(&name, "-").into_owned())
+            .unwrap_or_else(|_| name.clone());
+        format!("{plugin}:{dashed}")
+    };
+    DiscoveredSkill {
+        plugin: plugin.to_owned(),
+        leaf,
+        name,
+        description: identity.description,
+        path: folder.to_string_lossy().into_owned(),
+        source: source.to_owned(),
+        version: version.to_owned(),
+        status: if enabled { "enabled" } else { "disabled" }.to_owned(),
+        explicit: if explicit { "1" } else { "0" }.to_owned(),
+        invocation,
+        installation_key: String::new(),
+        definition_hash: String::new(),
+        reference_state: String::new(),
+        source_identity: String::new(),
+    }
+}
+
+pub(super) fn add_discovered_skill(result: &mut SkillIndex, skill: DiscoveredSkill) {
+    if result.plugin.len() >= DISCOVERY_MAX_SKILLS {
+        push_unique_partial(&mut result.partial, "skill ceiling reached");
+        return;
+    }
+    result.plugin.push(skill);
+}

@@ -1,0 +1,10 @@
+mod hooks_ci_status_v106;
+mod hooks_git_cf_testmisc;
+mod hooks_graph_mcp;
+mod hooks_memory_writing;
+mod hooks_rules_deps;
+mod hooks_security_encoding;
+mod hooks_test_completion_and_guard;
+mod manager_install_registry;
+mod manager_relocate_fleet_bridges;
+mod manager_status_ci_tools_guarded;

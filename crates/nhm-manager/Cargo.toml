@@ -1,0 +1,29 @@
+[package]
+name = "nhm-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+crossterm.workspace = true
+dirs.workspace = true
+dunce.workspace = true
+fs2.workspace = true
+nhm-core = { path = "../nhm-core" }
+nhm-hooks = { path = "../nhm-hooks" }
+nhm-protocol = { path = "../nhm-protocol" }
+rayon.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true

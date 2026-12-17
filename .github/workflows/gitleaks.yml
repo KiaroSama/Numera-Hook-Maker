@@ -5,6 +5,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_acceptance:
+        description: Secret scan required before signing release packages.
+        type: boolean
+        default: false
   schedule:
     - cron: '32 4 * * 4'
 
@@ -125,7 +131,7 @@ jobs:
               git_directory = workspace / ".git"
               require(git_directory.is_dir(), "The complete Git checkout is unavailable.")
               event_name = os.environ["GITHUB_EVENT_NAME"]
-              require(event_name in {"push", "pull_request", "schedule", "workflow_dispatch"}, "Unsupported workflow event.")
+              require(event_name in {"push", "pull_request", "schedule", "workflow_dispatch", "workflow_call"}, "Unsupported workflow event.")
               log("INFO", "Starting the repository secret scan.")
               log("DEBUG", f"Using checksum-pinned Gitleaks {VERSION}; repository contents are not executed.")
               with tempfile.TemporaryDirectory(prefix="gitleaks-", dir=os.environ["RUNNER_TEMP"]) as directory:
