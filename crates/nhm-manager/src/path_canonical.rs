@@ -47,6 +47,16 @@ pub fn resolve_real_directory_path(path: &str) -> String {
     core_resolve(path)
 }
 
+/// Resolves symlinks/junctions and Windows 8.3 short paths (e.g. `RUNNER~1` -> `runneradmin`)
+/// for an existing directory, falling back to `resolve_real_directory_path`.
+pub fn canonical_physical_dir(path: &str) -> String {
+    let resolved = resolve_real_directory_path(path);
+    match dunce::canonicalize(Path::new(&resolved)) {
+        Ok(canon) => trim_trailing_dir_sep(&canon.to_string_lossy()),
+        Err(_) => resolved,
+    }
+}
+
 pub fn canonical_path_key(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed.is_empty() {

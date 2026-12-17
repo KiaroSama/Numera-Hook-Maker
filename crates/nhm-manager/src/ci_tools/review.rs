@@ -2,7 +2,9 @@
 
 use crate::audit::ManagementAuditSession;
 use crate::installer::evaluate::{RecordUpdateState, evaluate_record_update_state};
-use crate::path_canonical::{path_has_reparse_component, paths_equal_platform, read_utf8_strict};
+use crate::path_canonical::{
+    canonical_physical_dir, path_has_reparse_component, paths_equal_platform, read_utf8_strict,
+};
 use crate::registry::model::InstallRecord;
 use crate::registry::storage::{get_install_record_by_id, get_install_state_dir};
 use crate::registry::validate::validate_managed_record;
@@ -288,7 +290,10 @@ fn build_enrollment_context(
         ],
     )?;
     if id_lines.len() != 3
-        || !paths_equal_platform(&id_lines[0], root)
+        || !paths_equal_platform(
+            &canonical_physical_dir(&id_lines[0]),
+            &canonical_physical_dir(root),
+        )
         || id_lines[1] != commit
         || id_lines[2] != branch
     {

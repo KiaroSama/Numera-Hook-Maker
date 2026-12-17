@@ -215,12 +215,20 @@ struct ReportCostArgs {
 struct RunTestsGuardedArgs {
     #[arg(long)]
     file_path: String,
-    #[arg(long = "arguments")]
+    #[arg(long = "arguments", allow_hyphen_values = true)]
     arguments: Vec<String>,
+    #[arg(long, default_value = "")]
+    arguments_json: String,
     #[arg(long)]
     working_directory: Option<PathBuf>,
     #[arg(long, default_value_t = 120)]
     timeout_seconds: u64,
+    #[arg(long)]
+    idle_timeout_seconds: Option<u64>,
+    #[arg(long)]
+    heartbeat_seconds: Option<u64>,
+    #[arg(long)]
+    max_memory_mb: Option<u64>,
     #[arg(long, default_value = "")]
     project_fingerprint: String,
     #[arg(long, default_value = "")]
@@ -531,9 +539,21 @@ fn main() -> ExitCode {
             }
         }
         Some(Commands::RunTestsGuarded(a)) => {
+            let _ = (a.idle_timeout_seconds, a.heartbeat_seconds, a.max_memory_mb);
+            let mut arguments = Vec::new();
+            if !a.arguments_json.trim().is_empty() {
+                match serde_json::from_str::<Vec<String>>(&a.arguments_json) {
+                    Ok(parsed) => arguments.extend(parsed),
+                    Err(e) => {
+                        eprintln!("Invalid --arguments-json array: {e}");
+                        return 1;
+                    }
+                }
+            }
+            arguments.extend(a.arguments);
             match run_tests_guarded(&GuardedRunRequest {
                 file_path: a.file_path,
-                arguments: a.arguments,
+                arguments,
                 working_directory: a.working_directory,
                 timeout_seconds: a.timeout_seconds,
                 project_fingerprint: a.project_fingerprint,

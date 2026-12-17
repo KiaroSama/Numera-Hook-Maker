@@ -1,6 +1,6 @@
 //! Native `.git/hooks/pre-push` wrapper generation and repository installation.
 
-use crate::path_canonical::{paths_equal_platform, resolve_real_directory_path};
+use crate::path_canonical::{canonical_physical_dir, paths_equal_platform};
 use crate::registry::model::NativeGitSubrecord;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,8 +57,8 @@ pub fn install_ignore_pre_push(
         return Ok(None);
     };
     let project_str = project_root.to_string_lossy();
-    let real_top = resolve_real_directory_path(&top_level);
-    let real_proj = resolve_real_directory_path(&project_str);
+    let real_top = canonical_physical_dir(&top_level);
+    let real_proj = canonical_physical_dir(&project_str);
     if !paths_equal_platform(&real_top, &real_proj) {
         return Ok(None);
     }

@@ -4,8 +4,7 @@ pub mod scanner;
 
 use crate::audit::ManagementAuditSession;
 use crate::path_canonical::{
-    path_has_reparse_component, paths_equal_platform, resolve_real_directory_path,
-    trim_trailing_dir_sep,
+    canonical_physical_dir, path_has_reparse_component, paths_equal_platform, trim_trailing_dir_sep,
 };
 use chrono::{SecondsFormat, Utc};
 use regex::Regex;
@@ -125,8 +124,8 @@ fn validate_evidence_request(
     )?;
     let top_raw = String::from_utf8(top_bytes).map_err(|e| e.to_string())?;
     let top_clean = trim_trailing_dir_sep(top_raw.trim());
-    let real_top = resolve_real_directory_path(&top_clean);
-    let real_root = resolve_real_directory_path(&root_str);
+    let real_top = canonical_physical_dir(&top_clean);
+    let real_root = canonical_physical_dir(&root_str);
     if !paths_equal_platform(&real_top, &real_root) {
         return Err("ProjectRoot must be the repository top-level directory.".to_owned());
     }
