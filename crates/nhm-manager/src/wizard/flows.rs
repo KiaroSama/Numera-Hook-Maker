@@ -1,0 +1,641 @@
+//! Wizard main subflows: install, create, config install, status scan, relocate, and fleet update.
+
+use crate::catalog::{HOOK_CATALOG, HookCatalogEntry, effective_timeout_seconds};
+use crate::fleet::run_fleet_update;
+use crate::installer::install::{InstallRequest, install_hook};
+use crate::registry::model::RegistryRecord;
+use crate::registry::storage::read_install_registry;
+use crate::results::OverallResult;
+use crate::status::{HookStatusScanRequest, run_hook_status_scan};
+use crate::uninstaller::discovered::uninstall_discovered_record;
+use crate::uninstaller::uninstall::{UninstallRequest, uninstall_hook};
+use crate::wizard::create_hook::{
+    prompt_project_roots, run_create_custom_hook, run_reset_sync_groups, slugify,
+};
+use crate::wizard::presentation::{
+    read_answer, read_yes_no, write_error_line, write_field, write_menu_line, write_menu_title,
+    write_note_line, write_ok_line, write_phase_header,
+};
+use crate::wizard::relocate_flow::run_fix_relocated_projects;
+use nhm_core::json_io::{read_json_file, write_json_file_atomic};
+use nhm_core::selection::parse_menu_selection;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, Write};
+use std::path::Path;
+
+fn shipped_non_sync_hooks() -> Vec<&'static HookCatalogEntry> {
+    let mut entries: Vec<&'static HookCatalogEntry> =
+        HOOK_CATALOG.iter().filter(|e| !e.is_sync_engine).collect();
+    entries.sort_by_key(|e| e.order);
+    entries
+}
+
+pub fn run_custom_hook_menu<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    tool_root: &Path,
+    config_path: &Path,
+    no_install: bool,
+    backup_stamp: &str,
+) -> Result<(), &'static str> {
+    let shipped_count = shipped_non_sync_hooks().len();
+    let update_index = shipped_count + 3;
+    write_phase_header("Create or Install a Hook", '=');
+    write_menu_title("Options:");
+    write_menu_line(
+        1,
+        "Install an existing hook",
+        "(sync group + hooks\\ - interactive)",
+    );
+    write_menu_line(2, "Create a new hook", "(guided templates)");
+    write_menu_line(
+        3,
+        "Install from config",
+        "(reads the hook's .env - no questions)",
+    );
+    write_menu_line(
+        4,
+        "Update installed hooks",
+        &format!("(same as item {update_index} in the hook list)"),
+    );
+
+    loop {
+        let choice = read_answer(reader, writer, "Select an option [1-4, Enter=1] (0=back)")?;
+        match choice.as_str() {
+            "" | "1" => {
+                run_install_existing_hook(
+                    reader,
+                    writer,
+                    tool_root,
+                    config_path,
+                    no_install,
+                    backup_stamp,
+                )?;
+                return Ok(());
+            }
+            "2" => {
+                run_create_custom_hook(reader, writer, tool_root)?;
+                return Ok(());
+            }
+            "3" => {
+                run_install_from_config(
+                    reader,
+                    writer,
+                    tool_root,
+                    config_path,
+                    no_install,
+                    backup_stamp,
+                )?;
+                return Ok(());
+            }
+            "4" => {
+                run_update_fleet_flow(tool_root, config_path);
+                return Ok(());
+            }
+            "0" => return Ok(()),
+            _ => write_error_line("Enter 1, 2, 3, 4 or 0."),
+        }
+    }
+}
+
+fn run_install_existing_hook<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    tool_root: &Path,
+    config_path: &Path,
+    no_install: bool,
+    backup_stamp: &str,
+) -> Result<(), &'static str> {
+    let hooks = shipped_non_sync_hooks();
+    let update_index = hooks.len() + 3;
+    let status_index = update_index + 1;
+    let uninstall_index = status_index + 1;
+    let reset_index = uninstall_index + 1;
+    let relocate_index = reset_index + 1;
+    let max_index = relocate_index;
+    let hook_end = hooks.len() + 2;
+
+    loop {
+        write_phase_header("Available Hooks", '-');
+        write_menu_title("Available hooks (hooks\\):");
+        write_menu_line(
+            1,
+            "Select all hooks",
+            &format!("[all] - run the sync group (2) and install every hook below (3-{hook_end})"),
+        );
+        write_menu_line(
+            2,
+            "Create or update a sync group",
+            "[pre-task] - sync .ai knowledge across projects",
+        );
+        for (i, h) in hooks.iter().enumerate() {
+            write_menu_line(
+                i + 3,
+                h.label,
+                &format!("{} {}", h.when.tag(), h.description),
+            );
+        }
+        write_menu_line(
+            update_index,
+            "Update installed hooks",
+            "[manage] - refresh installed hooks from current source",
+        );
+        write_menu_line(
+            status_index,
+            "Get hook status",
+            "[manage] - scan a path for installed hooks and track results",
+        );
+        write_menu_line(
+            uninstall_index,
+            "Uninstall installed hooks",
+            "[manage] - remove installed hooks (keeps sources)",
+        );
+        write_menu_line(
+            reset_index,
+            "Reset sync groups",
+            "[manage] - clear sync groups from config (files untouched)",
+        );
+        write_menu_line(
+            relocate_index,
+            "Fix a renamed or moved project",
+            "[manage] - repoint hooks for a moved folder",
+        );
+        write_note_line(&format!(
+            "Tip: use lists and ranges, e.g. 3-8 (1 alone runs everything: the sync group AND every hook). Hooks are 3-{hook_end}; {update_index}/{status_index}/{uninstall_index}/{reset_index}/{relocate_index} are management actions - pick one on its own."
+        ));
+
+        let raw = read_answer(
+            reader,
+            writer,
+            "Select a hook (number, list, or range, Enter=2, 0=back)",
+        )?;
+        if raw == "0" {
+            return Ok(());
+        }
+        let effective = if raw.is_empty() { "2" } else { raw.as_str() };
+        let parsed = match parse_menu_selection(effective, max_index) {
+            Ok(sel) if sel.is_cancel() => return Ok(()),
+            Ok(sel) => sel.indices().to_vec(),
+            Err(e) => {
+                write_error_line(&e);
+                continue;
+            }
+        };
+
+        let mgmt_hits: Vec<usize> = parsed
+            .iter()
+            .copied()
+            .filter(|&n| n >= update_index)
+            .collect();
+        if !mgmt_hits.is_empty() {
+            if parsed.len() != 1 {
+                write_error_line(&format!(
+                    "Select {update_index} (update), {status_index} (status), {uninstall_index} (uninstall), {reset_index} (reset sync groups) or {relocate_index} (fix a renamed project) on its own - it cannot be combined with hook selections or with each other."
+                ));
+                continue;
+            }
+            match parsed[0] {
+                x if x == update_index => run_update_fleet_flow(tool_root, config_path),
+                x if x == status_index => run_status_scan_flow(reader, writer, tool_root)?,
+                x if x == uninstall_index => {
+                    run_uninstall_flow(reader, writer, tool_root, backup_stamp)?
+                }
+                x if x == reset_index => run_reset_sync_groups(reader, writer, config_path)?,
+                _ => run_fix_relocated_projects(reader, writer, tool_root, config_path)?,
+            }
+            return Ok(());
+        }
+
+        let run_sync_group = parsed.contains(&1) || parsed.contains(&2);
+        let selected_hooks: Vec<&'static HookCatalogEntry> = if parsed.contains(&1) {
+            hooks.clone()
+        } else {
+            parsed
+                .iter()
+                .filter(|&&n| n >= 3 && n <= hook_end)
+                .map(|&n| hooks[n - 3])
+                .collect()
+        };
+
+        if run_sync_group {
+            run_sync_group_install(
+                reader,
+                writer,
+                tool_root,
+                config_path,
+                no_install,
+                backup_stamp,
+            )?;
+        }
+        if !selected_hooks.is_empty() {
+            install_selected_hooks(
+                reader,
+                writer,
+                tool_root,
+                config_path,
+                &selected_hooks,
+                no_install,
+                backup_stamp,
+            )?;
+        }
+        return Ok(());
+    }
+}
+
+fn run_sync_group_install<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    tool_root: &Path,
+    config_path: &Path,
+    no_install: bool,
+    backup_stamp: &str,
+) -> Result<(), &'static str> {
+    write_phase_header("Create or Update a Sync Group", '-');
+    let group_name = read_answer(reader, writer, "Sync group name (0=skip)")?;
+    if group_name == "0" || group_name.is_empty() {
+        return Ok(());
+    }
+    let Some(roots) = prompt_project_roots(reader, writer, 2)? else {
+        return Ok(());
+    };
+    let clients = prompt_clients(reader, writer)?;
+    if no_install {
+        write_note_line("Dry run (-NoInstall): sync group changes skipped.");
+        return Ok(());
+    }
+
+    let profile_id = slugify(&group_name);
+    let mut routes = Vec::new();
+    for (i, src) in roots.iter().enumerate() {
+        for (j, dst) in roots.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let sname = Path::new(src)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("src");
+            let dname = Path::new(dst)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("dst");
+            routes.push(json!({
+                "id": format!("r-{}-to-{}", i + 1, j + 1),
+                "source": { "root": src, "name": sname },
+                "destination": { "root": dst, "name": dname },
+            }));
+        }
+    }
+
+    let mut cfg = read_json_file(config_path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| json!({ "profiles": [] }));
+    if !cfg.is_object() {
+        cfg = json!({ "profiles": [] });
+    }
+    let profiles = cfg.as_object_mut().and_then(|m| {
+        m.entry("profiles".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+    });
+    if let Some(arr) = profiles {
+        arr.retain(|p| p.get("id").and_then(Value::as_str) != Some(profile_id.as_str()));
+        arr.push(json!({ "id": profile_id, "name": group_name, "routes": routes }));
+    }
+    if let Err(e) = write_json_file_atomic(cfg, config_path.to_string_lossy().into_owned()) {
+        write_error_line(&format!("Could not save sync config: {e}"));
+        return Ok(());
+    }
+
+    if let Some(sync_entry) = HOOK_CATALOG.iter().find(|e| e.is_sync_engine) {
+        let events: Vec<String> = sync_entry
+            .recommended_events
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        for root in &roots {
+            let r = install_hook(&InstallRequest {
+                tool_root: tool_root.to_path_buf(),
+                hook_name: sync_entry.internal_name.to_owned(),
+                scope: "project".to_owned(),
+                target_project: root.clone(),
+                events: events.clone(),
+                clients: clients.clone(),
+                timeout: sync_entry.explicit_timeout_seconds,
+                profile: profile_id.clone(),
+                config_path: config_path.to_string_lossy().into_owned(),
+                result_path: None,
+                batch_backup_stamp: backup_stamp.to_owned(),
+                skip_registry_write: false,
+            });
+            if matches!(r.overall, OverallResult::Ok | OverallResult::Partial) {
+                write_ok_line(&format!("Installed sync profile '{profile_id}' -> {root}"));
+            } else {
+                write_error_line(&format!(
+                    "Failed installing sync profile -> {root}: {}",
+                    r.error.unwrap_or_default()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn install_selected_hooks<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    tool_root: &Path,
+    config_path: &Path,
+    hooks: &[&'static HookCatalogEntry],
+    no_install: bool,
+    backup_stamp: &str,
+) -> Result<(), &'static str> {
+    let clients = prompt_clients(reader, writer)?;
+    let Some(targets) = prompt_project_roots(reader, writer, 1)? else {
+        return Ok(());
+    };
+    if no_install {
+        write_note_line("Dry run (-NoInstall): no files or settings were modified.");
+        return Ok(());
+    }
+
+    let mut ok_count = 0usize;
+    let mut fail_count = 0usize;
+    for &entry in hooks {
+        let timeout = effective_timeout_seconds(Some(entry), None);
+        let events: Vec<String> = entry
+            .recommended_events
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        for target in &targets {
+            let report = install_hook(&InstallRequest {
+                tool_root: tool_root.to_path_buf(),
+                hook_name: entry.internal_name.to_owned(),
+                scope: "project".to_owned(),
+                target_project: target.clone(),
+                events: events.clone(),
+                clients: clients.clone(),
+                timeout: Some(timeout),
+                profile: String::new(),
+                config_path: config_path.to_string_lossy().into_owned(),
+                result_path: None,
+                batch_backup_stamp: backup_stamp.to_owned(),
+                skip_registry_write: false,
+            });
+            match report.overall {
+                OverallResult::Ok | OverallResult::Partial => {
+                    ok_count += 1;
+                    write_ok_line(&format!("Installed {} -> {target}", entry.internal_name));
+                }
+                _ => {
+                    fail_count += 1;
+                    write_error_line(&format!(
+                        "Failed {} -> {target}: {}",
+                        entry.internal_name,
+                        report.error.unwrap_or_else(|| "install failed".to_owned())
+                    ));
+                }
+            }
+        }
+    }
+
+    write_phase_header("Install Summary", '-');
+    write_field("Installed", &ok_count.to_string());
+    write_field("Failed", &fail_count.to_string());
+    Ok(())
+}
+
+fn run_install_from_config<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    tool_root: &Path,
+    config_path: &Path,
+    no_install: bool,
+    backup_stamp: &str,
+) -> Result<(), &'static str> {
+    write_phase_header("Install from Config", '-');
+    let hooks = shipped_non_sync_hooks();
+    for (idx, h) in hooks.iter().enumerate() {
+        write_menu_line(
+            idx + 1,
+            h.label,
+            &format!("{} {}", h.when.tag(), h.description),
+        );
+    }
+    let raw = read_answer(reader, writer, "Select hook number (0=back)")?;
+    if raw == "0" || raw.is_empty() {
+        return Ok(());
+    }
+    let Ok(idx) = raw.parse::<usize>() else {
+        write_error_line("Enter a valid hook number.");
+        return Ok(());
+    };
+    let Some(&entry) = hooks.get(idx.saturating_sub(1)) else {
+        write_error_line("Hook index out of range.");
+        return Ok(());
+    };
+    let Some(targets) = prompt_project_roots(reader, writer, 1)? else {
+        return Ok(());
+    };
+    if no_install {
+        write_note_line("Dry run (-NoInstall): no files or settings were modified.");
+        return Ok(());
+    }
+    let clients = vec!["claude".to_owned(), "codex".to_owned()];
+    let events: Vec<String> = entry
+        .recommended_events
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    for target in &targets {
+        let r = install_hook(&InstallRequest {
+            tool_root: tool_root.to_path_buf(),
+            hook_name: entry.internal_name.to_owned(),
+            scope: "project".to_owned(),
+            target_project: target.clone(),
+            events: events.clone(),
+            clients: clients.clone(),
+            timeout: Some(effective_timeout_seconds(Some(entry), None)),
+            profile: String::new(),
+            config_path: config_path.to_string_lossy().into_owned(),
+            result_path: None,
+            batch_backup_stamp: backup_stamp.to_owned(),
+            skip_registry_write: false,
+        });
+        if matches!(r.overall, OverallResult::Ok | OverallResult::Partial) {
+            write_ok_line(&format!("Installed {} -> {target}", entry.internal_name));
+        } else {
+            write_error_line(&format!(
+                "Failed {} -> {target}: {}",
+                entry.internal_name,
+                r.error.unwrap_or_default()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn prompt_clients<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<Vec<String>, &'static str> {
+    write_menu_title(
+        "Target AI clients (Claude installs also manage Antigravity/OpenCode bridges):",
+    );
+    write_menu_line(1, "Claude + Codex", "(default)");
+    write_menu_line(2, "Claude only", "");
+    write_menu_line(3, "Codex only", "");
+    loop {
+        let raw = read_answer(reader, writer, "Select client(s) [1-3, Enter=1]")?;
+        match raw.as_str() {
+            "" | "1" => return Ok(vec!["claude".to_owned(), "codex".to_owned()]),
+            "2" => return Ok(vec!["claude".to_owned()]),
+            "3" => return Ok(vec!["codex".to_owned()]),
+            _ => write_error_line("Enter 1, 2, or 3."),
+        }
+    }
+}
+
+pub fn run_update_fleet_flow(tool_root: &Path, config_path: &Path) {
+    write_phase_header("Update Previously Installed Hooks", '=');
+    let summary = run_fleet_update(tool_root, Some(config_path));
+    write_field("Total records", &summary.total_managed.to_string());
+    write_field("Refreshed", &summary.updated.to_string());
+    write_field("Current", &summary.current.to_string());
+    write_field("Unreachable", &summary.unreachable.to_string());
+    write_field("Failed", &summary.failed.to_string());
+    write_field("Bridges synced", &summary.bridges_synced.to_string());
+    if !summary.errors.is_empty() {
+        for err in summary.errors.iter().take(10) {
+            write_error_line(err);
+        }
+    } else {
+        write_ok_line("Fleet update finished.");
+    }
+}
+
+fn run_status_scan_flow<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    tool_root: &Path,
+) -> Result<(), &'static str> {
+    write_phase_header("Scan for Installed Hooks", '-');
+    let root_input = read_answer(reader, writer, "Folder to scan (0=back)")?;
+    if root_input == "0" || root_input.is_empty() {
+        return Ok(());
+    }
+    let include_global = read_yes_no(reader, writer, "Include global user settings?", false)?;
+    match run_hook_status_scan(&HookStatusScanRequest {
+        scan_root: Path::new(&root_input).to_path_buf(),
+        include_global,
+        tool_root: tool_root.to_path_buf(),
+        result_path: None,
+        no_persist: false,
+        max_depth: 0,
+    }) {
+        Ok(res) => write_ok_line(&res.summary_line),
+        Err(e) => write_error_line(&e),
+    }
+    Ok(())
+}
+
+pub fn run_uninstall_flow<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    tool_root: &Path,
+    backup_stamp: &str,
+) -> Result<(), &'static str> {
+    write_phase_header("Remove Hooks from a Project", '=');
+    let project_input = read_answer(reader, writer, "Project root path (Enter=list all, 0=back)")?;
+    if project_input == "0" {
+        return Ok(());
+    }
+
+    let reg = read_install_registry(tool_root);
+    let filter_canon = if project_input.is_empty() {
+        String::new()
+    } else {
+        fs::canonicalize(&project_input)
+            .unwrap_or_else(|_| Path::new(&project_input).to_path_buf())
+            .to_string_lossy()
+            .into_owned()
+    };
+
+    let mut matching_ids: Vec<(String, String, bool)> = Vec::new();
+    for rec in &reg.installs {
+        let proj = match rec {
+            RegistryRecord::Managed(m) => &m.target_project_root,
+            RegistryRecord::Discovered(d) => &d.target_project_root,
+        };
+        if !filter_canon.is_empty()
+            && !proj.eq_ignore_ascii_case(&project_input)
+            && !proj.eq_ignore_ascii_case(&filter_canon)
+        {
+            continue;
+        }
+        let is_disc = rec.as_discovered().is_some();
+        let label = match rec {
+            RegistryRecord::Managed(m) => {
+                format!("{} [{}]", m.friendly_name, m.target_project_root)
+            }
+            RegistryRecord::Discovered(d) => {
+                format!(
+                    "{} [discovered: {}]",
+                    d.friendly_name, d.target_project_root
+                )
+            }
+        };
+        matching_ids.push((rec.id().to_owned(), label, is_disc));
+    }
+
+    if matching_ids.is_empty() {
+        write_note_line("No matching installed hooks found.");
+        return Ok(());
+    }
+    for (idx, (_, label, _)) in matching_ids.iter().enumerate() {
+        write_menu_line(idx + 1, label, "");
+    }
+
+    let selected: Vec<usize> = loop {
+        let raw = read_answer(
+            reader,
+            writer,
+            "Select hook(s) to remove [e.g. 1,3 or 1-4, Enter=All, 0=back]",
+        )?;
+        match parse_menu_selection(&raw, matching_ids.len()) {
+            Ok(sel) if sel.is_cancel() => return Ok(()),
+            Ok(sel) => break sel.indices().to_vec(),
+            Err(e) => write_error_line(&e),
+        }
+    };
+
+    for idx in selected {
+        let (id, label, is_disc) = &matching_ids[idx - 1];
+        if *is_disc {
+            match uninstall_discovered_record(tool_root, id) {
+                Ok(()) => write_ok_line(&format!("Removed discovered {label}")),
+                Err(e) => write_error_line(&format!("Failed removing {label}: {e}")),
+            }
+        } else {
+            let r = uninstall_hook(&UninstallRequest {
+                tool_root: tool_root.to_path_buf(),
+                record_id: id.clone(),
+                clients: Vec::new(),
+                retire_sync_routes: true,
+                result_path: None,
+                batch_backup_stamp: backup_stamp.to_owned(),
+                skip_registry_write: false,
+            });
+            if matches!(r.overall, OverallResult::Ok | OverallResult::Partial) {
+                write_ok_line(&format!("Removed {label}"));
+            } else {
+                write_error_line(&format!(
+                    "Failed removing {label}: {}",
+                    r.error.unwrap_or_default()
+                ));
+            }
+        }
+    }
+    Ok(())
+}

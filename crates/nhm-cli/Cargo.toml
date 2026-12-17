@@ -1,0 +1,27 @@
+[package]
+name = "nhm-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "numera-hook-maker"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ctrlc.workspace = true
+nhm-core = { path = "../nhm-core" }
+nhm-hooks = { path = "../nhm-hooks" }
+nhm-manager = { path = "../nhm-manager" }
+nhm-protocol = { path = "../nhm-protocol" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[lints]
+workspace = true

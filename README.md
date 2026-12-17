@@ -1,85 +1,125 @@
+<p align="center">
+  <img src="assets/logo.png" alt="Numera Hook Maker logo" width="240">
+</p>
+
+<h1 align="center">Numera Hook Maker</h1>
+
 <div align="center">
 
-# Hook Maker
+**Single-binary Rust tool to build, install, bridge, and manage agent hooks on Windows and Linux.**
 
-**Build, install, and manage Claude Code and Codex CLI hooks on Windows.**
-
-[![GitHub Actions CI workflow on main](https://img.shields.io/badge/CI-GitHub%20Actions-16a34a)](.github/workflows/ci.yml)
-[![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
-[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-c2415b)](https://github.com/KiaroSama/Hook-Maker/releases/tag/v1.0.0)
-[![PowerShell 7.6.10 and Windows PowerShell 5.1.26100.10068 measured locally](https://img.shields.io/badge/PowerShell-7.6.10%20%7C%205.1.26100.10068-8b5cf6)](.github/workflows/ci.yml)
-[![Runs on Windows](https://img.shields.io/badge/platform-Windows-0891b2)](.github/workflows/ci.yml)
-[![Launch the setup wizard with run.ps1](https://img.shields.io/badge/install-PowerShell%20wizard-4f46e5)](run.ps1)
-[![Hook reference with events and configuration](https://img.shields.io/badge/docs-Hook%20reference-0284c7)](docs/HOOKS.md)
-[![Measured size of tracked repository files in decimal megabytes](https://img.shields.io/badge/repo%20size-7.8%20MB-ca8a04)](README.md)
-[![Registers hooks for Claude Code and Codex CLI](https://img.shields.io/badge/clients-Claude%20Code%20%7C%20Codex%20CLI-b45309)](docs/HOOKS.md)
-[![Shipped hook count includes 30 packages and the sync engine](https://img.shields.io/badge/hooks-31%20shipped-15803d)](docs/HOOKS.md)
-[![Cross-project knowledge sync lists changed source notes](https://img.shields.io/badge/sync-Knowledge%20sync-0d9488)](sync-hooks.example.json)
-[![Read the registry and sync transaction contracts](https://img.shields.io/badge/registry-Transactional%20updates-334155)](docs/STORAGE-TRANSACTIONS.md)
-[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
+[![CI workflow status on main](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](.github/workflows/ci.yml)
+[![Gitleaks secret scan status on pushes](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](.github/workflows/gitleaks.yml)
+[![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb?style=flat-square)](LICENSE)
+[![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
+[![Latest signed release](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
+[![Test suite 92 passing](https://img.shields.io/badge/tests-92%20passing-65a30d?style=flat-square)](crates/nhm-cli/tests)
+[![Built with Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](rust-toolchain.toml)
+[![64-bit Windows and Linux platforms](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2?style=flat-square)](.github/workflows/release.yml)
+[![Install signed binary or launcher](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5?style=flat-square)](#quick-start)
+[![Hook reference documentation](https://img.shields.io/badge/docs-Hook%20reference-0284c7?style=flat-square)](docs/HOOKS.md)
+[![Live repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Hook-Maker?style=flat-square&color=ca8a04)](https://github.com/KiaroSama/Numera-Hook-Maker)
+[![Supported AI coding clients](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309?style=flat-square)](docs/HOOKS.md)
+[![31 built-in hooks](https://img.shields.io/badge/hooks-31%20built--in-15803d?style=flat-square)](docs/HOOKS.md)
+[![Authenticode and RSA SHA-256 release signing](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-0d9488?style=flat-square)](docs/signing/publisher.json)
+[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
 </div>
 
-[راهنمای فارسی](README-FA.md) · [Hook reference](docs/HOOKS.md) · [Operator guide](docs/OPERATIONS.md)
+[راهنمای فارسی](README-FA.md) · [Hook reference](docs/HOOKS.md) · [Operator guide](docs/OPERATIONS.md) · [Changelog](CHANGELOG.md)
 
-## What Hook Maker does
+## What Numera Hook Maker does
 
-31 hooks ship with Hook Maker: 30 custom hook packages and a cross-project knowledge sync engine. The wizard installs selected hooks into project folders and registers them for one or both clients. The sync engine lists changed source Markdown paths. The destination agent reads the listed notes and adds any reusable lessons to its own memory.
+Numera Hook Maker compiles all 31 built-in hooks and the full management suite into one standalone Rust executable (`bin/Numera Hook Maker.exe` on Windows, `bin/Numera Hook Maker` on Linux). It installs and updates hooks for Claude Code and Codex CLI, automatically attaches upstream bridges for Antigravity and OpenCode wherever Claude hooks exist, and runs cross-project knowledge sync, safety gates, CI verification, and status auditing without requiring PowerShell scripts at hook runtime.
 
 ## Quick start
 
-You need Windows, PowerShell 7 (recommended) or Windows PowerShell 5.1, and the client you plan to use. Have Git available for Git-aware hooks. Some hooks need additional tools; check the [hook reference](docs/HOOKS.md) before installing those.
+Download the signed archive for your 64-bit platform (`windows-x64`, `windows-arm64`, `linux-x64`, or `linux-arm64`) from [Releases](https://github.com/KiaroSama/Numera-Hook-Maker/releases) and extract it so the binary lives at `bin/Numera Hook Maker.exe` (Windows) or `bin/Numera Hook Maker` (Linux).
 
-Open PowerShell in your Hook Maker checkout and run:
+Or run the thin launcher from the folder root:
 
-```powershell
-.\run.ps1
-```
+- **Windows:** `.\run.ps1`
+- **Linux:** `./run.sh`
+
+Both launchers check for `bin/Numera Hook Maker(.exe)` and forward straight to it (`wizard` when invoked with no arguments, or any CLI subcommand).
 
 1. Choose `1` (**Create or install a hook**), then `1` (**Install an existing hook**).
-2. Choose an individual hook, `2` for a sync group, or `1` to install the sync group and all shipped custom hooks. To install a subset, use a list or range such as `3-8,20`.
-3. Select Claude Code, Codex CLI, or both. Enter the target project paths, review the events and destinations, then confirm.
-4. Restart the client. In Codex, use `/hooks` to review and trust the newly registered command before trying it.
+2. Pick a single hook, `2` for a sync group, or `1` for the sync group plus all built-in hooks. Ranges and lists such as `3-8,20` work too.
+3. Choose Claude Code, Codex CLI, or both. When a project has Claude hooks active, Numera Hook Maker automatically adds the upstream Antigravity (`.agents/hooks.json`) and OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) bridges so all four clients share the same hook rules with zero double runs.
+4. Restart the client. In Codex, approve the registered command in `/hooks` before first use.
 
-An individual hook offers its recommended events first. Once installed, the target holds its own runtime copy; changes in the Hook Maker checkout do not update it automatically.
+## Antigravity & OpenCode upstream bridges
 
-## Configure hooks and sync
+Instead of maintaining four separate copies of every hook rule, each project with active Claude hooks receives lightweight upstream adapters:
 
-Each shipped hook includes an `.env.example` with its settings. Copy it to `.env` in the hook folder and supply `TARGET_PROJECTS` (semicolon-separated paths), `EVENTS`, and `CLIENTS` (`Both`, `Claude`, or `Codex`). In the wizard, choose `1` then `3` to install from config without prompts. Keep populated local configuration out of Git.
+- **Antigravity:** `.agents/hooks.json` invokes `"<binary>" bridge antigravity`, translating Antigravity events into Claude hook calls and returning mapped decisions.
+- **OpenCode:** `.opencode/plugins/numera-hook-maker-bridge/` invokes `"<binary>" bridge opencode`, forwarding OpenCode lifecycle hooks into the project's active hooks.
 
-For knowledge sync, choose a sync group with at least two project roots. The wizard creates or updates `sync-hooks.json` routes so each member can see changed source paths from the others. The hook leaves the source read-only and creates no copies. See the [sample config](sync-hooks.example.json) and [sync instructions](docs/OPERATIONS.md#sync-config).
+Global dispatchers stand aside per project whenever these local bridges exist, and uninstalling the last Claude hook removes the empty bridge files cleanly.
 
-## Manage installed hooks
+## CLI subcommands & fleet management
 
-| Menu entry | Use |
+All wizard actions also run directly from the single binary (or via `.\run.ps1 <args>` / `./run.sh <args>`):
+
+| Command | Purpose |
 | --- | --- |
-| `33` Update | Refresh installed runtimes and report what changed. |
-| `34` Status | Inspect registrations and installed files without executing the hooks. |
-| `35` Uninstall | Remove selected registrations and files Hook Maker owns. |
-| `36` Reset groups | Preview the list and confirm removal of all sync groups. Installed hooks stay in place. |
-| `37` Fix moved project | Reconnect a project after a rename or move. |
+| `wizard` | Interactive TUI wizard (default when run with no arguments) |
+| `hook <Name> [--client claude\|codex]` | Run one of the 31 built-in hooks directly on hook JSON stdin |
+| `bridge antigravity\|opencode` | Upstream event translator for Antigravity / OpenCode |
+| `install` / `uninstall` / `repair` | Scriptable project or global installation management |
+| `update-fleet` | Parallel (`rayon`) update + upstream bridge sync across all registered projects |
+| `relocate` | Rebase moved/renamed projects with comma/range/default-All selection (`2,4`, `3-6`, `All`) |
+| `status` | Iterative read-only scanner for installed and third-party hooks |
+| `validate-config` | Validate `sync-hooks.json` schema and routes |
+| `report-cost` | Summarize Claude transcript `stop_hook_summary` hook durations |
+| `run-tests-guarded` | Bounded test runner with wall/idle/memory caps and process-tree cleanup |
+| `ci-evidence` / `ci-review` / `repo-trust` | Pre-analysis CI evidence, private workload review, and trust management |
+| `verify-binary` | Verify 64-bit PE/ELF architecture, metadata, and embedded logo bytes |
 
-Or preview fleet updates from the checkout:
+## Performance benchmarks (PowerShell vs pure Rust)
 
-```powershell
-pwsh -NoProfile -File .\scripts\Update-Fleet.ps1 -WhatIf
+Measured on Windows x64 (`Rust 1.100.1 --release` vs legacy `pwsh 7.6.11`, median of 5 runs after warmup, peak working set via Win32 `GetProcessMemoryInfo`):
+
+| Workload | Legacy (`pwsh`) ms | Rust ms | Speedup | Peak RAM Change |
+| --- | ---: | ---: | ---: | ---: |
+| `Hook: Secrets-Check` | 3,173.3 | 1,968.0 | 1.61x faster | -94.3% (176.2 MB -> 10.1 MB) |
+| `Hook: Writing-Voice-Check` | 1,236.8 | 65.1 | 19.00x faster | -90.5% (98.3 MB -> 9.4 MB) |
+| `Hook: Ci-Status-Check` | 1,483.5 | 46.5 | 31.90x faster | -91.7% (107.0 MB -> 8.9 MB) |
+| `CLI: Validate-Config` | 1,068.0 | 42.9 | 24.90x faster | -91.7% (97.9 MB -> 8.1 MB) |
+| `CLI: Report-HookCost` | 1,075.7 | 53.2 | 20.22x faster | -91.0% (106.9 MB -> 9.7 MB) |
+| `CLI: Status scan` | 9,207.0 | 94.0 | 97.95x faster | -96.3% (315.1 MB -> 11.8 MB) |
+| `CLI: Update-Fleet` (10 projects) | 2,219.1 | 368.6 | 6.02x faster | -89.2% (181.8 MB -> 19.7 MB) |
+
+- **Binary footprint:** replaces 460 runtime `.ps1`/`.cs` files (`6.87 MB`, requiring `pwsh 7`) with 1 self-contained binary (`11.45 MB` on Windows with embedded logo and zero PowerShell dependency) plus thin `run.ps1` / `run.sh` launchers.
+
+## Releases and Tags
+
+Release packages and checksums are built and signed in GitHub Actions inside the protected `numera-signing` environment for all four 64-bit targets (`windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`). Windows binaries carry an RFC 3161 timestamped Authenticode signature, and every release archive carries a detached SHA-256 RSA-3072 signature plus build provenance attestation.
+
+Verify any downloaded archive against [docs/signing/publisher.json](docs/signing/publisher.json) and the attached `publisher-key.pem` / `SHA256SUMS.sig`:
+
+```sh
+openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
+sha256sum -c SHA256SUMS
 ```
 
-The preview lists current, stale, pending-migration, unreachable and skipped registrations. Review it before applying changes. See the [operator guide](docs/OPERATIONS.md) for update, removal, runtime location, logging, and custom hook examples.
+See [Tags](https://github.com/KiaroSama/Numera-Hook-Maker/tags), [Releases](https://github.com/KiaroSama/Numera-Hook-Maker/releases), and [CHANGELOG.md](CHANGELOG.md).
 
 ## Troubleshooting and reference
 
-- [Hook reference](docs/HOOKS.md): events, configuration and how each hook reports findings.
-- [Cloud CI and silent waits](docs/HOOKS.md#ci-status-check) and [local run consent](docs/HOOKS.md#test-run-guard): how the two clients handle the current commit and local exceptions.
-- [Test and update recovery](docs/TEST-HOOK-RECOVERY.md): blocked or interrupted operations. A historical recovery record does not validate a new run.
-- [CI input evidence](docs/ci-input-evidence.md): read-only inspection of which documents a workflow might consume.
-- [Storage transactions](docs/STORAGE-TRANSACTIONS.md) and [task continuation](docs/TASK-CONTINUATION-CONTRACT.md): what Hook Maker preserves across failures and restarts.
+- [Hook reference](docs/HOOKS.md): events, settings, and output contracts for all 31 hooks.
+- [Operator guide](docs/OPERATIONS.md): fleet updates, relocation, removal contracts, logging, and storage layout.
+- [Test recovery](docs/TEST-HOOK-RECOVERY.md), [CI input evidence](docs/ci-input-evidence.md), [Storage transactions](docs/STORAGE-TRANSACTIONS.md), and [Task continuation](docs/TASK-CONTINUATION-CONTRACT.md).
 
-Management logs are UTF-8 and live under `logs/`, with UTC filenames. Review them locally and redact project paths and account identifiers before sharing excerpts. The operator guide lists retention and logging options.
+Management logs use UTF-8 under `logs/` with UTC timestamps. Review and redact local paths before sharing excerpts.
+
+## Author
+
+[KiaroSama](https://github.com/KiaroSama) ([Kiaro.Sama.Dev@gmail.com](mailto:Kiaro.Sama.Dev@gmail.com)).
 
 ## License
 
-Proprietary software. See [LICENSE](LICENSE).
+Copyright (c) 2026 KiaroSama. All rights reserved under the proprietary [LICENSE](LICENSE).
 
 ## Donate
 

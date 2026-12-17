@@ -1,0 +1,394 @@
+//! Project relocation detection, legacy tool-root rebasing, multi-select, and execution.
+//!
+//! Includes both critical bug fixes requested in the rewrite:
+//! 1. Rebases legacy `Hook Maker` `toolRoot`/`sourceScript`/`sourceDir`/`configPath`
+//!    to the current `Numera Hook Maker` paths BEFORE validation/reinstall.
+//! 2. Refuses calling `update_sync_config_root` when 0 hook reinstalls succeeded
+//!    (unless relocating sync-routes-only with zero hook records).
+
+use crate::installer::install::{InstallRequest, install_hook};
+use crate::installer::settings::{read_or_create_settings_object, resolve_binary_command_path};
+use crate::path_canonical::{
+    is_path_alias_of, paths_equal_platform, resolve_real_directory_path, trim_trailing_dir_sep,
+};
+use crate::registry::model::InstallRecord;
+use crate::registry::storage::read_install_registry;
+use crate::results::OverallResult;
+use crate::uninstaller::{UninstallRequest, uninstall_hook};
+use nhm_core::json_io::write_json_file_atomic;
+use nhm_core::selection::{MenuSelection, parse_menu_selection};
+use regex::Regex;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct RelocationCandidate {
+    pub old_root: String,
+    pub real_root: String,
+    pub is_alias: bool,
+    pub records: Vec<InstallRecord>,
+    pub has_sync_routes: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncConfigUpdateOutcome {
+    pub roots: usize,
+    pub names: usize,
+    pub profiles: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelocationOutcome {
+    pub old_root: String,
+    pub new_root: String,
+    pub installed: usize,
+    pub install_failed: usize,
+    pub dropped: usize,
+    pub drop_failed: usize,
+    pub replaced: usize,
+    pub config_change: SyncConfigUpdateOutcome,
+    pub failures: Vec<String>,
+    pub has_codex: bool,
+}
+
+/// Checks if `text` names `root` either verbatim or JSON-escaped (`\\`), respecting path
+/// boundaries so `C:\Numera` never falsely matches `C:\Numera Browser`.
+pub fn test_text_names_root(text: &str, root: &str) -> bool {
+    if text.is_empty() || root.trim().is_empty() {
+        return false;
+    }
+    let clean = trim_trailing_dir_sep(root);
+    let forward = clean.replace('\\', "/");
+    let escaped_win = clean.replace('/', "\\").replace('\\', "\\\\");
+    let variants = [clean.replace('/', "\\"), forward, escaped_win];
+    for variant in &variants {
+        if variant.is_empty() {
+            continue;
+        }
+        let pat = format!(r#"(?i){}(?:$|[/\\"'\s}},\]])"#, regex::escape(variant));
+        if let Ok(re) = Regex::new(&pat)
+            && re.is_match(text)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Enumerates enabled sync-route project roots from `sync-hooks.json`.
+pub fn get_sync_config_roots(config_path: &Path) -> Vec<String> {
+    let Ok(doc) = read_or_create_settings_object(config_path) else {
+        return Vec::new();
+    };
+    let Some(profiles) = doc.get("profiles").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<String> = Vec::new();
+    for prof in profiles {
+        if prof.get("enabled").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(routes) = prof.get("routes").and_then(Value::as_array) else {
+            continue;
+        };
+        for route in routes {
+            if route.get("enabled").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            for side in ["source", "destination"] {
+                if let Some(root) = route
+                    .get(side)
+                    .and_then(|s| s.get("root"))
+                    .and_then(Value::as_str)
+                    .map(trim_trailing_dir_sep)
+                    .filter(|r| !r.is_empty())
+                    && !roots
+                        .iter()
+                        .any(|existing| paths_equal_platform(existing, &root))
+                {
+                    roots.push(root);
+                }
+            }
+        }
+    }
+    roots
+}
+
+/// Finds all project roots referenced by registry or enabled sync routes that moved or are aliases.
+pub fn get_relocation_candidates(tool_root: &Path, config_path: &Path) -> Vec<RelocationCandidate> {
+    let reg = read_install_registry(tool_root);
+    let mut by_key: BTreeMap<String, Vec<InstallRecord>> = BTreeMap::new();
+    let mut display_roots: BTreeMap<String, String> = BTreeMap::new();
+
+    for entry in reg.installs {
+        let Some(m) = entry.into_managed() else {
+            continue;
+        };
+        if m.scope != "project" || m.target_project_root.trim().is_empty() {
+            continue;
+        }
+        let norm = trim_trailing_dir_sep(&m.target_project_root);
+        let key = norm.to_ascii_lowercase();
+        display_roots.entry(key.clone()).or_insert(norm);
+        by_key.entry(key).or_default().push(m);
+    }
+
+    let sync_roots = get_sync_config_roots(config_path);
+    let mut sync_keys = HashSet::new();
+    for r in &sync_roots {
+        let key = r.to_ascii_lowercase();
+        sync_keys.insert(key.clone());
+        display_roots.entry(key).or_insert_with(|| r.clone());
+    }
+
+    let mut out = Vec::new();
+    for (key, old_root) in display_roots {
+        let exists = Path::new(&old_root).is_dir();
+        let real_root = if exists {
+            resolve_real_directory_path(&old_root)
+        } else {
+            String::new()
+        };
+        let is_alias = exists && is_path_alias_of(&old_root, &real_root);
+        if exists && !is_alias {
+            continue;
+        }
+        let records = by_key.remove(&key).unwrap_or_default();
+        let has_sync_routes = sync_keys.contains(&key);
+        out.push(RelocationCandidate {
+            old_root,
+            real_root,
+            is_alias,
+            records,
+            has_sync_routes,
+        });
+    }
+    out
+}
+
+/// Auto-discovers relocated directories matching `old_root`'s leaf folder under search parents.
+pub fn find_relocated_project_root(old_root: &str, search_roots: &[PathBuf]) -> Vec<String> {
+    let Some(leaf) = Path::new(old_root).file_name().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<PathBuf> = search_roots.to_vec();
+    if let Some(parent) = Path::new(old_root).parent() {
+        roots.push(parent.to_path_buf());
+    }
+    let mut matches: Vec<String> = Vec::new();
+    for base in roots {
+        let candidate = base.join(leaf);
+        if candidate.is_dir() {
+            let clean =
+                trim_trailing_dir_sep(&resolve_real_directory_path(&candidate.to_string_lossy()));
+            if !paths_equal_platform(&clean, old_root)
+                && !matches.iter().any(|m| paths_equal_platform(m, &clean))
+            {
+                matches.push(clean);
+            }
+        }
+    }
+    matches
+}
+
+/// Bug Fix #1: Rebases legacy `Hook Maker` paths in a record onto `tool_root` / `config_path`.
+pub fn rebase_legacy_paths(rec: &mut InstallRecord, tool_root: &Path, config_path: &Path) {
+    let new_root = trim_trailing_dir_sep(&tool_root.to_string_lossy());
+    if !rec.tool_root.is_empty() && !paths_equal_platform(&rec.tool_root, &new_root) {
+        rec.tool_root = new_root.clone();
+    }
+    if rec.hook_type == "Engine" && !config_path.as_os_str().is_empty() {
+        rec.config_path = trim_trailing_dir_sep(&config_path.to_string_lossy());
+    }
+    rec.source_dir = new_root;
+    rec.source_script = resolve_binary_command_path(Some(tool_root));
+}
+
+/// Updates `sync-hooks.json` routes naming `old_root` -> `new_root`, preserving bytes if unchanged.
+pub fn update_sync_config_root(
+    config_path: &Path,
+    old_root: &str,
+    new_root: &str,
+    keep_old_as_alias: bool,
+) -> Result<SyncConfigUpdateOutcome, String> {
+    if !config_path.is_file() {
+        return Ok(SyncConfigUpdateOutcome::default());
+    }
+    let mut doc = read_or_create_settings_object(config_path)?;
+    let Some(profiles) = doc.get_mut("profiles").and_then(Value::as_array_mut) else {
+        return Ok(SyncConfigUpdateOutcome::default());
+    };
+
+    let old_clean = trim_trailing_dir_sep(old_root);
+    let new_clean = trim_trailing_dir_sep(new_root);
+    let new_leaf = Path::new(&new_clean)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_owned();
+
+    let mut outcome = SyncConfigUpdateOutcome::default();
+    for prof in profiles.iter_mut() {
+        let mut prof_changed = false;
+        let Some(routes) = prof.get_mut("routes").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for route in routes.iter_mut() {
+            for side in ["source", "destination"] {
+                let Some(ep) = route.get_mut(side).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                let cur_root = ep.get("root").and_then(Value::as_str).unwrap_or("");
+                if paths_equal_platform(cur_root, &old_clean) {
+                    ep.insert("root".to_owned(), Value::String(new_clean.clone()));
+                    outcome.roots += 1;
+                    prof_changed = true;
+                    if keep_old_as_alias {
+                        let aliases = ep
+                            .entry("aliases".to_owned())
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                        if let Some(arr) = aliases.as_array_mut()
+                            && !arr.iter().any(|v| {
+                                v.as_str()
+                                    .is_some_and(|s| paths_equal_platform(s, &old_clean))
+                            })
+                        {
+                            arr.push(Value::String(old_clean.clone()));
+                        }
+                    }
+                    if !new_leaf.is_empty()
+                        && ep.get("name").and_then(Value::as_str) != Some(&new_leaf)
+                    {
+                        ep.insert("name".to_owned(), Value::String(new_leaf.clone()));
+                        outcome.names += 1;
+                    }
+                }
+            }
+        }
+        if prof_changed {
+            outcome.profiles += 1;
+        }
+    }
+
+    if outcome.roots > 0 {
+        write_json_file_atomic(
+            Value::Object(doc),
+            config_path.to_string_lossy().into_owned(),
+        )?;
+    }
+    Ok(outcome)
+}
+
+/// Relocates all hooks and (only if at least one hook succeeded, or sync-routes-only) sync routes.
+pub fn invoke_project_relocation(
+    old_root: &str,
+    new_root: &str,
+    records: &[InstallRecord],
+    tool_root: &Path,
+    config_path: &Path,
+    alias_merge: bool,
+) -> RelocationOutcome {
+    let mut installed = 0usize;
+    let mut install_failed = 0usize;
+    let mut dropped = 0usize;
+    let mut drop_failed = 0usize;
+    let mut replaced = 0usize;
+    let mut failures = Vec::new();
+    let mut has_codex = false;
+
+    for orig_rec in records {
+        let mut rec = orig_rec.clone();
+        rebase_legacy_paths(&mut rec, tool_root, config_path);
+
+        let clients = rec.installed_client_names();
+        if clients.iter().any(|c| c == "codex") {
+            has_codex = true;
+        }
+        let events = rec
+            .clients
+            .values()
+            .flatten()
+            .find_map(|s| (!s.events.is_empty()).then(|| s.events.clone()))
+            .unwrap_or_default();
+        let timeout = rec.clients.values().flatten().map(|s| s.timeout).max();
+
+        let req = InstallRequest {
+            tool_root: tool_root.to_path_buf(),
+            hook_name: rec.friendly_name.clone(),
+            scope: "project".to_owned(),
+            target_project: new_root.to_owned(),
+            events,
+            clients: clients.clone(),
+            timeout,
+            profile: rec.profile.clone(),
+            config_path: rec.config_path.clone(),
+            result_path: None,
+            batch_backup_stamp: String::new(),
+            skip_registry_write: false,
+        };
+        let report = install_hook(&req);
+        if report.overall != OverallResult::Failed {
+            installed += clients.len();
+            replaced += 1;
+            let un = uninstall_hook(&UninstallRequest {
+                tool_root: tool_root.to_path_buf(),
+                record_id: rec.id.clone(),
+                clients: Vec::new(),
+                retire_sync_routes: false,
+                result_path: None,
+                batch_backup_stamp: String::new(),
+                skip_registry_write: false,
+            });
+            if un.record_removed {
+                dropped += 1;
+            } else {
+                drop_failed += 1;
+                if let Some(err) = un.error {
+                    failures.push(err);
+                }
+            }
+        } else {
+            install_failed += clients.len();
+            failures.push(format!(
+                "Failed reinstalling {} at {}: {}",
+                rec.friendly_name,
+                new_root,
+                report
+                    .error
+                    .unwrap_or_else(|| "see component logs".to_owned())
+            ));
+        }
+    }
+
+    // Bug Fix #2: Refuse repointing sync-group routes when ALL hook reinstalls failed.
+    let config_change = if records.is_empty() || installed > 0 {
+        match update_sync_config_root(config_path, old_root, new_root, alias_merge) {
+            Ok(c) => c,
+            Err(e) => {
+                failures.push(e);
+                SyncConfigUpdateOutcome::default()
+            }
+        }
+    } else {
+        SyncConfigUpdateOutcome::default()
+    };
+
+    RelocationOutcome {
+        old_root: old_root.to_owned(),
+        new_root: new_root.to_owned(),
+        installed,
+        install_failed,
+        dropped,
+        drop_failed,
+        replaced,
+        config_change,
+        failures,
+        has_codex,
+    }
+}
+
+/// Multi-select parser wrapper for relocation prompts (`,` / `-` / `All` default / `0` cancel).
+pub fn parse_relocation_selection(raw: &str, max_index: usize) -> Result<MenuSelection, String> {
+    parse_menu_selection(raw, max_index)
+}

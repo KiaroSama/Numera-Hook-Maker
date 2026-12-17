@@ -1,5 +1,6 @@
-# Normalize line endings; PowerShell scripts stay CRLF on checkout.
+# Normalize line endings; PowerShell scripts stay CRLF on checkout and shell scripts stay LF.
 * text=auto
 *.ps1 text eol=crlf
+*.sh text eol=lf
 *.json text
 *.md text

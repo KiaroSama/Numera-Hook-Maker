@@ -1,292 +1,160 @@
 name: CI
 
 on:
-  # One manually initiated final batch includes every existing validation tier.
+  push:
+  pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_acceptance:
+        description: Full CI acceptance gate before release signing.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# A replacement manual batch supersedes an in-flight run for the same ref.
+env:
+  NUMERA_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.release_acceptance && 'release' || 'standard' }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
-  # Fast static gate, kept on windows-latest ON PURPOSE. Linux minutes are 10x
-  # cheaper and this job only parses text, but the scripts use Windows-style
-  # paths throughout (e.g. Join-Path ... 'hooks\_hooklib.ps1'), which pwsh on
-  # Linux resolves as literal single-segment filenames. Moving it would need a
-  # verified cross-platform path pass first.
   static:
-    runs-on: windows-latest
-    # Ceilings, not expected durations. This job parses text, validates config
-    # and runs PSScriptAnalyzer (about 4-5 minutes over the whole tree locally).
-    # A hung parse means a defect, not a slow machine, so the ceiling stays tight.
-    timeout-minutes: 15
+    name: Static, fmt, clippy, and hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
-      # The real sync-hooks.json is machine-local (git-ignored); the tracked
-      # example is what ships, so that is what CI validates.
-      - name: Validate sync-hooks.example.json
-        shell: pwsh
-        run: .\scripts\Validate-Config.ps1 -ConfigPath .\sync-hooks.example.json
-
-      - name: Parse-check all PowerShell scripts
-        shell: pwsh
+      - name: Install pinned Rust toolchain
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $failed = $false
-          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
-            $parseErrors = $null
-            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$parseErrors) | Out-Null
-            if ($parseErrors) {
-              $failed = $true
-              foreach ($e in $parseErrors) {
-                Write-Error "$($_.FullName):$($e.Extent.StartLineNumber): $($e.Message)"
-              }
-            }
-          }
-          if ($failed) { exit 1 }
+          rustup toolchain install
+          rustup show active-toolchain
+          rustc --version | grep -q '1\.100\.1'
 
-      # Curated static analysis. The settings file excludes the ten rules that
-      # are project conventions (measured 2026-09-29: 2,116 of 2,127 baseline
-      # warnings) and fails on ANY remaining Warning or Error. -Path takes one
-      # path per call in PSScriptAnalyzer 1.25, hence the loop.
-      - name: PSScriptAnalyzer (curated rule set)
-        shell: pwsh
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-downloads-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Check formatting and Clippy lints
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          Import-Module PSScriptAnalyzer -ErrorAction Stop
-          $findings = @('.\hooks', '.\scripts', '.\run.ps1' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings .\PSScriptAnalyzerSettings.psd1 })
-          foreach ($f in $findings) {
-            Write-Host ("::error file={0},line={1}::{2}: {3}" -f $f.ScriptPath, $f.Line, $f.RuleName, $f.Message)
-          }
-          if ($findings.Count -gt 0) { exit 1 }
-          Write-Host 'PSScriptAnalyzer: 0 findings.' -ForegroundColor Green
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
 
-      # The bucket lists in the `suites` matrix below are hand-maintained, so a
-      # newly added Test-*.ps1 silently never runs in CI unless someone
-      # remembers to add it - which is exactly how Test-InstalledHooksMenu and
-      # Test-StatePersistence were once written, passing locally, while CI kept
-      # reporting green over a matrix that never executed them. Locally
-      # scripts\Run-Tests.ps1 globs the directory and cannot drift this way;
-      # this step gives CI the same guarantee by failing on any suite file that
-      # no bucket claims.
-      - name: Every test suite is covered by a CI bucket
-        shell: pwsh
+      - name: Check UTF-8 encoding, line endings, and Rust hygiene limits
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $onDisk = @(Get-ChildItem -LiteralPath 'scripts' -Filter 'Test-*.ps1' -File | ForEach-Object { $_.BaseName })
-          $workflow = Get-Content -LiteralPath '.github\workflows\ci.yml' -Raw
-          # [^\r\n]+ deliberately, not \s*(.+)$: in .NET `.` matches \r, so the
-          # looser form swallows the line break after the bare `suites:` job key
-          # and captures the NEXT line instead.
-          $inMatrix = @([regex]::Matches($workflow, '(?m)^[ \t]*suites:[ \t]*([^\r\n]+)') |
-            ForEach-Object { $_.Groups[1].Value.Split(',') } |
-            ForEach-Object { $_.Trim() } | Where-Object { $_ })
-          # Test-Engine runs in its own job (both hosts), not in a bucket.
-          $covered = $inMatrix + @('Test-Engine')
-          $missing = @($onDisk | Where-Object { $covered -notcontains $_ })
-          $stale = @($inMatrix | Where-Object { $onDisk -notcontains $_ })
-          if ($missing.Count -gt 0) { Write-Error ("Test suites not in any CI bucket: " + ($missing -join ', ')) }
-          if ($stale.Count -gt 0) { Write-Error ("CI buckets name suites that do not exist: " + ($stale -join ', ')) }
-          if ($missing.Count -gt 0 -or $stale.Count -gt 0) { exit 1 }
-          Write-Host ("All " + $onDisk.Count + " suite(s) are covered by a CI job.") -ForegroundColor Green
+          python3 -I - <<'PYTHON'
+          import pathlib
+          import re
+          import subprocess
+          import sys
 
-  # The engine must work under both hosts: Claude Code's installed command uses
-  # powershell.exe (5.1), Codex's uses pwsh (7).
-  engine:
-    runs-on: windows-latest
-    # Test-Engine runs ~11s locally per host, twice here (pwsh 7 + 5.1).
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - name: Engine smoke test (PowerShell 7)
-        shell: pwsh
-        run: .\scripts\Test-Engine.ps1
-      - name: Engine smoke test (Windows PowerShell 5.1)
-        shell: powershell
-        run: .\scripts\Test-Engine.ps1
-      - name: Locked runtime replacement (Windows PowerShell 5.1)
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          . ./scripts/_testlib.ps1
-          . ./scripts/_testinstallruntimelock.ps1
-          $work = New-TestWorkspace -Prefix 'hookmaker-runtime-lock'
-          try { Invoke-RuntimeLockRegression -Root $PWD.Path -Work $work }
-          finally { if (-not (Remove-TestWorkspace -Path $work)) { throw 'Runtime lock workspace cleanup failed.' } }
-      # The anti-loop ledger decides whether a gate may force another answer, so
-      # a host-specific defect in it is a continuation storm on that host and
-      # nothing on the other. It ran on pwsh 7 only (its suites bucket); the 5.1
-      # run below is what proved File.Replace needs [NullString]::Value rather
-      # than $null, which 7 tolerates no better but only this job would catch on
-      # a host the suites matrix never exercises.
-      - name: Stop ledger, anti-loop admission (Windows PowerShell 5.1)
-        shell: powershell
-        run: .\scripts\Test-StopLedger.ps1
-      # The link resolver runs inside Claude hooks, which use 5.1; its walk uses
-      # Get-Item LinkType/Target because ResolveLinkTarget is .NET 6+ only.
-      - name: Link-aware project roots, resolver (Windows PowerShell 5.1)
-        shell: powershell
-        run: .\scripts\Test-AliasRoots.ps1 -ResolverOnly
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          binary_exts = {".png", ".ico"}
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              if p.suffix.lower() in binary_exts:
+                  continue
+              raw = p.read_bytes()
+              try:
+                  raw.decode("utf-8")
+              except UnicodeDecodeError as exc:
+                  print(f"Non-UTF-8 tracked file: {rel}: {exc}", file=sys.stderr)
+                  sys.exit(1)
 
-  # The suites run as PARALLEL BUCKETS rather than one long serial job.
-  #
-  # Why buckets and not one job per suite: every job pays its own runner start
-  # and checkout, and Windows minutes bill at 10x, so one job per suite would
-  # cost far more than it is worth. Five balanced buckets keep almost all of the
-  # wall-clock win at a fraction of that overhead.
-  #
-  # Each bucket leads with one of the slow, process-spawning suites so the
-  # buckets finish at roughly the same time (rebalanced 2026-09-29 from the measured
-  # per-suite times of run 36491728999: about 10-11 minutes each). Suites that create throwaway
-  # fixtures under the real hooks\ directory are safe here: each bucket is its
-  # own runner with its own checkout, and within a bucket the suites run one
-  # after another. (Locally that isolation does not exist - see
-  # scripts\Run-Tests.ps1, which splits exclusive from isolated suites.)
-  suites:
-    runs-on: windows-latest
-    # The heaviest bucket sums to ~7 minutes of measured LOCAL wall time run
-    # back-to-back; a CI runner is slower, so this leaves roughly 3x headroom.
-    # The bucket ceiling is the OUTER bound; each suite ALSO gets its own
-    # per-suite wall timeout below, so one hung suite cannot consume the whole
-    # bucket and starve the suites after it.
-    timeout-minutes: 30
+          sh = pathlib.Path("run.sh").read_bytes()
+          if b"\r\n" in sh:
+              print("run.sh must use LF line endings only.", file=sys.stderr)
+              sys.exit(1)
+
+          rs_files = sorted(pathlib.Path("crates").rglob("*.rs"))
+          if not rs_files:
+              print("No Rust files found under crates/.", file=sys.stderr)
+              sys.exit(1)
+          for p in rs_files:
+              text = p.read_text(encoding="utf-8")
+              lines = text.splitlines()
+              if len(lines) >= 800:
+                  print(f"File exceeds 799-line budget ({len(lines)} lines): {p}", file=sys.stderr)
+                  sys.exit(1)
+              if "#[allow(" in text:
+                  print(f"Forbidden lint suppression '#[allow(' in {p}", file=sys.stderr)
+                  sys.exit(1)
+              if re.search(r'Command::new\("pwsh|Command::new\("powershell', text):
+                  print(f"Forbidden PowerShell subprocess invocation in {p}", file=sys.stderr)
+                  sys.exit(1)
+
+          print(f"Verified {len(tracked)} tracked files and {len(rs_files)} Rust sources cleanly.")
+          PYTHON
+
+  test:
+    name: Test (${{ matrix.platform }})
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: registry
-            suites: Test-CiInputEvidence,Test-ManagementAudit,Test-InstallRegistry,Test-CiStatusCheck,Test-CiDocsCarryover,Test-DiscoveredUninstall,Test-InstallRegistrySchema,Test-InstallInvoke,Test-InstalledRuntimeMigration,Test-LegacyDiscovery,Test-StatePersistence,Test-InstalledHooksMenu,Test-HookStatusDiscovery,Test-TestPlanCheck,Test-TestPlanScanner,Test-ReportHookCost,Test-HookBudgetLib,Test-HookDocsParity
-          - name: uninstall
-            suites: Test-UninstallHook,Test-UpdateFleet,Test-AliasRoots,Test-NativePrePushInstall,Test-RulesCheck,Test-HookStatusScan,Test-TestCompletionCheck,Test-CbmHooks
-          - name: wizard
-            suites: Test-Wizard,Test-GraphUpdateCheck,Test-TestRunGuard,Test-RunTests,Test-TimingHistory,Test-SyncGroupMerge,Test-CleanupFreshness
-          - name: secrets
-            suites: Test-SecretsCheck,Test-IgnoreRulesCheck,Test-GitSyncCheck,Test-AiMemoryCheck,Test-LargeFileCheck,Test-Utf8EncodingCheck,Test-FeatureRequestCheck,Test-InstallLocationCheck,Test-WritingVoiceCheck
-          - name: hooks
-            suites: Test-CloudflareDeploy,Test-ContextHooks,Test-StopLedger,Test-DocsFreshnessCheck,Test-DependencyVersionCheck,Test-TestTempCleanup,Test-DependabotCheck,Test-GithubBaselineCheck,Test-AiMemoryLoad,Test-SynapseRulesCheck,Test-SessionSummaryCheck,Test-SpeckitCheck,Test-Generation
-    name: suites (${{ matrix.name }})
+          - os: ubuntu-24.04
+            platform: linux-x64
+            triple: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            triple: aarch64-unknown-linux-gnu
+          - os: windows-2025
+            platform: windows-x64
+            triple: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            platform: windows-arm64
+            triple: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - name: Run ${{ matrix.name }} suites
-        shell: pwsh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Continue'
-          # Per-suite wall ceiling. Real suites finish well under this even on a
-          # slow runner (the heaviest is ~5 min locally); a suite that HANGS -
-          # blocks on stdin, deadlocks, spins forever - is killed here instead of
-          # eating the 30-minute bucket and starving every suite after it.
-          $perSuiteTimeoutSeconds = 900
-          # Snapshot a process's descendant tree (root + all descendants) WITH each
-          # process's start time, taken BEFORE a kill. After the kill a survivor is
-          # proven by pid AND start time - a recycled pid pointing at a different
-          # process (different start time) is NOT a survivor. `Ok=$false` means the
-          # CIM query itself failed, i.e. the tree could NOT be enumerated: that is
-          # an UNPROVEN cleanup that must fail the job, never a silent all-clear.
-          function Get-ProcessTreeSnapshot {
-            param([int]$RootPid, [datetime]$RootStart)
-            $ok = $true
-            $procs = @()
-            try { $procs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, CreationDate) }
-            catch { $ok = $false; $procs = @() }
-            $members = New-Object System.Collections.Generic.List[object]
-            [void]$members.Add([pscustomobject]@{ Pid = $RootPid; Start = $RootStart })
-            $seen = @{ "$RootPid" = $true }
-            $queue = New-Object System.Collections.Generic.Queue[int]
-            $queue.Enqueue($RootPid)
-            while ($queue.Count -gt 0) {
-              $cur = $queue.Dequeue()
-              foreach ($pr in $procs) {
-                $cid = [int]$pr.ProcessId
-                if ([int]$pr.ParentProcessId -eq $cur -and -not $seen.ContainsKey("$cid")) {
-                  $seen["$cid"] = $true
-                  [void]$members.Add([pscustomobject]@{ Pid = $cid; Start = $pr.CreationDate })
-                  $queue.Enqueue($cid)
-                }
-              }
-            }
-            return [pscustomobject]@{ Ok = $ok; Members = $members.ToArray() }
-          }
-          $failed = @()
-          foreach ($suite in ('${{ matrix.suites }}'.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-            $path = Join-Path 'scripts' ($suite + '.ps1')
-            if (-not (Test-Path -LiteralPath $path)) { Write-Error "Suite not found: $path"; $failed += $suite; continue }
-            Write-Host "=== $suite (<= ${perSuiteTimeoutSeconds}s) ===" -ForegroundColor Cyan
-            # Each suite is its own child process with stdin DETACHED (a suite
-            # that reads input gets EOF, never a hang) and a bounded wall wait.
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = (Get-Process -Id $PID).Path
-            foreach ($a in @('-NoLogo', '-NoProfile', '-File', $path)) { [void]$psi.ArgumentList.Add($a) }
-            $psi.UseShellExecute = $false
-            $psi.RedirectStandardInput = $true
-            $p = [System.Diagnostics.Process]::Start($psi)
-            try { $p.StandardInput.Close() } catch { }
-            if (-not $p.WaitForExit($perSuiteTimeoutSeconds * 1000)) {
-              Write-Error ("TIMEOUT: $suite exceeded ${perSuiteTimeoutSeconds}s - terminating its process tree")
-              # Snapshot the owned tree WITH start times BEFORE the kill. taskkill /T
-              # /F returns before the tree is gone, so after the wait every recorded
-              # (pid, start) must be gone - a match on pid AND start time is a real
-              # survivor, a recycled pid is not. If the tree could not be enumerated
-              # (CIM failure) the cleanup is UNPROVEN and fails, never a silent ok.
-              $rootStart = [datetime]::MinValue
-              try { $rootStart = $p.StartTime } catch { }
-              $snap = Get-ProcessTreeSnapshot -RootPid $p.Id -RootStart $rootStart
-              $killExit = -1
-              try { & taskkill.exe /PID $p.Id /T /F *> $null; $killExit = $LASTEXITCODE } catch { $killExit = -1 }
-              try { [void]$p.WaitForExit(15000) } catch { }
-              $survivors = @()
-              foreach ($m in $snap.Members) {
-                try {
-                  $live = Get-Process -Id $m.Pid -ErrorAction SilentlyContinue
-                  if ($live) {
-                    # Same pid AND same start time (within 2s) => genuinely still
-                    # alive. A recycled pid (different start) is not our process.
-                    $sameStart = $true
-                    try { $sameStart = ([Math]::Abs(($live.StartTime - [datetime]$m.Start).TotalSeconds) -lt 2) } catch { $sameStart = $true }
-                    if ($sameStart) { $survivors += $m.Pid }
-                  }
-                }
-                catch { }
-              }
-              $rootAlive = $true
-              try { $rootAlive = -not $p.HasExited } catch { $rootAlive = $false }
-              if ($rootAlive -or $killExit -ne 0 -or $survivors.Count -gt 0 -or -not $snap.Ok) {
-                $failed += ($suite + " (timed out; kill exit=$killExit, rootAlive=$rootAlive, treeEnumerated=$($snap.Ok), survivors=" + ($survivors -join ',') + " - process tree cleanup NOT proven)")
-              }
-              else {
-                $failed += ($suite + " (timed out; process tree of " + $snap.Members.Count + " pid(s) proven terminated)")
-              }
-              try { $p.Dispose() } catch { }
-              continue
-            }
-            $suiteExit = $p.ExitCode
-            try { $p.Dispose() } catch { }
-            if ($suiteExit -ne 0) { $failed += ($suite + ' (' + $suiteExit + ' failed assertion(s))') }
-          }
-          if ($failed.Count -gt 0) {
-            Write-Error ("FAILED: " + ($failed -join ', '))
-            exit 1
-          }
-          Write-Host 'All suites in this bucket passed.' -ForegroundColor Green
+          rustup toolchain install
+          rustup show active-toolchain
+          host="$(rustc -vV | awk '/^host: / {print $2}')"
+          test "$host" = "${{ matrix.triple }}"
 
-  generation-safety:
-    uses: ./.github/workflows/generation-safety.yml
+      - name: Cache Cargo dependency downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-downloads-${{ runner.os }}-${{ runner.arch }}-
 
-  receipt-isolation:
-    uses: ./.github/workflows/receipt-isolation.yml
+      - name: Run full workspace unit and integration test suite
+        shell: bash
+        run: cargo test --workspace --locked
 
-  remaining-boundaries:
-    uses: ./.github/workflows/remaining-boundaries.yml
-
-  review-contracts:
-    uses: ./.github/workflows/review-contracts.yml
-
-  storage-integrity-regressions:
-    uses: ./.github/workflows/storage-integrity-regressions.yml
-
-  task-finalization-regressions:
-    uses: ./.github/workflows/task-finalization-regressions.yml
+      - name: Validate shipped sync-hooks.example.json
+        shell: bash
+        run: cargo run --locked --bin numera-hook-maker -- validate-config --config-path sync-hooks.example.json

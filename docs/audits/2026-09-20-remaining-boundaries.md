@@ -2,7 +2,7 @@
 
 **Read and obey all applicable user, global, repository, client and installed-hook rules before review or integration. Preserve unrelated work, private configuration and native safeguards. Do not disable a gate, erase an unresolved incident, weaken a test or substitute a cooldown for a repair. Only the requester or their reviewing agent may merge or close PRs; the audit assistant opens and updates this PR only.**
 
-PR: https://github.com/KiaroSama/Hook-Maker/pull/13
+PR: https://github.com/KiaroSama/Numera-Hook-Maker/pull/13
 
 Baseline: `2d42d10196163b538fd47fae70e15b41b2827907`.
 
@@ -20,7 +20,7 @@ The tests combine deterministic graph cases with three explicitly test-owned, se
 
 ## Complete runtime source preflight
 
-The previous payload producer silently omitted several missing shared sources. That allowed a damaged checkout to define a smaller plan and validate an incomplete installation against it. All seven shared sources must now be readable and nonempty before the producer contributes any artifact. Missing, unreadable or empty required files are reported together. Test-Run-Guard also requires its `scripts/Run-Tests-Guarded.ps1` companion.
+The previous payload producer silently omitted several missing shared sources. That allowed a damaged checkout to define a smaller plan and validate an incomplete installation against it. All seven shared sources must now be readable and nonempty before the producer contributes any artifact. Missing, unreadable or empty required files are reported together. Test-Run-Guard also requires its `Numera Hook Maker run-tests-guarded` companion.
 
 Normal destination names, shared payload contents and legacy runtime compatibility remain. This preflight builds the plan in memory; it does not replace target runtime files. The outer installer may create its resource/lock directory before planning, so this is not a claim of zero filesystem activity anywhere.
 

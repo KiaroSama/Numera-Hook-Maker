@@ -2,7 +2,7 @@
 
 **First obey every applicable user, global, repository, client and installed-hook rule. Do not disable a check, erase a live incident, hide an unexpected failure, modify unrelated work or force a merge to finish. Only the requester or their reviewing agent may merge or close PRs. The audit assistant may update this PR but may not merge or close it.**
 
-Actual PR: https://github.com/KiaroSama/Hook-Maker/pull/5
+Actual PR: https://github.com/KiaroSama/Numera-Hook-Maker/pull/5
 
 The existing PR contains the evidence, delivery-reservation, state-capacity and installer-outcome repairs described in `2026-09-20-review.md`. It is not a documentation-only PR. This follow-up repairs the specific native integration failures at head `aee6b31206f3c3139a04600224d0c17a44b3d4ff`, rather than opening a duplicate PR or claiming the failed head was already verified.
 
@@ -31,9 +31,9 @@ The actual standalone install correctly shipped the new helper, but `_testinstal
 ## Evidence and acceptance
 
 Original red runs:
-- Native review matrix: https://github.com/KiaroSama/Hook-Maker/actions/runs/35488871696
-- Complete CI: https://github.com/KiaroSama/Hook-Maker/actions/runs/35488871799
-- Original 5.1 wire traces and tested source: https://github.com/KiaroSama/Hook-Maker/actions/runs/35488871696/artifacts/10597829570
+- Native review matrix: https://github.com/KiaroSama/Numera-Hook-Maker/actions/runs/35488871696
+- Complete CI: https://github.com/KiaroSama/Numera-Hook-Maker/actions/runs/35488871799
+- Original 5.1 wire traces and tested source: https://github.com/KiaroSama/Numera-Hook-Maker/actions/runs/35488871696/artifacts/10597829570
 
 At that revision, the current 5.1 contracts had one unexpected failure out of 56; its 35 integration cases passed. The full registry bucket also had the stale exact-file assertion and the aborted migration suite; the hooks bucket had the independent required-executable mismatch. These observations are recorded failures, not passing verification of this correction.
 

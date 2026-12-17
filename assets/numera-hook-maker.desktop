@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Numera Hook Maker
+Comment=Build, install, and manage AI coding agent hooks and cross-project knowledge sync
+Exec=Numera\sHook\sMaker
+Icon=numera-hook-maker
+Terminal=true
+Categories=Development;Utility;

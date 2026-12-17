@@ -1,0 +1,248 @@
+use crate::common::{IsolatedEnv, git_commit_all, init_git_repo};
+use nhm_manager::wizard::{WizardOptions, run_wizard_with_io};
+use serde_json::json;
+use std::fs;
+use std::io::Cursor;
+use std::path::PathBuf;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .parent()
+        .expect("repo root")
+        .to_path_buf()
+}
+
+#[test]
+fn validate_config_repo_trust_and_report_cost_cli_roundtrip() {
+    let env = IsolatedEnv::new();
+    init_git_repo(&env.project);
+
+    let cfg = env.root.join("sync-hooks.json");
+    fs::write(
+        &cfg,
+        r#"{"profiles":[{"id":"p1","name":"Demo","routes":[]}]}"#,
+    )
+    .expect("cfg");
+    let v_ok = env.run(
+        &["validate-config", "--config-path", &cfg.to_string_lossy()],
+        "",
+        None,
+    );
+    assert_eq!(v_ok.code, 0);
+    assert!(v_ok.stdout.contains("Configuration is valid."));
+
+    let proj = env.project.to_string_lossy().into_owned();
+    let tr = env.tool_root.to_string_lossy().into_owned();
+    let status = env.run(
+        &[
+            "repo-trust",
+            "--project-root",
+            &proj,
+            "--status",
+            "--tool-root",
+            &tr,
+        ],
+        "",
+        None,
+    );
+    assert_eq!(status.code, 0);
+    assert!(status.stdout.contains("not-approved"));
+
+    let approve = env.run(
+        &[
+            "repo-trust",
+            "--project-root",
+            &proj,
+            "--approve",
+            "--owner-confirmed",
+            "--tool-root",
+            &tr,
+        ],
+        "",
+        None,
+    );
+    assert_eq!(approve.code, 0);
+    assert!(approve.stdout.contains("approved"));
+
+    let tx = env.root.join("sample.jsonl");
+    fs::write(
+        &tx,
+        json!({
+            "type": "system",
+            "subtype": "stop_hook_summary",
+            "hookInfos": [{
+                "command": "\"C:/bin/Numera Hook Maker.exe\" hook Secrets-Check --client claude",
+                "durationMs": 55.0
+            }]
+        })
+        .to_string(),
+    )
+    .expect("tx");
+    let cost = env.run(
+        &[
+            "report-cost",
+            "--project-root",
+            &proj,
+            "--transcript-path",
+            &tx.to_string_lossy(),
+            "--json",
+        ],
+        "",
+        None,
+    );
+    assert_eq!(cost.code, 0);
+    let cj = cost.stdout_json().expect("cost json");
+    assert_eq!(cj["Rows"][0]["Hook"].as_str(), Some("Secrets-Check"));
+    assert_eq!(cj["Rows"][0]["TimeoutSeconds"].as_u64(), Some(60));
+}
+
+#[test]
+fn status_scan_ci_evidence_and_run_tests_guarded_work_via_cli() {
+    let env = IsolatedEnv::new();
+    init_git_repo(&env.project);
+    fs::create_dir_all(env.project.join(".claude")).expect(".claude");
+    fs::write(
+        env.project.join(".claude").join("settings.local.json"),
+        json!({
+            "hooks": {
+                "Stop": [{
+                    "hooks": [{
+                        "type": "command",
+                        "command": "\"C:/bin/Numera Hook Maker.exe\" hook Secrets-Check --client claude"
+                    }]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("settings");
+    fs::write(env.project.join("README.md"), "# Doc\n").expect("readme");
+    git_commit_all(&env.project, "chore: add docs and hook");
+
+    let head = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&env.project)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("rev-parse");
+    let sha = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+
+    let tr = env.tool_root.to_string_lossy().into_owned();
+    let proj = env.project.to_string_lossy().into_owned();
+
+    let scan_out = env.root.join("scan-out.json");
+    let st = env.run(
+        &[
+            "status",
+            "--scan-root",
+            &proj,
+            "--result-path",
+            &scan_out.to_string_lossy(),
+            "--tool-root",
+            &tr,
+        ],
+        "",
+        None,
+    );
+    assert_eq!(st.code, 0, "status stderr: {}", st.stderr);
+    assert!(scan_out.is_file());
+
+    let ev_out = env.root.join("ev-out.json");
+    let ev = env.run(
+        &[
+            "ci-evidence",
+            "--project-root",
+            &proj,
+            "--commit",
+            &sha,
+            "--document",
+            "README.md",
+            "--result-path",
+            &ev_out.to_string_lossy(),
+            "--log-directory",
+            &env.root.join("ev_logs").to_string_lossy(),
+            "--tool-root",
+            &tr,
+        ],
+        "",
+        None,
+    );
+    assert_eq!(ev.code, 0, "ci-evidence stderr: {}", ev.stderr);
+    assert!(ev_out.is_file());
+
+    let guard_out = env.root.join("guard-res.json");
+    let (exe, arg1, arg2) = if cfg!(windows) {
+        ("cmd.exe", "/C", "echo guard-pass")
+    } else {
+        ("sh", "-c", "echo guard-pass")
+    };
+    let gr = env.run(
+        &[
+            "run-tests-guarded",
+            "--file-path",
+            exe,
+            "--arguments",
+            arg1,
+            "--arguments",
+            arg2,
+            "--working-directory",
+            &proj,
+            "--result-path",
+            &guard_out.to_string_lossy(),
+            "--timeout-seconds",
+            "15",
+        ],
+        "",
+        None,
+    );
+    assert_eq!(gr.code, 0);
+    assert!(gr.stdout.contains("guard-pass"));
+    assert!(guard_out.is_file());
+}
+
+#[test]
+fn wizard_scripted_menus_thin_launchers_and_embedded_logo_match_spec() {
+    let env = IsolatedEnv::new();
+    let cfg = env.tool_root.join("sync-hooks.json");
+    fs::write(
+        &cfg,
+        r#"{"profiles":[{"id":"p1","name":"Team","routes":[]}]}"#,
+    )
+    .expect("cfg");
+    let mut input = Cursor::new(b"1\n0\n2\n3\n0\n".to_vec());
+    let mut out = Vec::new();
+    let code = run_wizard_with_io(
+        &WizardOptions {
+            tool_root: env.tool_root.clone(),
+            config_path: cfg,
+            no_install: true,
+        },
+        &mut input,
+        &mut out,
+    );
+    assert_eq!(code, 0);
+
+    // Check thin launcher files `run.ps1` and `run.sh`.
+    let root = repo_root();
+    let ps1 = fs::read_to_string(root.join("run.ps1")).expect("run.ps1");
+    assert!(ps1.contains(r"bin\Numera Hook Maker.exe"));
+    assert!(!ps1.contains("Setup-SyncGroup.ps1"));
+
+    let sh_bytes = fs::read(root.join("run.sh")).expect("run.sh");
+    assert!(
+        !sh_bytes.windows(2).any(|w| w == b"\r\n"),
+        "run.sh must use LF only"
+    );
+    let sh = String::from_utf8(sh_bytes).expect("utf8 run.sh");
+    assert!(sh.contains("bin/Numera Hook Maker"));
+
+    // Verify logo parity: assets/logo.png == .ignoreme/Logo.png and assets/logo.ico has valid ICO header.
+    let assets_png = fs::read(root.join("assets").join("logo.png")).expect("assets/logo.png");
+    let ignore_png = fs::read(root.join(".ignoreme").join("Logo.png")).expect(".ignoreme/Logo.png");
+    assert_eq!(assets_png, ignore_png);
+
+    let ico = fs::read(root.join("assets").join("logo.ico")).expect("assets/logo.ico");
+    assert!(ico.len() > 22 && ico[0..4] == [0x00, 0x00, 0x01, 0x00]);
+}

@@ -1,0 +1,204 @@
+use crate::common::{IsolatedEnv, git_commit_all, init_git_repo};
+use serde_json::json;
+use std::fs;
+
+#[test]
+fn ai_memory_load_reads_memory_and_dedupes_within_session() {
+    let env = IsolatedEnv::new();
+    let ai_dir = env.project.join(".ai");
+    fs::create_dir_all(&ai_dir).expect("mkdir .ai");
+    fs::write(ai_dir.join("memory.md"), "# Memory\nCurrent active goal.\n").expect("write memory");
+    let proj = env.project.to_string_lossy().into_owned();
+
+    let payload = json!({
+        "session_id": "mem-load-1",
+        "cwd": proj,
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+    })
+    .to_string();
+
+    let first = env.run(
+        &["hook", "Ai-Memory-Load", "--client", "claude"],
+        &payload,
+        None,
+    );
+    assert_eq!(first.code, 0);
+    assert!(first.stdout.contains("memory.md") || first.stdout.contains("Current active goal"));
+
+    let ups = json!({
+        "session_id": "mem-load-1",
+        "cwd": proj,
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Check the codebase"
+    })
+    .to_string();
+    let second = env.run(
+        &["hook", "Ai-Memory-Load", "--client", "claude"],
+        &ups,
+        None,
+    );
+    assert_eq!(second.code, 0);
+}
+
+#[test]
+fn ai_memory_check_blocks_stale_memory_after_recent_commit() {
+    let env = IsolatedEnv::new();
+    init_git_repo(&env.project);
+    let ai_dir = env.project.join(".ai");
+    fs::create_dir_all(&ai_dir).expect("mkdir .ai");
+    fs::write(env.project.join("src.rs"), "fn main() {}\n").expect("write src");
+    git_commit_all(&env.project, "feat: add source without updating memory");
+
+    let payload = json!({
+        "session_id": "mem-chk-1",
+        "cwd": env.project.to_string_lossy(),
+        "hook_event_name": "Stop",
+        "stop_hook_active": false
+    })
+    .to_string();
+
+    let out = env.run(
+        &["hook", "Ai-Memory-Check", "--client", "claude"],
+        &payload,
+        None,
+    );
+    assert_eq!(out.code, 0);
+    assert!(out.stdout.contains("memory.md"));
+}
+
+#[test]
+fn session_summary_check_injects_context_on_session_start() {
+    let env = IsolatedEnv::new();
+    let payload = json!({
+        "session_id": "sum-1",
+        "cwd": env.project.to_string_lossy(),
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+    })
+    .to_string();
+
+    let out = env.run(
+        &["hook", "Session-Summary-Check", "--client", "claude"],
+        &payload,
+        None,
+    );
+    assert_eq!(out.code, 0);
+    let parsed = out.stdout_json().expect("json stdout");
+    let ctx = parsed["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or("");
+    assert!(ctx.contains("DONE:") && ctx.contains("REMAINING:"));
+}
+
+#[test]
+fn writing_voice_check_creates_task_identity_and_dedupes_finding() {
+    let env = IsolatedEnv::new();
+    let payload = json!({
+        "session_id": "voice-1",
+        "cwd": env.project.to_string_lossy(),
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Write clean documentation for this crate."
+    })
+    .to_string();
+
+    let first = env.run(
+        &["hook", "Writing-Voice-Check", "--client", "claude"],
+        &payload,
+        None,
+    );
+    assert_eq!(first.code, 0);
+    assert!(first.stdout.contains("humanizer:humanizer"));
+
+    // Verify TaskIdentity and HookFinding state files were written in isolated state dir.
+    let state_sub = env.local_app_data.join("HookMaker").join("state");
+    let entries: Vec<String> = fs::read_dir(&state_sub)
+        .expect("state dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        entries
+            .iter()
+            .any(|n| n.starts_with("TaskIdentity-") && n.ends_with(".json"))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|n| n.starts_with("HookFinding-") && n.ends_with(".json"))
+    );
+
+    // Repeating same session+language should stay silent (deduped).
+    let second = env.run(
+        &["hook", "Writing-Voice-Check", "--client", "claude"],
+        &payload,
+        None,
+    );
+    assert_eq!(second.code, 0);
+    assert!(second.stdout.trim().is_empty());
+}
+
+#[test]
+fn cross_project_sync_acknowledge_validates_required_params_and_runs_with_config() {
+    let env = IsolatedEnv::new();
+    let cfg = env.root.join("sync.json");
+    let src_dir = env.root.join("src_proj");
+    let dst_dir = env.root.join("dst_proj");
+    fs::create_dir_all(src_dir.join(".ai")).expect("src .ai");
+    fs::create_dir_all(dst_dir.join(".ai")).expect("dst .ai");
+    fs::write(src_dir.join(".ai").join("memory.md"), "# Src\n").expect("src mem");
+    fs::write(
+        &cfg,
+        json!({
+            "profiles": [{
+                "id": "pair",
+                "name": "Pair",
+                "routes": [{
+                    "id": "r1",
+                    "source": { "root": src_dir.to_string_lossy(), "name": "Src" },
+                    "destination": { "root": dst_dir.to_string_lossy(), "name": "Dst" }
+                }]
+            }]
+        })
+        .to_string(),
+    )
+    .expect("write cfg");
+
+    let cfg_str = cfg.to_string_lossy().into_owned();
+    let payload = json!({
+        "session_id": "sync-1",
+        "cwd": dst_dir.to_string_lossy(),
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+    })
+    .to_string();
+
+    let run = env.run(
+        &[
+            "hook",
+            "Cross-Project-.ai-Knowledge-Sync",
+            "--client",
+            "claude",
+            "--profile",
+            "pair",
+            "--config-path",
+            &cfg_str,
+        ],
+        &payload,
+        Some(&dst_dir),
+    );
+    assert_eq!(run.code, 0);
+
+    let bad_ack = env.run(
+        &[
+            "hook",
+            "Cross-Project-.ai-Knowledge-Sync",
+            "--acknowledge",
+            "--project-root",
+            &dst_dir.to_string_lossy(),
+        ],
+        "",
+        None,
+    );
+    assert_ne!(bad_ack.code, 0);
+}

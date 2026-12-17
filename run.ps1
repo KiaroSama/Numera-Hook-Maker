@@ -1,6 +1,6 @@
-# Hook Maker launcher.
-# Runs the wizard in the CURRENT terminal window using the best available
-# PowerShell (PowerShell 7 first, then Windows PowerShell).
+# Numera Hook Maker launcher.
+# Runs the unified Rust binary in the CURRENT terminal window, preserving the
+# launcher experience while delegating all commands to bin\Numera Hook Maker.exe.
 #
 # It deliberately does NOT spawn a new window. On Windows 11 the terminal that
 # hosts a double-clicked script is chosen by the OS "Default terminal
@@ -31,31 +31,18 @@ if (-not $scriptDir -or -not (Test-Path -LiteralPath $scriptDir)) {
     exit 1
 }
 
-$wizardPath = Join-Path $scriptDir 'scripts\Setup-SyncGroup.ps1'
-if (-not (Test-Path -LiteralPath $wizardPath -PathType Leaf)) {
-    Write-Host "The wizard script was not found. Expected at: $wizardPath" -ForegroundColor Red
+$binaryPath = Join-Path $scriptDir 'bin\Numera Hook Maker.exe'
+if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
+    Write-Host "The Numera Hook Maker binary was not found. Expected at: $binaryPath" -ForegroundColor Red
     exit 1
 }
 
-$forwarded = @()
-if ($ScriptArgs) {
-    $forwarded = @($ScriptArgs)
+if ($ScriptArgs -and $ScriptArgs.Count -gt 0) {
+    & $binaryPath @ScriptArgs
+}
+else {
+    & $binaryPath wizard --tool-root $scriptDir
 }
 
-# If we are already running under PowerShell 7 (the launcher itself was started
-# with pwsh), just dot-source-run the wizard in-process - no child, no window.
-if ($PSVersionTable.PSVersion.Major -ge 6) {
-    & $wizardPath @forwarded
-    exit $LASTEXITCODE
-}
-
-# Otherwise we are under Windows PowerShell 5.x (the .ps1 double-click host).
-# Prefer to hand off to pwsh in the SAME window; fall back to running here.
-if (Get-Command pwsh -ErrorAction SilentlyContinue) {
-    & pwsh -NoLogo -NoProfile -ExecutionPolicy Bypass -File $wizardPath @forwarded
-    $exitCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 }
-    exit $exitCode
-}
-
-& $wizardPath @forwarded
-exit $LASTEXITCODE
+$exitCode = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 }
+exit $exitCode

@@ -62,22 +62,22 @@ required response to the failure; it does not turn the past operation into a pas
 ## Test command
 
 A command whose purpose is to **run a test suite**: `pytest`, `jest`, `vitest`, `go test`,
-`npm test`, this repository's own `Run-Tests.ps1` and its `Test-<Suite>.ps1` suites.
+`npm test`, `cargo test`, and similar runners.
 
-Not to be confused with a **condition script** (below). `Test-` is an approved PowerShell verb
-meaning "evaluate a condition and return the result"; `Test-Path`, `Test-Connection`. A file named
-`Test-<Noun>.ps1` is therefore ambiguous on its name alone, and this project contains both kinds.
+Not to be confused with a **condition hook** (below). `Test-` is a hook prefix
+meaning "evaluate a condition and return the result": `Test-Plan-Check`,
+`Test-Run-Guard`, `Test-Completion-Check`. A `Test-*` hook is therefore distinct
+from a project's actual test runner.
 
-## Condition script
+## Condition hook
 
-A PowerShell script named with the `Test-` verb that **evaluates a condition** rather than running a
-suite. Every shipped hook whose name begins with `Test-` is one of these: `Test-Plan-Check`,
-`Test-Run-Guard`, `Test-Completion-Check`. A condition script is never a test command, even though
-its filename matches the same pattern.
+A hook named with `Test-` that **evaluates a condition** rather than running a
+suite: `Test-Plan-Check`, `Test-Run-Guard`, `Test-Completion-Check`. A condition hook
+is never a test command.
 
 ## Guarded run
 
-An execution of a test command through `Run-Tests-Guarded.ps1`, which owns the child process for its
+An execution of a test command through `"Numera Hook Maker" run-tests-guarded`, which owns the child process for its
 whole life and records what happened. A test command executed any other way is an **unguarded run**
 and leaves no evidence.
 

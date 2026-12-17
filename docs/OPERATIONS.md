@@ -1,4 +1,4 @@
-# Operate Hook Maker
+# Operate Numera Hook Maker
 
 [Quick start](../README.md) · [فارسی](OPERATIONS-FA.md)
 
@@ -8,25 +8,25 @@ The installer copies the hook script, shared files (`_hooklib.ps1`, `_stoplib.ps
 
 Project installs use these locations:
 
-- `<project>/.claude/hooks/Hook-Maker/<Friendly-Name>/` for Claude (registered in
+- `<project>/.claude/hooks/Numera-Hook-Maker/<Friendly-Name>/` for Claude (registered in
   `<project>/.claude/settings.local.json`, auto-gitignored; the command holds a machine-specific
   absolute path), and
-- `<project>/.codex/hooks/Hook-Maker/<Friendly-Name>/` for Codex (registered in
+- `<project>/.codex/hooks/Numera-Hook-Maker/<Friendly-Name>/` for Codex (registered in
   `<project>/.codex/hooks.json`; loads only after you trust it via `/hooks`),
 
 where `<Friendly-Name>` is the hook's readable, hyphenated name (e.g. the sync engine lands in
-`Hook-Maker/Cross-Project-.ai-Knowledge-Sync/`, `Mcp-Usage-Check` in `Hook-Maker/Mcp-Usage-Check/`),
+`Numera-Hook-Maker/Cross-Project-.ai-Knowledge-Sync/`, `Mcp-Usage-Check` in `Numera-Hook-Maker/Mcp-Usage-Check/`),
 
-and the registered command points at that copy. **Moving, renaming, or deleting the Hook Maker
+and the registered command points at that copy. **Moving, renaming, or deleting the Numera Hook Maker
 folder never breaks an installed hook.** The flip side: copies do not auto-update; after
 changing a hook, its `.env`, or a sync group, re-run the install (or the sync-group flow) and
 the copies are refreshed; a re-install *replaces* the hook's old registration (even one that
 pointed into the tool folder) instead of duplicating it. Other content in the settings files is
 preserved, and a timestamped backup is written first; **once per wizard run, not once per hook**.
-The first install in a batch preserves the original file in `settings.local.json.backup-install-<run>`. An uninstall batch uses `-uninstall-<run>`. Outside the wizard, `Install-Hook.ps1` uses a separate backup name per invocation.
+The first install in a batch preserves the original file in `settings.local.json.backup-install-<run>`. An uninstall batch uses `-uninstall-<run>`. Outside the wizard, `Numera Hook Maker install` uses a separate backup name per invocation.
 
-Global install works the same way: `scripts/Install-Hook.ps1` with no `-TargetProject` copies to
-`~/.claude/hooks/Hook-Maker/` + `~/.codex/hooks/Hook-Maker/` and registers in
+Global install works the same way: `Numera Hook Maker install` with no `-TargetProject` copies to
+`~/.claude/hooks/Numera-Hook-Maker/` + `~/.codex/hooks/Numera-Hook-Maker/` and registers in
 `~/.claude/settings.json` and `~/.codex/hooks.json`.
 
 ## The hook list: fixed menu numbering
@@ -63,7 +63,7 @@ rather than half-executed.
 ## Updating installed hooks (`33`)
 
 Because installs are self-contained copies, editing a hook's source under `hooks/` (or updating
-Hook Maker itself) does **not** change any copy you already installed; the copies are frozen at
+Numera Hook Maker itself) does **not** change any copy you already installed; the copies are frozen at
 install time. Rather than re-selecting and reconfiguring every hook you've installed one by one,
 use item **`33` Update installed hooks** (also reachable as `4` in the "Create or install a hook"
 submenu, which is a compatibility alias for the *same* implementation).
@@ -77,12 +77,12 @@ source was moved or deleted it is reported as missing and skipped; no other path
 never installs a hook that was never installed, never touches unrelated settings-file content, and
 a second run with nothing changed reports everything as already current (no-op).
 
-`scripts\Report-HookCost.ps1 [-ProjectRoot <dir>] [-Newest 3] [-Json]` reads Claude Code's own
+`Numera Hook Maker report-cost [-ProjectRoot <dir>] [-Newest 3] [-Json]` reads Claude Code's own
 session transcripts for a project and prints each Stop hook's median, p95 and maximum duration and
 how often it reached its registered timeout. It is read-only; the durations come from an
 undocumented client field, so a missing value is counted rather than guessed.
 
-For a whole fleet without prompts, `scripts\Update-Fleet.ps1` is the non-interactive form of `33`:
+For a whole fleet without prompts, `Numera Hook Maker update-fleet` is the non-interactive form of `33`:
 the same evaluation and the same installer call, one record/client pair at a time with its own
 recorded events, scope and (for the sync engine) profile/config. With no switch it is a dry run that
 prints counts (current / stale / pending-migration / unreachable / skipped) and changes nothing;
@@ -106,7 +106,7 @@ A project root that still exists but is a symbolic link or junction to another f
 under one) is the same physical project under a second name. The installer now always records the
 real folder, and the fleet run merges records an older installer left under the link: the dry run
 announces `ALIAS would merge N record(s): <link> -> <real>`, and `-Apply` reinstalls each client at
-the real root, drops the link record from the registry only (`Uninstall-Hook.ps1 -ForgetAliasRecord`,
+the real root, drops the link record from the registry only (`Numera Hook Maker uninstall -ForgetAliasRecord`,
 which first proves a record at the real folder carries the same hook, profile and clients, and
 never touches a file), and repoints sync routes to the real root while keeping the link in the
 route's `aliases`. Nothing is deleted through the link.
@@ -114,16 +114,16 @@ route's `aliases`. Nothing is deleted through the link.
 ## Getting hook status (`34`)
 
 Item **`34` Get hook status** scans a path you choose, reports every installed hook it can find :
-**Hook Maker's own and third-party alike**; and records the verified results. It is an explicit,
+**Numera Hook Maker's own and third-party alike**; and records the verified results. It is an explicit,
 on-demand action: nothing scans on startup, and item `33` still only looks at its own registry.
 
 It asks two questions:
 
 1. **`Root folder to scan`**; a project root, a parent holding many projects, a `.claude` /
-   `.codex` / `.git` / `hooks` / `Hook-Maker` directory, any ancestor of an installed hook, or a
+   `.codex` / `.git` / `hooks` / `Numera-Hook-Maker` directory, any ancestor of an installed hook, or a
    drive root such as `G:\`. Quoted paths, paths with spaces and environment variables all work, and
    the path is canonicalised before scanning. You do **not** have to supply the exact project root:
-   given `...\.claude\hooks\Hook-Maker` it looks upward for the matching registration.
+   given `...\.claude\hooks\Numera-Hook-Maker` it looks upward for the matching registration.
 2. **`Also inspect the current user's global Claude and Codex hook locations?`**; **defaults to
    No** (Enter means No). Answering Yes inspects only the canonical current-user `.claude`/`.codex`
    settings locations; it never walks your whole home directory. Answering No means those files are
@@ -132,7 +132,7 @@ It asks two questions:
 What it inspects: Claude `settings.local.json` and `settings.json`, Codex `hooks.json`, the hook
 runtime trees those registrations point at, and native Git hooks; including `.git` files with
 `gitdir:` (worktrees and submodules) and a custom `core.hooksPath`. All hook events and handlers are
-parsed, not just Hook Maker's, and `*.sample` is ignored.
+parsed, not just Numera Hook Maker's, and `*.sample` is ignored.
 
 **Nothing is ever executed.** Commands found in settings are parsed as text only; never run,
 dot-sourced, or resolved through an interpreter; and no Git hook is invoked. The scan is read-only
@@ -143,12 +143,12 @@ Directories that cannot be read produce **partial coverage**, not a failed scan:
 are still saved, the run is reported as partial, and records under unreadable areas are never marked
 as missing. A scan that did not see everything can never claim it did.
 
-Verified results are saved to `<Hook-Maker>\state\install-registry.json`; the same single registry
-used for installs, with discovered records kept distinct from Hook Maker's own managed ones. A later
+Verified results are saved to `<Numera-Hook-Maker>\state\install-registry.json`; the same single registry
+used for installs, with discovered records kept distinct from Numera Hook Maker's own managed ones. A later
 scan updates the same record rather than duplicating it; two hooks with the same name at different
 paths stay separate. A cancelled or failed scan writes nothing.
 
-A hook Hook Maker itself installs is never also kept as a discovered one. Coverage is proved by the
+A hook Numera Hook Maker itself installs is never also kept as a discovered one. Coverage is proved by the
 exact paths the managed record registered; and a discovered record for that same
 artifact is retired the next time it is recognised. Without that, reinstalling over a path an
 earlier scan had discovered left a duplicate row in the uninstall list that could never be removed.
@@ -158,7 +158,7 @@ between hooks, or outside a recognised hook root is shown but never auto-deleted
 
 ## Uninstalling installed hooks (`35`)
 
-Item **`35` Uninstall installed hooks** removes tracked installations; Hook Maker's own plus
+Item **`35` Uninstall installed hooks** removes tracked installations; Numera Hook Maker's own plus
 anything item `34` discovered. It accepts the same `1` / `1,2` / `1,2,3-6` syntax, and shows each
 row's record type and whether removal is possible.
 
@@ -180,8 +180,8 @@ Two kinds of row are offered:
 
 - **Individual**; one row per logical installation, showing the hook (and profile, for the sync
   engine), scope, exact project root or `global`, and which clients it is installed for.
-- **Aggregate**; after those, one row per project (`Remove all Hook Maker hooks from project:
-  <path>`) and, when global installs exist, `Remove all global Hook Maker hooks`.
+- **Aggregate**; after those, one row per project (`Remove all Numera Hook Maker hooks from project:
+  <path>`) and, when global installs exist, `Remove all global Numera Hook Maker hooks`.
 
 Selecting an aggregate together with one of its own individual rows removes each installation
 exactly once (deduplicated by record id).
@@ -201,7 +201,7 @@ owned companion stage from the same project's managed native chain, preserving t
 remaining stage order and original user-hook bytes. Native install/removal share a wrapper lock;
 a verified recovery preimage remains until cleanup succeeds. A registry-scoped lifecycle lock also prevents install/uninstall overlap: installers wait within the existing 120-second registry ceiling; a busy uninstall refuses before mutation. Nothing is removed until confirmation.
 
-The scriptable equivalent is `scripts/Uninstall-Hook.ps1 -RecordId <id> -Complete`, optionally with
+The scriptable equivalent is `Numera Hook Maker uninstall -RecordId <id> -Complete`, optionally with
 `-WhatIf` and `-ResultPath`. Without `-Complete`, the legacy record-only CLI preserves sync membership.
 Complete mode refuses unsupported ownership, global scope, drift and ambiguous paths. Sync peers must
 first carry the current route-revalidation contract through a supported update; removal never silently
@@ -218,21 +218,21 @@ carries one. Surviving registry records retain their original bytes, including t
 precision, formatting and BOM; records whose values actually change are still written and
 verified through the transaction journal.
 
-**A record Hook Maker cannot interpret can still be dropped; as a tracking row only.** If a record
+**A record Numera Hook Maker cannot interpret can still be dropped; as a tracking row only.** If a record
 is damaged past the point where its client list can be read, nothing can prove what it installed, so
 no file is touched. The row is listed as removable with the capability `registry record only
 (nothing on disk)` and removing it drops the registry entry alone; whatever is still installed stays
 installed, and the next status scan finds it again as a discovered hook, which does have a removal
-path. The engine switch is `Uninstall-Hook.ps1 -ForgetUnreadableRecord`, and it refuses outright for
+path. The engine switch is `Numera Hook Maker uninstall -ForgetUnreadableRecord`, and it refuses outright for
 a record that *can* be interpreted; that one has a real uninstall and must use it.
 
-Removing a **discovered** (third-party) hook follows a stricter rule, because Hook Maker did not
+Removing a **discovered** (third-party) hook follows a stricter rule, because Numera Hook Maker did not
 install it and so cannot rely on its own install record:
 
 - The live settings or hook file is re-read and re-fingerprinted first. If anything changed since
   the scan, nothing is removed for that record; it is kept and reported as needing manual repair.
 - Handlers are matched by exact structural fingerprint plus event/matcher context. Never by
-  filename, friendly name, event alone, array position, or "looks like a Hook Maker path". Every
+  filename, friendly name, event alone, array position, or "looks like a Numera Hook Maker path". Every
   unrelated handler, matcher, event and JSON field in the file is preserved.
 - Removing the registration and deleting the runtime file are **separate decisions**. A file is
   deleted only when it is the exact recorded target, its hash still matches, it sits inside a
@@ -249,7 +249,7 @@ Safety properties:
   and `command_windows`; never by a bare filename. A handler of yours that merely points at a
   same-named script elsewhere is preserved.
 - Only the selected record's own per-client runtime directory is removed, and only inside a
-  physically verified boundary. Another hook's runtime, the shared `Hook-Maker` root while other
+  physically verified boundary. Another hook's runtime, the shared `Numera-Hook-Maker` root while other
   hooks remain, and anything outside the expected path are all refused.
 - Settings files are written under the same per-file lock, atomic writer and timestamped-backup
   behavior as installs; unrelated groups, handlers and JSON properties survive untouched.
@@ -341,12 +341,12 @@ its bundled managed companions (currently `Secrets-Check`). A change to a compan
 a corrupted/missing managed companion **on disk**, plans the parent hook for update. Repair rebuilds
 the wrapper exactly once, keeps the `Ignore → Secrets → Utf8 → previous hook` order, preserves the
 fail-closed `|| exit` chaining and the single-read stdin buffering/replay, and leaves a pre-existing
-(non-Hook-Maker) `pre-push.hookmaker-existing` hook **byte-for-byte untouched**; it is user-owned,
+(non-Numera-Hook-Maker) `pre-push.hookmaker-existing` hook **byte-for-byte untouched**; it is user-owned,
 so it is never hashed, rewritten, or deleted.
 
 Every successful install (single hook, a batch, config-based, a generated/custom hook, or the sync
 engine, from any client/scope combination) is recorded; through the same shared step inside
-`Install-Hook.ps1`; in `state/install-registry.json` at the Hook Maker project root:
+`Numera Hook Maker install`; in `state/install-registry.json` at the Numera Hook Maker project root:
 **machine-local and git-ignored**, never committed. Entries store paths, content hashes, and the
 install parameters needed to reproduce a refresh; never `.env` values, secret values, file
 contents, or any prompt/tool-input content. Reinstalling the same hook into the same scope updates
@@ -366,7 +366,7 @@ There is exactly **one** persistent state file, and it is the single source of t
 Maker has installed:
 
 ```text
-<Hook-Maker>\state\install-registry.json
+<Numera-Hook-Maker>\state\install-registry.json
 ```
 
 `HOOKMAKER_STATE_DIR` overrides its location, but that override exists for the test suites (so they
@@ -447,12 +447,12 @@ Every field the installer owns is verified **independently** per client and even
 absence of stale registrations on other events. A matching portable command no longer hides a
 corrupted Windows command; Codex handlers carry both forms and each is checked on its own.
 
-Fields Hook Maker does not own are left alone, and a record written before a field was tracked
+Fields Numera Hook Maker does not own are left alone, and a record written before a field was tracked
 simply carries no expectation for it rather than being reported as drifted.
 
 ### Structured outcomes
 
-`Install-Hook.ps1 -ResultPath <file>` writes a versioned, machine-readable document describing the
+`Numera Hook Maker install -ResultPath <file>` writes a versioned, machine-readable document describing the
 outcome of each component (validation, Claude, Codex, native Git, registry). Programmatic callers
 read that instead of parsing console text or assuming "no exception means success".
 
@@ -518,17 +518,17 @@ replaced; so a failure can never leave truncated or unparseable settings behind.
 
 ### Registration ownership
 
-A registered handler is recognized as Hook Maker's by its **managed runtime path**, checked across
+A registered handler is recognized as Numera Hook Maker's by its **managed runtime path**, checked across
 `command`, `commandWindows` and `command_windows`; never by a bare script basename. Your own
 handler pointing at a script that merely shares a filename with a shipped hook is preserved across
 reinstalls.
 
-Two forms are unambiguous and always ours: the current `…/hooks/Hook-Maker/<Name>/<file>.ps1`
+Two forms are unambiguous and always ours: the current `…/hooks/Numera-Hook-Maker/<Name>/<file>.ps1`
 layout and the older un-hyphenated `HookMaker` runtime root.
 
 The pre-self-contained tool-folder form `…/hooks/<Name>/<Name>.ps1` is **not** proof of ownership on
 its own; any project can have that shape. It is claimed only when the path is rooted under a tool
-root Hook Maker can prove is its own: this installation, or one recorded by an earlier install in
+root Numera Hook Maker can prove is its own: this installation, or one recorded by an earlier install in
 the registry. An identical-looking path anywhere else is treated as **ambiguous**: preserved and
 reported, never removed.
 
@@ -551,10 +551,10 @@ completely untouched and the install reports that **tracking failed**; the hook 
 correctly installed, but it is never claimed to be tracked when it is not. The updater refuses to
 list or verify anything against a damaged registry rather than reporting a misleading "up to date".
 
-A hook installed by an **older** version of Hook Maker (before this registry existed) is picked up
+A hook installed by an **older** version of Numera Hook Maker (before this registry existed) is picked up
 automatically when you choose `33` or its shortcut, option `4` in the create/install submenu, for the current project, the global scope, and any other project
 already referenced by your sync config's profiles; the only scopes a durable path is known for.
-A Hook-Maker-managed installation in some other, unreferenced project can't be discovered this way;
+A Numera-Hook-Maker-managed installation in some other, unreferenced project can't be discovered this way;
 reinstall it there once (any method) and it enters the registry going forward.
 
 ## Fixing a renamed or moved project (`37`)
@@ -725,11 +725,11 @@ Save the file under `hooks/`. In the launcher choose `1` (**Create or install a 
 
 ## Manual setup and validation
 
-Use these commands from the Hook Maker checkout:
+Use these commands from the Numera Hook Maker checkout:
 
 ```powershell
 .\scripts\Setup-SyncGroup.ps1 -NoInstall
-.\scripts\Validate-Config.ps1
+.\Numera Hook Maker validate-config
 pwsh -NoLogo -NoProfile -File .\scripts\Test-Engine.ps1
 ```
 
@@ -738,8 +738,8 @@ pwsh -NoLogo -NoProfile -File .\scripts\Test-Engine.ps1
 Install a sync profile or a custom hook directly:
 
 ```powershell
-.\scripts\Install-Hook.ps1 -Profile "<profile-id>" -TargetProject "<projectRoot>"
-.\scripts\Install-Hook.ps1 -CustomHook .\hooks\MyHook.ps1 -Events SessionStart -TargetProject "<projectRoot>"
+.\Numera Hook Maker install -Profile "<profile-id>" -TargetProject "<projectRoot>"
+.\Numera Hook Maker install -CustomHook .\hooks\MyHook.ps1 -Events SessionStart -TargetProject "<projectRoot>"
 ```
 
 Omit `-TargetProject` only for a user-level installation. To register with just one client, add `-ClaudeOnly` or `-CodexOnly`.

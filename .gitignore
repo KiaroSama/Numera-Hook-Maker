@@ -12,63 +12,51 @@
 /.codex/
 /.cursor/
 /.cline/
+/.opencode/
+/graphify-out/
 /.codebase-memory/
-graphify-out/
+/plans/
 .ignoreme
 **/.ignoreme
 
-# Runtime sync state (created inside each destination project's .ai directory)
-.cross-project-sync/
+# Rust
+/target/
+**/target/
+/bin/
+/debug/
+**/*.rs.bk
+*.pdb
+**/mutants.out*/
+rustc-ice-*.txt
+/.cargo/
+**/.cargo/
+/vendor/
+*.profraw
+*.profdata
+lcov.info
+tarpaulin-report.*
+cobertura.xml
+flamegraph.svg
+perf.data
+perf.data.old
+/criterion/
 
-# Runtime logs and config backups
-logs/
+# Numera Hook Maker local/runtime state and signing custody
+/.rust-anything/
+/.ci-work/
+/.playwright-mcp/
+/state/
+/logs/
+/sync-hooks.json
+/sync-hooks.json.lock
+/skills-lock.json
+.cross-project-sync/
 *.log
 *.backup-*
-
-# Local hook configuration (each hook's .env.example stays tracked)
+/*.png
 .env
-
-# The real routing config is machine-local (it holds your project paths).
-# It is auto-created from sync-hooks.example.json on first wizard run.
-/sync-hooks.json
-
-# Machine-local install registry/history (which hooks Hook Maker has
-# installed and where) - used by "Update previously installed hooks".
-/state/
-
-# Hook Maker: local/private files (auto-managed)
-/graphify-out/
-# Project-owned test/CI working data (global-environment-rules.md): every
-# Windows test artifact lives inside its owning project root rather than the
-# machine's shared temp, so the path is generated and never tracked.
-/.ci-work/
 /.env
 /.env.*
-!/.env.example
-!/.env.sample
-!/.env.template
-!/.env.dist
-
-# Advisor handoff plans (local working notes, not part of the tool)
-/plans/
-# Browser-automation scratch written into the repo root by tooling runs.
-# Ignored rather than deleted: another session may still be writing them.
-/.playwright-mcp/
-# Screenshots dropped into the repository ROOT by browser-automation runs.
-# No PNG has ever been tracked anywhere in this repository, so a root-level
-# rule costs nothing and stops each new filename dirtying the tree - which
-# matters because a dirty tree is what stops a green CI result from clearing
-# the completion gate. Named files were being added one at a time before this.
-/*.png
-
-# Local assistant skill state - machine-specific, not part of the tool
-/skills-lock.json
-
-# Throwaway hook fixtures the test suites create inside the real hooks\ directory
-# and delete again. One survived an aborted run and was committed, which put a
-# second "custom hook" in every menu render CI saw.
-/hooks/ZZZ-*/
-
 !/.env.example
 !/.env.sample
 !/.env.template
