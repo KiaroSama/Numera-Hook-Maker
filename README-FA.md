@@ -22,9 +22,9 @@
 [![امضای Authenticode و RSA SHA-256](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-0d9488?style=flat-square)](docs/signing/publisher.json)
 [![حمایت مالی](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
-</div>
-
 ‏⁧[English](README.md) · [مرجع هوک‌ها](docs/HOOKS-FA.md) · [راهنمای مدیریت](docs/OPERATIONS-FA.md) · [تغییرات](CHANGELOG.md)⁩
+
+</div>
 
 ## Numera Hook Maker چه کاری انجام می‌دهد؟
 

@@ -22,9 +22,9 @@
 [![Authenticode and RSA SHA-256 release signing](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-0d9488?style=flat-square)](docs/signing/publisher.json)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
-</div>
+[Hook reference](docs/HOOKS.md) · [Operator guide](docs/OPERATIONS.md) · [Changelog](CHANGELOG.md) · [راهنمای فارسی](README-FA.md)
 
-[راهنمای فارسی](README-FA.md) · [Hook reference](docs/HOOKS.md) · [Operator guide](docs/OPERATIONS.md) · [Changelog](CHANGELOG.md)
+</div>
 
 ## What Numera Hook Maker does
 
