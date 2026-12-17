@@ -1,10 +1,8 @@
-<p align="center">
-  <img src="assets/logo.png" alt="لوگوی Numera Hook Maker" width="240">
-</p>
-
-<h1 align="center">Numera Hook Maker</h1>
-
 <div align="center">
+
+<img src="assets/logo.png" alt="لوگوی Numera Hook Maker" width="240" />
+
+# Numera Hook Maker
 
 ‏⁧**ابزار تک‌فایلیِ Rust برای ساخت، نصب، پل‌زدن و مدیریت هوک‌های عامل‌های کدنویسی در ویندوز و لینوکس.**⁩
 

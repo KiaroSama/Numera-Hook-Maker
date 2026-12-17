@@ -133,7 +133,11 @@ fn resolve_git_root(cwd: &str) -> Option<String> {
     if lines.len() != 1 || lines[0].trim().is_empty() {
         return None;
     }
-    let root = lines[0].trim().replace('/', "\\");
+    let root = if cfg!(windows) {
+        lines[0].trim().replace('/', "\\")
+    } else {
+        lines[0].trim().to_owned()
+    };
     if Path::new(&root).is_dir() {
         Some(root)
     } else {

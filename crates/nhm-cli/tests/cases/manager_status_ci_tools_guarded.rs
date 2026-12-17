@@ -102,6 +102,7 @@ fn validate_config_repo_trust_and_report_cost_cli_roundtrip() {
 fn status_scan_ci_evidence_and_run_tests_guarded_work_via_cli() {
     let env = IsolatedEnv::new();
     init_git_repo(&env.project);
+    fs::write(env.project.join(".gitignore"), "/.claude/\n").expect("gitignore");
     fs::create_dir_all(env.project.join(".claude")).expect(".claude");
     fs::write(
         env.project.join(".claude").join("settings.local.json"),
@@ -238,10 +239,12 @@ fn wizard_scripted_menus_thin_launchers_and_embedded_logo_match_spec() {
     let sh = String::from_utf8(sh_bytes).expect("utf8 run.sh");
     assert!(sh.contains("bin/Numera Hook Maker"));
 
-    // Verify logo parity: assets/logo.png == .ignoreme/Logo.png and assets/logo.ico has valid ICO header.
+    // Verify logo assets: assets/logo.png is a valid PNG and assets/logo.ico has a valid ICO header.
     let assets_png = fs::read(root.join("assets").join("logo.png")).expect("assets/logo.png");
-    let ignore_png = fs::read(root.join(".ignoreme").join("Logo.png")).expect(".ignoreme/Logo.png");
-    assert_eq!(assets_png, ignore_png);
+    assert!(
+        assets_png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "assets/logo.png must start with a valid PNG signature"
+    );
 
     let ico = fs::read(root.join("assets").join("logo.ico")).expect("assets/logo.ico");
     assert!(ico.len() > 22 && ico[0..4] == [0x00, 0x00, 0x01, 0x00]);

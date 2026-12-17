@@ -1,10 +1,8 @@
-<p align="center">
-  <img src="assets/logo.png" alt="Numera Hook Maker logo" width="240">
-</p>
-
-<h1 align="center">Numera Hook Maker</h1>
-
 <div align="center">
+
+<img src="assets/logo.png" alt="Numera Hook Maker logo" width="240" />
+
+# Numera Hook Maker
 
 **Single-binary Rust tool to build, install, bridge, and manage agent hooks on Windows and Linux.**
 

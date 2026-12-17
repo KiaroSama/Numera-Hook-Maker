@@ -496,8 +496,13 @@ pub fn new_review_page(
         if paths.len() >= count {
             break;
         }
+        let rel_os = if cfg!(windows) {
+            rel.replace('/', "\\")
+        } else {
+            rel.clone()
+        };
         let path = Path::new(&ctx.source_directory)
-            .join(rel.replace('/', "\\"))
+            .join(rel_os)
             .to_string_lossy()
             .into_owned();
         let row = format!("\"{path}\"\n");

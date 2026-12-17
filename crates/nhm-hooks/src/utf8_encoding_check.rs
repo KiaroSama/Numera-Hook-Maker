@@ -276,7 +276,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             if test_exception_match_typed(&exceptions, &cand_path) {
                 continue;
             }
-            let full_path = cwd_path.join(cand_path.replace('/', "\\"));
+            let rel_os = if cfg!(windows) {
+                cand_path.replace('/', "\\")
+            } else {
+                cand_path.clone()
+            };
+            let full_path = cwd_path.join(rel_os);
             let mut worktree_violation = false;
             if full_path.is_file() {
                 let read =

@@ -38,7 +38,7 @@ jobs:
       - name: Install pinned Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install
+          rustup toolchain install 1.100.1 --component rustfmt --component clippy
           rustup show active-toolchain
           rustc --version | grep -q '1\.100\.1'
 
