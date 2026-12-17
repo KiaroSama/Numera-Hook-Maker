@@ -370,9 +370,9 @@ pub fn get_ci_runner_retirement_advice(
 
 pub fn get_runner_repository_slug_for_root(project_root: &str) -> String {
     let trimmed = project_root.trim_end_matches(['\\', '/']);
-    let leaf = Path::new(trimmed)
-        .file_name()
-        .and_then(|n| n.to_str())
+    let leaf = trimmed
+        .rsplit(['\\', '/'])
+        .next()
         .unwrap_or(trimmed)
         .to_ascii_lowercase();
     let mut slug = String::with_capacity(leaf.len());
