@@ -426,3 +426,102 @@ fn report_cost_preserves_missing_samples_and_prefers_stop_timeout() {
     assert!(text.stdout.contains("Rules-Check"));
     assert!(text.stdout.contains("skipped lines: 2"));
 }
+
+#[test]
+#[cfg(unix)]
+fn report_cost_discovers_only_newest_project_transcripts() {
+    use std::fs::{File, FileTimes};
+    use std::time::{Duration, SystemTime};
+
+    let env = IsolatedEnv::new();
+    let project = env.project.to_str().unwrap();
+    let args = [
+        "report-cost",
+        "--project-root",
+        project,
+        "--newest",
+        "1",
+        "--json",
+    ];
+    let absent = env.run(&args, "", None);
+    assert_eq!(absent.code, 0, "{}", absent.stderr);
+    assert!(absent.stdout.contains("No transcript folder found"));
+
+    let folder_name: String = project
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let folder = env.home_dir.join(".claude/projects").join(folder_name);
+    fs::create_dir_all(folder.join("directory.jsonl")).unwrap();
+    let put = |name, duration, age| {
+        let path = folder.join(name);
+        let sample = json!({"subtype":"stop_hook_summary","hookInfos":[
+            {"command":"pwsh -File 'Example.ps1'","durationMs":duration}
+        ]});
+        fs::write(&path, format!("{sample}\n")).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(age)),
+            )
+            .unwrap();
+    };
+    put("old.jsonl", 200, 1_600_000_000);
+    put("new.JSONL", 800, 1_600_010_000);
+    put("ignore.txt", 999, 1_600_020_000);
+    let newest = env.run(&args, "", None);
+    assert_eq!(newest.code, 0, "{}", newest.stderr);
+    let data = newest.stdout_json().unwrap();
+    assert_eq!(data["FilesRead"], 1);
+    assert_eq!(data["RecordCount"], 1);
+    assert_eq!(data["Rows"][0]["Hook"], "Example");
+    assert_eq!(data["Rows"][0]["MaxMs"].as_f64(), Some(800.0));
+    let all = env.run(
+        &[
+            "report-cost",
+            "--project-root",
+            project,
+            "--newest",
+            "10",
+            "--json",
+        ],
+        "",
+        None,
+    );
+    let data = all.stdout_json().expect(&all.stderr);
+    assert_eq!(data["FilesRead"], 2);
+    assert_eq!(data["Rows"][0]["MedianMs"].as_f64(), Some(500.0));
+}
+
+#[test]
+fn report_cost_reports_missing_paths_and_empty_transcripts_distinctly() {
+    let env = IsolatedEnv::new();
+    let transcript = env.root.join("empty.jsonl");
+    let path = transcript.to_str().unwrap();
+    let args = ["report-cost", "--transcript-path", path];
+    let absent = env.run(&args, "", None);
+    assert_eq!(absent.code, 1);
+    assert!(absent.stderr.contains("Transcript file not found"));
+    fs::write(
+        &transcript,
+        "{\"subtype\":\"other\",\"text\":\"stop_hook_summary\"}\n",
+    )
+    .unwrap();
+    let empty = env.run(&args, "", None);
+    assert_eq!(empty.code, 0, "{}", empty.stderr);
+    assert!(empty.stdout.contains("No stop_hook_summary records found."));
+    let json = env
+        .run(
+            &["report-cost", "--transcript-path", path, "--json"],
+            "",
+            None,
+        )
+        .stdout_json()
+        .unwrap();
+    assert_eq!(json["FilesRead"], 1);
+    assert_eq!(json["SkippedLines"], 0);
+    assert_eq!(json["RecordCount"], 0);
+    assert_eq!(json["Rows"], serde_json::json!([]));
+}
