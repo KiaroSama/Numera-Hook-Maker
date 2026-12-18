@@ -287,3 +287,69 @@ fn session_inventory_shows_disabled_and_unknown_sources_without_claiming_complet
         1
     );
 }
+
+#[test]
+fn desktop_inventory_verifies_manifest_flags_and_keeps_ambiguous_owners_unknown() {
+    use super::desktop_skills::get_desktop_discovery;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("synthetic-desktop");
+    let one = root.join("first-owner").join("local-session");
+    let two = root.join("second-owner").join("local-session");
+    for (session, skill_name) in [(&one, "report"), (&one, "paused"), (&two, "draft")] {
+        manifest(&session.join("skills").join(skill_name), skill_name);
+    }
+    write(
+        &one.join("manifest.json"),
+        r#"{"skills":[{"name":"report","enabled":true,"source":"fixture","skillId":"one"},{"name":"paused","enabled":false}]}"#,
+    );
+    write(
+        &two.join("manifest.json"),
+        r#"{"skills":[{"name":"draft","enabled":true},{"name":"draft","enabled":false}]}"#,
+    );
+    let cfg = SkillDiscoveryConfig {
+        desktop_roots: vec![
+            root.display().to_string(),
+            root.display().to_string(),
+            String::new(),
+        ],
+        ..Default::default()
+    };
+    let mut index = SkillIndex::default();
+    get_desktop_discovery(&cfg, &mut index);
+    assert_eq!(index.plugin.len(), 2);
+    let status = |name| index.plugin.iter().find(|row| row.name == name).unwrap();
+    assert_eq!(status("report").status, "enabled", "{:?}", index.partial);
+    assert!(!status("report").source_identity.is_empty());
+    assert_eq!(status("paused").status, "disabled");
+    assert_eq!(index.partial, ["Desktop source ambiguous"]);
+}
+
+#[test]
+fn desktop_inventory_flags_cross_owner_skill_collisions_as_unknown() {
+    use super::desktop_skills::get_desktop_discovery;
+
+    let dir = tempdir().unwrap();
+    for owner in ["one", "two"] {
+        let session = dir.path().join(owner).join("fixture");
+        manifest(&session.join("skills").join("report"), "report");
+        write(
+            &session.join("manifest.json"),
+            r#"{"skills":[{"name":"report","enabled":true}]}"#,
+        );
+    }
+    let cfg = SkillDiscoveryConfig {
+        desktop_root: dir.path().display().to_string(),
+        ..Default::default()
+    };
+    let mut index = SkillIndex::default();
+    get_desktop_discovery(&cfg, &mut index);
+    assert_eq!(index.plugin.len(), 2);
+    assert!(index.plugin.iter().all(|row| row.status == "unknown"));
+    assert!(
+        index
+            .partial
+            .iter()
+            .any(|note| note == "Desktop owner collision: report")
+    );
+}
