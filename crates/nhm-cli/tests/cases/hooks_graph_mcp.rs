@@ -112,3 +112,89 @@ fn mcp_usage_check_blocks_desktop_headed_flag_on_pretool() {
         );
     }
 }
+
+#[test]
+fn mcp_usage_reminds_once_for_a_relevant_prompt_and_reports_no_calls() {
+    let env = IsolatedEnv::new();
+    let args = ["hook", "Mcp-Usage-Check", "--client", "claude"];
+    let mut input = json!({
+        "session_id": "mcp-report-no-calls",
+        "cwd": env.project,
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "Explain the API documentation."
+    });
+    let first = env.run(&args, &input.to_string(), None);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert!(
+        first.stdout.contains("advisory connector match"),
+        "{}",
+        first.stdout
+    );
+    assert!(first.stdout.contains("RESEARCH:"), "{}", first.stdout);
+
+    let repeat = env.run(&args, &input.to_string(), None);
+    assert_eq!(repeat.code, 0, "{}", repeat.stderr);
+    assert!(!repeat.stdout.contains("advisory connector match"));
+    assert!(!repeat.stdout.contains("RESEARCH:"));
+
+    input["hook_event_name"] = json!("Stop");
+    input["stop_hook_active"] = json!(false);
+    input["last_assistant_message"] = json!("The API documentation is organized by version.");
+    let stop = env.run(&args, &input.to_string(), None);
+    assert_eq!(stop.code, 0, "{}", stop.stderr);
+    let report: serde_json::Value = serde_json::from_str(&stop.stdout).unwrap();
+    assert_eq!(report["decision"], "block");
+    assert!(
+        report["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no MCP call or line"),
+        "{}",
+        stop.stdout
+    );
+}
+
+#[test]
+fn mcp_usage_reports_sorted_distinct_servers_observed_in_local_transcript() {
+    let env = IsolatedEnv::new();
+    let args = ["hook", "Mcp-Usage-Check", "--client", "claude"];
+    let transcript = env.project.join("fixture.jsonl");
+    let recorded_call = |name| {
+        json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"offline-fixture","name":name,"input":{}}
+        ]}})
+        .to_string()
+    };
+    fs::write(
+        &transcript,
+        [
+            recorded_call("mcp__zeta__describe"),
+            recorded_call("mcp__alpha__describe"),
+            recorded_call("mcp__zeta__summarize"),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let mut input = json!({
+        "session_id": "mcp-report-observed",
+        "cwd": env.project,
+        "transcript_path": transcript,
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "The catalog is ready."
+    });
+    let missing = env.run(&args, &input.to_string(), None);
+    assert_eq!(missing.code, 0, "{}", missing.stderr);
+    assert!(
+        missing
+            .stdout
+            .contains("Servers observed in this session: alpha, zeta."),
+        "{}",
+        missing.stdout
+    );
+
+    input["last_assistant_message"] = json!("The catalog is ready.\n\nMCP used: alpha, zeta");
+    let complete = env.run(&args, &input.to_string(), None);
+    assert_eq!(complete.code, 0, "{}", complete.stderr);
+    assert!(!complete.stdout.contains("final server names missing"));
+}
