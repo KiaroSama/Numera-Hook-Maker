@@ -58,3 +58,19 @@ text. The named launcher, argument vector and receipt fingerprint do not
 change. Fixtures cover paths with spaces and non-ASCII text and a Windows
 CMD shim that returns a deliberate nonzero status. Process-tree cleanup
 and output-drain behavior are separate and unchanged.
+
+### CI evidence pagination and timing thresholds
+
+The Rust workload collector checked for a page parameter by substring,
+so it confused the required page-size key with a caller-provided page
+number and returned no evidence. The port now distinguishes the query
+keys and accepts only the legacy sizes of 50 and 100. Cached synthetic
+responses verify two complete pages, the 100-row page size, duplicate
+rejection, and refusal to start in the middle of a collection. The pinned
+PowerShell collector accepted the same two-page fixture.
+
+Cost reports also accept finite positive numeric strings in installed hook
+timeout fields, preserving the Stop registration's precedence and the
+correct count at or beyond the threshold. In an isolated fixture the
+legacy report used 0.2 seconds and counted one sample at or above it;
+the previous Rust code incorrectly selected another event's 12-second limit.

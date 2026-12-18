@@ -151,7 +151,7 @@ fn read_registered_timeouts(project_root: &Path) -> HashMap<String, f64> {
                 if leaf == "(other)" || map.contains_key(&leaf) {
                     continue;
                 }
-                if let Some(secs) = entry.get("timeout").and_then(Value::as_f64)
+                if let Some(secs) = entry.get("timeout").and_then(parse_invariant_number)
                     && secs > 0.0
                 {
                     map.insert(leaf, secs);
@@ -178,8 +178,8 @@ fn compute_stats(values: &[f64]) -> Option<(f64, f64, f64)> {
     Some((median, sorted[rank - 1], sorted[n - 1]))
 }
 
-// Legacy reports accept both JSON numbers and invariant numeric strings.
-fn parse_duration_ms(value: &Value) -> Option<f64> {
+// Legacy settings and reports accept JSON numbers and invariant numeric strings.
+fn parse_invariant_number(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
@@ -291,7 +291,7 @@ pub fn run_cost_report(
                 let leaf = extract_hook_leaf_name(cmd);
                 let vec_entry = durations.entry(leaf.clone()).or_default();
                 let miss_entry = missing.entry(leaf).or_insert(0);
-                if let Some(ms) = info.get("durationMs").and_then(parse_duration_ms) {
+                if let Some(ms) = info.get("durationMs").and_then(parse_invariant_number) {
                     vec_entry.push(ms);
                 } else {
                     *miss_entry += 1;
@@ -404,6 +404,18 @@ mod tests {
         );
 
         let tmp = TempDir::new().expect("temp");
+        let settings = tmp.path().join(".claude");
+        fs::create_dir(&settings).unwrap();
+        let command = r#"pwsh -File "C:/h/Secrets-Check.ps1""#;
+        fs::write(
+            settings.join("settings.local.json"),
+            serde_json::json!({"hooks": {
+                "PreToolUse": [{"hooks": [{"command": command, "timeout": 12}]}],
+                "Stop": [{"hooks": [{"command": command, "timeout": " 2e-1 "}]}]
+            }})
+            .to_string(),
+        )
+        .unwrap();
         let jsonl = tmp.path().join("session.jsonl");
         let body = [
             serde_json::json!({
@@ -430,6 +442,8 @@ mod tests {
         assert_eq!(report.skipped_lines, 1);
         assert_eq!(report.rows[0].hook, "Secrets-Check");
         assert_eq!(report.rows[0].median_ms, Some(200.0));
+        assert_eq!(report.rows[0].timeout_seconds, 0.2);
+        assert_eq!(report.rows[0].at_or_over_timeout, 1);
         assert!(text.contains("Secrets-Check"));
     }
 }

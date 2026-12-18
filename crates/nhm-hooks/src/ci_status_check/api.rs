@@ -409,16 +409,21 @@ pub fn read_ci_workload_collection(
     identity_field: &str,
     expected_sha: &str,
 ) -> Option<Value> {
-    if !is_valid_ci_batch_endpoint(endpoint) || endpoint.contains("page=") {
+    if !is_valid_ci_batch_endpoint(endpoint) {
         return None;
     }
-    let per_page: usize = if endpoint.contains("per_page=50") {
-        50
-    } else if endpoint.contains("per_page=100") {
-        100
-    } else {
-        return None;
-    };
+    let (_, query) = endpoint.split_once('?')?;
+    let mut per_page = None;
+    for pair in query.split('&') {
+        match pair.split_once('=')? {
+            ("page", _) => return None,
+            ("per_page", "50") => per_page = Some(50),
+            ("per_page", "100") => per_page = Some(100),
+            ("per_page", _) => return None,
+            _ => {}
+        }
+    }
+    let per_page = per_page?;
     let mut first: Option<Value> = None;
     let mut total: i64 = -1;
     let mut rows: Vec<Value> = Vec::new();
