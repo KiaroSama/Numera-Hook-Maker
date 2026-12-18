@@ -437,26 +437,44 @@ fn guarded_progress_file_preserves_idle_and_wall_limits() {
 
     let env = IsolatedEnv::new();
     let marker = env.project.join("fixture-progress.txt");
-    let (program, child_args): (_, &[_]) = if cfg!(windows) {
-        (
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Start-Sleep -Seconds 6",
-            ],
-        )
-    } else {
-        ("sleep", &["6"])
-    };
+    // Build before any guarded timers start. A native, quiet executable avoids
+    // shell/profile startup differences across hosted architectures.
+    let source = env.root.join("quiet-child.rs");
+    let child = env
+        .root
+        .join(format!("quiet-child{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &source,
+        r#"fn main() {
+            let ready = std::env::args_os().nth(1).expect("ready marker");
+            std::fs::write(ready, "ready").expect("write ready marker");
+            std::thread::sleep(std::time::Duration::from_secs(6));
+        }"#,
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let build = std::process::Command::new(rustc)
+        .arg(&source)
+        .arg("-o")
+        .arg(&child)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "native fixture build: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
 
     let run = |label: &str, wall: &str| {
         let receipt = env.root.join(format!("progress-{label}.json"));
-        let mut args = vec!["run-tests-guarded", "--file-path", program];
-        for &arg in child_args {
-            args.extend(["--arguments", arg]);
-        }
+        let ready = env.root.join(format!("ready-{label}.txt"));
+        let mut args = vec![
+            "run-tests-guarded",
+            "--file-path",
+            child.to_str().unwrap(),
+            "--arguments",
+            ready.to_str().unwrap(),
+        ];
         args.extend([
             "--working-directory",
             env.project.to_str().unwrap(),
@@ -474,6 +492,11 @@ fn guarded_progress_file_preserves_idle_and_wall_limits() {
             &fs::read(&receipt).unwrap_or_else(|e| panic!("{label}: {e}; {}", out.stderr)),
         )
         .unwrap();
+        assert_eq!(
+            fs::read_to_string(&ready)
+                .unwrap_or_else(|e| panic!("{label}: child never became ready: {e}; {doc}")),
+            "ready",
+        );
         (out.code, doc)
     };
 
