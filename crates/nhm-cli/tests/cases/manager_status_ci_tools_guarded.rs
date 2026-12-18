@@ -433,33 +433,31 @@ fn guarded_runner_exports_the_same_worker_ceiling_it_records() {
 
 #[test]
 fn guarded_progress_file_preserves_idle_and_wall_limits() {
+    use std::{sync::mpsc, thread, time::Duration};
+
     let env = IsolatedEnv::new();
     let marker = env.project.join("fixture-progress.txt");
-    let (program, flags, active, quiet) = if cfg!(windows) {
+    let (program, child_args): (_, &[_]) = if cfg!(windows) {
         (
             "powershell.exe",
-            vec!["-NoProfile", "-NonInteractive", "-Command"],
-            "1..14 | ForEach-Object { [IO.File]::AppendAllText((Join-Path (Get-Location) 'fixture-progress.txt'), 'x'); Start-Sleep -Milliseconds 300 }",
-            "Start-Sleep -Seconds 5",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 6",
+            ],
         )
     } else {
-        (
-            "sh",
-            vec!["-c"],
-            "i=0; while [ \"$i\" -lt 14 ]; do printf x >> fixture-progress.txt; sleep 0.3; i=$((i + 1)); done",
-            "sleep 5",
-        )
+        ("sleep", &["6"])
     };
 
-    let run = |label: &str, body: &str, wall: &str| {
+    let run = |label: &str, wall: &str| {
         let receipt = env.root.join(format!("progress-{label}.json"));
         let mut args = vec!["run-tests-guarded", "--file-path", program];
-        for flag in &flags {
-            args.extend(["--arguments", flag]);
+        for &arg in child_args {
+            args.extend(["--arguments", arg]);
         }
         args.extend([
-            "--arguments",
-            body,
             "--working-directory",
             env.project.to_str().unwrap(),
             "--result-path",
@@ -469,7 +467,7 @@ fn guarded_progress_file_preserves_idle_and_wall_limits() {
             "--timeout-seconds",
             wall,
             "--progress-file",
-            "fixture-progress.txt",
+            marker.to_str().unwrap(),
         ]);
         let out = env.run(&args, "", None);
         let doc: serde_json::Value = serde_json::from_slice(
@@ -479,19 +477,53 @@ fn guarded_progress_file_preserves_idle_and_wall_limits() {
         (out.code, doc)
     };
 
-    let (code, receipt) = run("active", active, "12");
+    // Model a heartbeat producer independently from shell startup. The thread
+    // writes and closes the exact monitored path, and must stop even if the run errs.
+    let with_heartbeat = |label: &str, wall: &str| {
+        thread::scope(|scope| {
+            let (stop, signal) = mpsc::channel::<()>();
+            let marker = &marker;
+            let writer = scope.spawn(move || {
+                let mut writes = 0;
+                for i in 0..100 {
+                    if signal.recv_timeout(Duration::from_millis(200))
+                        != Err(mpsc::RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                    fs::write(marker, format!("heartbeat {i}")).unwrap();
+                    writes += 1;
+                }
+                writes
+            });
+            let receipt = run(label, wall);
+            drop(stop);
+            let writes = writer.join().unwrap();
+            assert!(
+                writes >= 2,
+                "{label}: expected repeated file updates, got {writes}"
+            );
+            receipt
+        })
+    };
+
+    let (code, receipt) = with_heartbeat("active", "15");
     assert_eq!(code, 0, "{receipt}");
+    assert!(
+        receipt["elapsedSeconds"].as_f64().unwrap() > 3.0,
+        "{receipt}"
+    );
     assert_eq!(receipt["stdoutBytes"], 0);
     assert_eq!(receipt["stderrBytes"], 0);
     assert!(marker.is_file());
-    let (code, receipt) = run("stale", quiet, "12");
+    let (code, receipt) = run("stale", "15");
     assert_eq!(code, 124, "{receipt}");
     assert_eq!(receipt["terminateReason"], "idleTimeout");
     fs::remove_file(&marker).unwrap();
-    let (code, receipt) = run("missing", quiet, "12");
+    let (code, receipt) = run("missing", "15");
     assert_eq!(code, 124, "{receipt}");
     assert_eq!(receipt["terminateReason"], "idleTimeout");
-    let (code, receipt) = run("wall", active, "2");
+    let (code, receipt) = with_heartbeat("wall", "4");
     assert_eq!(code, 124, "{receipt}");
     assert_eq!(receipt["terminateReason"], "wallTimeout");
     assert!(marker.is_file());
