@@ -228,6 +228,9 @@ struct RunTestsGuardedArgs {
     timeout_seconds: u64,
     #[arg(long)]
     idle_timeout_seconds: Option<u64>,
+    /// Optional file whose advancing modification time counts as test progress.
+    #[arg(long)]
+    progress_file: Option<PathBuf>,
     #[arg(long)]
     heartbeat_seconds: Option<u64>,
     #[arg(long)]
@@ -560,6 +563,7 @@ fn main() -> ExitCode {
                         working_directory: a.working_directory,
                         timeout_seconds: a.timeout_seconds,
                         idle_timeout_seconds: a.idle_timeout_seconds,
+                        progress_file: a.progress_file,
                         heartbeat_seconds: a.heartbeat_seconds,
                         max_memory_mb: a.max_memory_mb,
                         project_fingerprint: a.project_fingerprint,

@@ -430,3 +430,69 @@ fn guarded_runner_exports_the_same_worker_ceiling_it_records() {
         );
     }
 }
+
+#[test]
+fn guarded_progress_file_preserves_idle_and_wall_limits() {
+    let env = IsolatedEnv::new();
+    let marker = env.project.join("fixture-progress.txt");
+    let (program, flags, active, quiet) = if cfg!(windows) {
+        (
+            "powershell.exe",
+            vec!["-NoProfile", "-NonInteractive", "-Command"],
+            "1..14 | ForEach-Object { [IO.File]::AppendAllText((Join-Path (Get-Location) 'fixture-progress.txt'), 'x'); Start-Sleep -Milliseconds 300 }",
+            "Start-Sleep -Seconds 5",
+        )
+    } else {
+        (
+            "sh",
+            vec!["-c"],
+            "i=0; while [ \"$i\" -lt 14 ]; do printf x >> fixture-progress.txt; sleep 0.3; i=$((i + 1)); done",
+            "sleep 5",
+        )
+    };
+
+    let run = |label: &str, body: &str, wall: &str| {
+        let receipt = env.root.join(format!("progress-{label}.json"));
+        let mut args = vec!["run-tests-guarded", "--file-path", program];
+        for flag in &flags {
+            args.extend(["--arguments", flag]);
+        }
+        args.extend([
+            "--arguments",
+            body,
+            "--working-directory",
+            env.project.to_str().unwrap(),
+            "--result-path",
+            receipt.to_str().unwrap(),
+            "--idle-timeout-seconds",
+            "3",
+            "--timeout-seconds",
+            wall,
+            "--progress-file",
+            "fixture-progress.txt",
+        ]);
+        let out = env.run(&args, "", None);
+        let doc: serde_json::Value = serde_json::from_slice(
+            &fs::read(&receipt).unwrap_or_else(|e| panic!("{label}: {e}; {}", out.stderr)),
+        )
+        .unwrap();
+        (out.code, doc)
+    };
+
+    let (code, receipt) = run("active", active, "12");
+    assert_eq!(code, 0, "{receipt}");
+    assert_eq!(receipt["stdoutBytes"], 0);
+    assert_eq!(receipt["stderrBytes"], 0);
+    assert!(marker.is_file());
+    let (code, receipt) = run("stale", quiet, "12");
+    assert_eq!(code, 124, "{receipt}");
+    assert_eq!(receipt["terminateReason"], "idleTimeout");
+    fs::remove_file(&marker).unwrap();
+    let (code, receipt) = run("missing", quiet, "12");
+    assert_eq!(code, 124, "{receipt}");
+    assert_eq!(receipt["terminateReason"], "idleTimeout");
+    let (code, receipt) = run("wall", active, "2");
+    assert_eq!(code, 124, "{receipt}");
+    assert_eq!(receipt["terminateReason"], "wallTimeout");
+    assert!(marker.is_file());
+}

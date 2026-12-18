@@ -10,12 +10,12 @@ use crate::path_canonical::trim_trailing_dir_sep;
 use chrono::{SecondsFormat, Utc};
 use nhm_core::git_meta::get_repository_state_evidence;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -25,6 +25,7 @@ pub struct GuardedRunRequest {
     pub working_directory: Option<PathBuf>,
     pub timeout_seconds: u64,
     pub idle_timeout_seconds: Option<u64>,
+    pub progress_file: Option<PathBuf>,
     pub heartbeat_seconds: Option<u64>,
     pub max_memory_mb: Option<u64>,
     pub project_fingerprint: String,
@@ -133,6 +134,11 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
         cmd.process_group(0);
     }
 
+    let progress_file = req
+        .progress_file
+        .as_ref()
+        .and_then(|path| std::path::absolute(path).ok());
+    let mut last_file_update = progress_file.as_deref().and_then(progress_file_modified);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed starting '{}': {e}", req.file_path))?;
@@ -175,6 +181,12 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
             last_bytes = cur_bytes;
             last_progress = Instant::now();
         }
+        if let Some(modified) = progress_file.as_deref().and_then(progress_file_modified)
+            && last_file_update.is_none_or(|last| modified > last)
+        {
+            last_file_update = Some(modified);
+            last_progress = Instant::now();
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 final_exit = status.code();
@@ -201,7 +213,7 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
                     result.terminated = true;
                     result.terminate_reason = "idleTimeout".to_owned();
                     result.terminate_detail =
-                        format!("No stdout/stderr progress for {}s.", idle_dur.as_secs());
+                        format!("No guarded-run progress for {}s.", idle_dur.as_secs());
                     terminate_tree(&mut child);
                     #[cfg(windows)]
                     if let Some(ref jg) = job_guard {
@@ -317,6 +329,15 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
         stdout: stdout_text,
         stderr: stderr_text,
     })
+}
+
+fn progress_file_modified(path: &Path) -> Option<SystemTime> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.is_file() {
+        metadata.modified().ok()
+    } else {
+        None
+    }
 }
 
 fn drain_pipe<R: Read>(mut reader: Option<R>, counter: Arc<AtomicU64>) -> String {
@@ -482,6 +503,7 @@ mod tests {
             working_directory: Some(tmp.path().to_path_buf()),
             timeout_seconds: 15,
             idle_timeout_seconds: None,
+            progress_file: None,
             heartbeat_seconds: None,
             max_memory_mb: None,
             project_fingerprint: "proj-fp".to_owned(),
@@ -517,6 +539,7 @@ mod tests {
             working_directory: Some(tmp.path().to_path_buf()),
             timeout_seconds: 1,
             idle_timeout_seconds: None,
+            progress_file: None,
             heartbeat_seconds: None,
             max_memory_mb: None,
             project_fingerprint: String::new(),
@@ -552,6 +575,7 @@ mod tests {
             working_directory: Some(tmp.path().to_path_buf()),
             timeout_seconds: 15,
             idle_timeout_seconds: Some(1),
+            progress_file: None,
             heartbeat_seconds: Some(1),
             max_memory_mb: Some(2048),
             project_fingerprint: String::new(),
