@@ -6,8 +6,12 @@ use crate::installer::evaluate::{
 };
 use crate::installer::repair::repair_client_bindings;
 use crate::installer::settings::{migrate_project_legacy_hook_env, resolve_binary_command_path};
-use crate::registry::model::{InstallRecord, RegistryRecord};
-use crate::registry::storage::{read_install_registry, save_install_registry};
+use crate::registry::model::{
+    InstallRecord, InstallRegistryLoadState, RegistryRecord, RegistryStateKind,
+};
+use crate::registry::storage::{
+    read_install_registry_state, save_install_registry_unlocked, with_install_registry_lock,
+};
 use crate::relocate::rebase_legacy_paths;
 use crate::results::{ComponentStatus, OverallResult};
 use chrono::Utc;
@@ -39,32 +43,52 @@ pub struct FleetSummary {
 
 /// Evaluates every managed install record in parallel with `rayon`.
 pub fn evaluate_fleet(tool_root: &Path) -> Vec<FleetRecordEval> {
-    let reg = read_install_registry(tool_root);
+    evaluate_loaded_fleet(read_install_registry_state(tool_root), tool_root).0
+}
+
+fn evaluate_loaded_fleet(
+    load: InstallRegistryLoadState,
+    tool_root: &Path,
+) -> (Vec<FleetRecordEval>, Option<String>) {
+    let error = blocked_registry(&load);
+    let reg = load.registry;
     let managed: Vec<InstallRecord> = reg
         .installs
         .into_iter()
         .filter_map(|r| r.into_managed())
         .collect();
 
-    managed
+    let evals = managed
         .into_par_iter()
         .map(|rec| {
             let eval = evaluate_record_update_state(&rec, tool_root);
             FleetRecordEval { record: rec, eval }
         })
-        .collect()
+        .collect();
+    (evals, error)
 }
 
 /// Summarize installed state without changing runtime files, registrations, or the registry.
 pub fn preview_fleet_update(tool_root: &Path) -> FleetSummary {
-    summarize_evaluations(&evaluate_fleet(tool_root))
+    let (evals, error) = evaluate_loaded_fleet(read_install_registry_state(tool_root), tool_root);
+    summarize_evaluations(&evals, error)
 }
 
-fn summarize_evaluations(evals: &[FleetRecordEval]) -> FleetSummary {
+fn blocked_registry(load: &InstallRegistryLoadState) -> Option<String> {
+    (load.state == RegistryStateKind::Corrupt).then(|| {
+        format!("Install registry needs attention before fleet changes: {}. Preserve the registry files and resolve the reported problem before retrying.", load.warning.trim_end_matches('.'))
+    })
+}
+
+fn summarize_evaluations(evals: &[FleetRecordEval], error: Option<String>) -> FleetSummary {
     let mut summary = FleetSummary {
         total_managed: evals.len(),
         ..FleetSummary::default()
     };
+    if let Some(error) = error {
+        summary.errors.push(error);
+        summary.failed += 1;
+    }
     for item in evals {
         match item.eval.state {
             RecordUpdateState::Current => summary.current += 1,
@@ -82,8 +106,11 @@ fn summarize_evaluations(evals: &[FleetRecordEval]) -> FleetSummary {
 /// Antigravity & OpenCode upstream bridges on every reachable Claude project, and writes
 /// the registry once atomically.
 pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSummary {
-    let evals = evaluate_fleet(tool_root);
-    let mut summary = summarize_evaluations(&evals);
+    let (evals, error) = evaluate_loaded_fleet(read_install_registry_state(tool_root), tool_root);
+    let mut summary = summarize_evaluations(&evals, error);
+    if summary.failed > 0 {
+        return summary;
+    }
 
     let mut project_groups: BTreeMap<String, Vec<FleetRecordEval>> = BTreeMap::new();
     let mut claude_project_roots = HashSet::new();
@@ -176,11 +203,18 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
     }
 
     if !all_new_records.is_empty() {
-        let mut reg = read_install_registry(tool_root);
-        for rec in all_new_records {
-            reg.upsert_managed(rec);
-        }
-        if let Err(err) = save_install_registry(tool_root, &reg) {
+        let saved = with_install_registry_lock(tool_root, || {
+            let load = read_install_registry_state(tool_root);
+            if let Some(error) = blocked_registry(&load) {
+                return Err(error);
+            }
+            let mut reg = load.registry;
+            for rec in all_new_records {
+                reg.upsert_managed(rec);
+            }
+            save_install_registry_unlocked(tool_root, &reg)
+        });
+        if let Err(err) = saved {
             summary
                 .errors
                 .push(format!("Atomic registry save failed: {err}"));

@@ -703,7 +703,11 @@ fn print_fleet_summary(s: &FleetSummary, as_json: bool, apply: bool) {
             s.legacy_scripts_cleaned
         );
         if !apply {
-            println!("No changes made. Use --apply to update the fleet.");
+            if s.failed == 0 {
+                println!("No changes made. Use --apply to update the fleet.");
+            } else {
+                println!("No changes made. Resolve the reported errors before applying.");
+            }
         }
         for err in &s.errors {
             eprintln!("ERROR: {err}");

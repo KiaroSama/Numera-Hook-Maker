@@ -450,3 +450,91 @@ fn fleet_repairs_a_missing_bridge_without_reinstalling_clients() {
     assert!(bridge.is_file());
     assert_eq!(read_install_registry(&env.tool_root).installs, before);
 }
+
+#[test]
+fn fleet_preserves_unreadable_registry_and_does_not_apply_partial_snapshot() {
+    use nhm_manager::registry::storage::get_install_registry_dir;
+
+    let env = IsolatedEnv::new();
+    let report = install_hook(&InstallRequest {
+        tool_root: env.tool_root.clone(),
+        hook_name: "Rules-Check".to_owned(),
+        scope: "project".to_owned(),
+        target_project: env.project.to_string_lossy().into_owned(),
+        events: vec!["Stop".to_owned()],
+        clients: vec!["claude".to_owned()],
+        timeout: Some(60),
+        profile: String::new(),
+        config_path: String::new(),
+        result_path: None,
+        batch_backup_stamp: String::new(),
+        skip_registry_write: false,
+    });
+    assert_eq!(report.overall, OverallResult::Ok, "{report:?}");
+    let settings = env.project.join(".claude/settings.local.json");
+    let stale = b"{}";
+    fs::write(&settings, stale).unwrap();
+    let bad_record = get_install_registry_dir(&env.tool_root).join("unreadable-fixture.json");
+    let bad_bytes = b"{";
+    fs::write(&bad_record, bad_bytes).unwrap();
+
+    let invoke = |opts: &[&str]| {
+        let mut args = vec![
+            "update-fleet",
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+        ];
+        args.extend_from_slice(opts);
+        env.run(&args, "", None)
+    };
+    let text_preview = invoke(&[]);
+    assert_eq!(text_preview.code, 1, "{}", text_preview.stderr);
+    assert!(
+        text_preview
+            .stderr
+            .contains("Install registry needs attention")
+    );
+
+    for opts in [&["--json"][..], &["--json", "--apply"][..]] {
+        let out = invoke(opts);
+        assert_eq!(out.code, 1, "{}\n{}", out.stdout, out.stderr);
+        let summary = out.stdout_json().unwrap();
+        assert_eq!(summary["totalManaged"], 1);
+        assert_eq!(summary["stale"], 1);
+        assert_eq!(summary["updated"], 0);
+        assert_eq!(summary["failed"], 1);
+        assert!(
+            summary["errors"][0]
+                .as_str()
+                .unwrap()
+                .contains("Install registry needs attention")
+        );
+        assert_eq!(fs::read(&bad_record).unwrap(), bad_bytes);
+        assert_eq!(fs::read(&settings).unwrap(), stale);
+    }
+
+    fs::remove_file(bad_record).unwrap();
+    let metadata = get_install_registry_dir(&env.tool_root).join("_meta.json");
+    let original_metadata = fs::read(&metadata).unwrap();
+    let unsupported = br#"{"version":9999}"#;
+    fs::write(&metadata, unsupported).unwrap();
+    let blocked = invoke(&["--json", "--apply"]);
+    assert_eq!(blocked.code, 1, "{}", blocked.stdout);
+    let status = blocked.stdout_json().unwrap();
+    assert_eq!(status["totalManaged"], 0);
+    assert_eq!(status["updated"], 0);
+    assert!(
+        status["errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("Unsupported registry version")
+    );
+    assert_eq!(fs::read(&metadata).unwrap(), unsupported);
+    assert_eq!(fs::read(&settings).unwrap(), stale);
+    fs::write(metadata, original_metadata).unwrap();
+
+    let clean = invoke(&["--json", "--apply"]);
+    assert_eq!(clean.code, 0, "{}\n{}", clean.stdout, clean.stderr);
+    assert_eq!(clean.stdout_json().unwrap()["updated"], 1);
+    assert_ne!(fs::read(settings).unwrap(), stale);
+}
