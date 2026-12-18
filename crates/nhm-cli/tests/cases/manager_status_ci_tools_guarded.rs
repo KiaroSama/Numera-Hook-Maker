@@ -249,3 +249,37 @@ fn wizard_scripted_menus_thin_launchers_and_embedded_logo_match_spec() {
     let ico = fs::read(root.join("assets").join("logo.ico")).expect("assets/logo.ico");
     assert!(ico.len() > 22 && ico[0..4] == [0x00, 0x00, 0x01, 0x00]);
 }
+
+#[test]
+fn report_cost_preserves_legacy_numeric_duration_strings() {
+    let env = IsolatedEnv::new();
+    let transcript = env.root.join("sample.jsonl");
+    fs::write(
+        &transcript,
+        json!({
+            "subtype": "stop_hook_summary",
+            "hookInfos": [
+                {"command":"pwsh -File \"C:/fixture/Rules-Check.ps1\"", "durationMs":" 2.5e2 "},
+                {"command":"pwsh -File \"C:/fixture/Rules-Check.ps1\"", "durationMs":50},
+                {"command":"pwsh -File \"C:/fixture/Rules-Check.ps1\"", "durationMs":"unknown"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let args = [
+        "report-cost",
+        "--transcript-path",
+        transcript.to_str().unwrap(),
+        "--json",
+    ];
+    let result = env.run(&args, "", None);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let output = result
+        .stdout_json()
+        .unwrap_or_else(|| panic!("{}", result.stdout));
+    assert_eq!(output["FilesRead"], 1);
+    assert_eq!(output["Rows"][0]["MedianMs"].as_f64(), Some(150.0));
+    assert_eq!(output["Rows"][0]["NoDuration"], 1);
+}

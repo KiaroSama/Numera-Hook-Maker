@@ -178,6 +178,14 @@ fn compute_stats(values: &[f64]) -> Option<(f64, f64, f64)> {
     Some((median, sorted[rank - 1], sorted[n - 1]))
 }
 
+// Legacy reports accept both JSON numbers and invariant numeric strings.
+fn parse_duration_ms(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+}
+
 /// Computes and formats Stop hook execution costs across Claude transcripts.
 pub fn run_cost_report(
     opts: &CostReportOptions,
@@ -283,7 +291,7 @@ pub fn run_cost_report(
                 let leaf = extract_hook_leaf_name(cmd);
                 let vec_entry = durations.entry(leaf.clone()).or_default();
                 let miss_entry = missing.entry(leaf).or_insert(0);
-                if let Some(ms) = info.get("durationMs").and_then(Value::as_f64) {
+                if let Some(ms) = info.get("durationMs").and_then(parse_duration_ms) {
                     vec_entry.push(ms);
                 } else {
                     *miss_entry += 1;

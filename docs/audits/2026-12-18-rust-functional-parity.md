@@ -36,3 +36,13 @@ publication while preserving its timestamp and first failure; a blocking
 verdict still wins. The equivalent scenario passed with PowerShell 7.5.4 on
 the pinned legacy revision. This validates stored completion bookkeeping,
 not the last visible message in a live Claude or Codex session.
+
+### Cost report duration compatibility
+
+Legacy cost reports treated finite invariant numeric strings in synthetic
+`durationMs` records as numbers. The Rust report counted those values as
+missing, skewing the median and the other timing statistics. The CLI
+regression fixture now checks both JSON numbers and numeric strings while
+confirming that nonnumeric text still counts as missing. Relative project
+lookup already worked in the Rust baseline and is unchanged. This test uses
+synthetic records, not a live Claude transcript.
