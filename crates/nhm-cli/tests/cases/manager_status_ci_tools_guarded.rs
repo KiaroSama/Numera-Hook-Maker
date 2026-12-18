@@ -249,3 +249,180 @@ fn wizard_scripted_menus_thin_launchers_and_embedded_logo_match_spec() {
     let ico = fs::read(root.join("assets").join("logo.ico")).expect("assets/logo.ico");
     assert!(ico.len() > 22 && ico[0..4] == [0x00, 0x00, 0x01, 0x00]);
 }
+
+#[test]
+fn ci_evidence_reports_committed_inputs_and_budget_without_waiving_gate() {
+    let env = IsolatedEnv::new();
+    init_git_repo(&env.project);
+    fs::create_dir_all(env.project.join(".github/workflows")).unwrap();
+    fs::write(env.project.join("Guide.md"), "public guide").unwrap();
+    fs::write(
+        env.project.join(".env.fixture"),
+        "SYNTHETIC_PROTECTED_MARKER",
+    )
+    .unwrap();
+    fs::write(
+        env.project.join(".github/workflows/local.yml"),
+        "steps:\n  - uses: local/action\n  - run: echo Guide.md\n",
+    )
+    .unwrap();
+    fs::write(env.project.join("Cargo.toml"), "[dependencies]\n").unwrap();
+    fs::write(
+        env.project.join("reader.rs"),
+        "read_to_string(\"Guide.md\");\nread_dir(\"docs\");\ninclude_str!(\"Guide.md\");",
+    )
+    .unwrap();
+    fs::write(env.project.join("package.json"), [0xff, 0xfe, 0x00]).unwrap();
+    let staged = std::process::Command::new("git")
+        .current_dir(&env.project)
+        .args(["add", "-f", "--", ".env.fixture"])
+        .output()
+        .unwrap();
+    assert!(staged.status.success());
+    git_commit_all(&env.project, "add fixture inputs");
+    let head = std::process::Command::new("git")
+        .current_dir(&env.project)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(head.status.success());
+    let sha = String::from_utf8_lossy(&head.stdout);
+    fs::write(env.project.join("reader.rs"), "// uncommitted edit").unwrap();
+
+    let invoke = |result: &std::path::Path, document: &str, max: &str| {
+        env.run(
+            &[
+                "ci-evidence",
+                "--project-root",
+                env.project.to_str().unwrap(),
+                "--commit",
+                sha.trim(),
+                "--document",
+                document,
+                "--result-path",
+                result.to_str().unwrap(),
+                "--tool-root",
+                env.tool_root.to_str().unwrap(),
+                "--max-candidates",
+                max,
+            ],
+            "",
+            None,
+        )
+    };
+    let report_path = env.root.join("discovery.json");
+    let scan = invoke(&report_path, "Guide.md", "20");
+    assert_eq!(scan.code, 2, "{} {}", scan.stdout, scan.stderr);
+    let bytes = fs::read(&report_path).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(report["discovery"], "partial");
+    assert_eq!(report["gateWaived"], false);
+    assert_eq!(report["verdict"], "UNKNOWN");
+    assert_eq!(report["commit"], sha.trim());
+    assert_eq!(report["coverage"]["protectedInputs"], 1);
+    let inputs = report["inputs"].as_array().unwrap();
+    assert!(!inputs.iter().any(|entry| entry["path"] == ".env.fixture"));
+    assert!(!String::from_utf8_lossy(&bytes).contains("SYNTHETIC_PROTECTED_MARKER"));
+    assert!(
+        inputs.iter().any(|entry| {
+            entry["path"] == "package.json" && entry["inspection"] == "unavailable"
+        })
+    );
+    let reader = inputs
+        .iter()
+        .find(|row| row["path"] == "reader.rs")
+        .unwrap();
+    assert_eq!(
+        reader["operations"],
+        json!([
+            {"line":1, "kind":"file-read"},
+            {"line":2, "kind":"path-discovery"},
+            {"line":3, "kind":"embedded-input"}
+        ]),
+    );
+    let workflow = inputs
+        .iter()
+        .find(|row| row["path"] == ".github/workflows/local.yml")
+        .unwrap();
+    assert_eq!(
+        workflow["operations"],
+        json!([
+            {"line":2, "kind":"workflow-action"},
+            {"line":3, "kind":"workflow-command"}
+        ]),
+    );
+
+    let limited = env.root.join("budget.json");
+    assert_eq!(invoke(&limited, "Guide.md", "1").code, 2);
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(limited).unwrap()).unwrap();
+    assert_eq!(report["coverage"]["inspected"], 1);
+    assert!(
+        report["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["inspection"] == "budget")
+    );
+    assert_eq!(invoke(&report_path, "Guide.md", "20").code, 1);
+    assert_eq!(fs::read(report_path).unwrap(), bytes);
+    let missing = env.root.join("no-report.json");
+    assert_eq!(invoke(&missing, "Missing.md", "20").code, 1);
+    assert!(!missing.exists());
+}
+
+#[test]
+fn report_cost_preserves_missing_samples_and_prefers_stop_timeout() {
+    let env = IsolatedEnv::new();
+    let command = r#"pwsh -File "C:/fixture/Rules-Check.ps1""#;
+    let settings = env.project.join(".claude");
+    fs::create_dir(&settings).unwrap();
+    fs::write(
+        settings.join("settings.local.json"),
+        json!({"hooks":{
+            "SessionStart":[{"hooks":[{"command":command,"timeout":5}]}],
+            "Stop":[{"hooks":[{"command":command,"timeout":0.5}]}]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let transcript = env.root.join("mixed.jsonl");
+    let summary = json!({"subtype":"stop_hook_summary","hookInfos":[
+        {"command":command,"durationMs":100},
+        {"command":command,"durationMs":500},
+        {"command":command,"durationMs":900},
+        {"command":command},
+        {}
+    ]});
+    fs::write(
+        &transcript,
+        format!("not a summary\n{{\"subtype\":\"stop_hook_summary\"}}\n{{broken stop_hook_summary\n{summary}\n"),
+    ).unwrap();
+    let args = [
+        "report-cost",
+        "--transcript-path",
+        transcript.to_str().unwrap(),
+    ];
+    let json_args = [args[0], args[1], args[2], "--json"];
+    let result = env.run(&json_args, "", None);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let output = result.stdout_json().unwrap();
+    assert_eq!(output["FilesRead"], 1);
+    assert_eq!(output["RecordCount"], 1);
+    assert_eq!(output["SkippedLines"], 2);
+    let rows = output["Rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["Hook"], "Rules-Check");
+    assert_eq!(rows[0]["Count"], 4);
+    assert_eq!(rows[0]["NoDuration"], 1);
+    assert_eq!(rows[0]["MedianMs"].as_f64(), Some(500.0));
+    assert_eq!(rows[0]["P95Ms"].as_f64(), Some(900.0));
+    assert_eq!(rows[0]["MaxMs"].as_f64(), Some(900.0));
+    assert_eq!(rows[0]["TimeoutSeconds"].as_f64(), Some(0.5));
+    assert_eq!(rows[0]["AtOrOverTimeout"], 2);
+    assert_eq!(rows[1]["Hook"], "(other)");
+    assert!(rows[1]["MedianMs"].is_null());
+    let text = env.run(&args, "", None);
+    assert_eq!(text.code, 0);
+    assert!(text.stdout.contains("Rules-Check"));
+    assert!(text.stdout.contains("skipped lines: 2"));
+}

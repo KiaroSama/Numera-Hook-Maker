@@ -120,3 +120,76 @@ fn dependency_version_dependabot_and_install_location_checks_succeed() {
     );
     assert_eq!(inst_out.code, 0);
 }
+
+#[test]
+fn dependency_advisory_reports_offline_findings_and_tracks_the_manifest_revision() {
+    let env = IsolatedEnv::new();
+    let workflow_dir = env.project.join(".github").join("workflows");
+    std::fs::create_dir_all(&workflow_dir).unwrap();
+    std::fs::write(
+        workflow_dir.join("build.yml"),
+        "steps:\n  - uses: actions/checkout@v2\n  - uses: actions/setup-node@v4\n",
+    )
+    .unwrap();
+    std::fs::write(env.project.join(".nvmrc"), "v14.21.3\n").unwrap();
+    std::fs::write(env.project.join(".python-version"), "3.8.20\n").unwrap();
+    std::fs::write(
+        env.project.join("Dockerfile"),
+        "FROM ubuntu:18.04 AS old\nFROM debian:latest\nFROM ubuntu:24.04\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.project.join("Cargo.toml"),
+        "[package]\nname = \"offline-fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let run = |event, session, prompt| {
+        let payload = serde_json::json!({
+            "session_id": session, "cwd": env.project,
+            "hook_event_name": event, "prompt": prompt,
+        });
+        let result = env.run(
+            &["hook", "Dependency-Version-Check", "--client", "claude"],
+            &payload.to_string(),
+            None,
+        );
+        assert_eq!(result.code, 0, "{}", result.stderr);
+        result.stdout
+    };
+    let report = run("SessionStart", "offline-dependency", "");
+    for item in [
+        "actions/checkout@v2 old major",
+        "Node 14.21.3",
+        "Python 3.8",
+        "ubuntu:18.04 known end-of-life",
+        "debian:latest floating",
+        "cargo UNCHECKED",
+    ] {
+        assert!(report.contains(item), "{item}: {report}");
+    }
+    assert!(!report.contains("actions/setup-node@v4"));
+    assert!(!report.contains("ubuntu:24.04"));
+    assert!(run("SessionStart", "fresh-session", "").contains("actions/checkout@v2 old major"));
+    let closing = run("Stop", "offline-dependency", "");
+    assert!(
+        closing.contains("earlier findings need decisions"),
+        "{closing}"
+    );
+    assert!(closing.contains("explicit retain reason"));
+    assert!(!run("Stop", "offline-dependency", "").contains("earlier findings need decisions"));
+    assert!(
+        run(
+            "UserPromptSubmit",
+            "offline-dependency",
+            "Upgrade the dependency"
+        )
+        .contains("BEFORE dependency/runtime/tool/Action/image changes")
+    );
+
+    std::fs::write(env.project.join(".nvmrc"), "v22.0.0\n").unwrap();
+    assert!(!run("Stop", "second-session", "").contains("earlier findings need decisions"));
+    let refreshed = run("SessionStart", "second-session", "");
+    assert!(refreshed.contains("Python 3.8"));
+    assert!(!refreshed.contains("Node 14.21.3"));
+}

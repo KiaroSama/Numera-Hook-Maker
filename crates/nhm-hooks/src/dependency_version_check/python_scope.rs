@@ -305,3 +305,7 @@ pub(super) fn read_cached_state(path: &Path) -> Option<CachedReport> {
         report: lines[2..].join("\n"),
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/dependency_python.rs"]
+mod coverage_tests;
