@@ -4,7 +4,7 @@ use crate::capability::{CLIENT_IDS, DEFAULT_HOOK_TIMEOUT_SECONDS, get_client_cap
 use crate::catalog::{expected_matcher, find_catalog_entry};
 use crate::path_canonical::trim_trailing_dir_sep;
 use chrono::Utc;
-use nhm_core::json_io::write_json_file_atomic;
+use nhm_core::json_io::acquire_file_lock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -235,6 +235,8 @@ pub fn upsert_client_settings_registration(
     if let Some(parent) = settings_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    // Keep the snapshot, backup, and publication in one settings transaction.
+    let lock = acquire_file_lock(settings_path, 2000)?;
     let _ = backup_settings_file(settings_path, backup_stamp)?;
     let mut doc = read_or_create_settings_object(settings_path)?;
     let hooks_val = doc
@@ -289,10 +291,7 @@ pub fn upsert_client_settings_registration(
         }
     }
 
-    write_json_file_atomic(
-        Value::Object(doc),
-        settings_path.to_string_lossy().into_owned(),
-    )?;
+    lock.write_json_atomic(Value::Object(doc))?;
     Ok(())
 }
 
@@ -456,6 +455,61 @@ pub fn canonical_timeout_or_default(timeout: Option<u64>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_registrations_preserve_distinct_hooks_and_existing_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings_path = &temp.path().join("settings.json");
+        fs::write(settings_path, r#"{"editor":"preserve-me"}"#).unwrap();
+        let events = &["Stop".to_owned()];
+        let ready = &std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for name in [
+                "Rules-Check",
+                "Secrets-Check",
+                "Utf8-Encoding-Check",
+                "CIStatus-Check",
+            ] {
+                scope.spawn(move || {
+                    ready.wait();
+                    upsert_client_settings_registration(&SettingsRegistrationSpec {
+                        settings_path,
+                        client_id: "claude",
+                        friendly_name: name,
+                        source_name: name,
+                        profile_id: "",
+                        events,
+                        binary_path: "nhm",
+                        timeout: 90,
+                        backup_stamp: "concurrent-fixture",
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        let saved = read_or_create_settings_object(settings_path).unwrap();
+        assert_eq!(saved["editor"], "preserve-me");
+        let groups = saved["hooks"]["Stop"].as_array().unwrap();
+        let handlers: Vec<_> = groups
+            .iter()
+            .flat_map(|group| group["hooks"].as_array().unwrap())
+            .collect();
+        assert_eq!(handlers.len(), 4);
+        for name in [
+            "Rules-Check",
+            "Secrets-Check",
+            "Utf8-Encoding-Check",
+            "CIStatus-Check",
+        ] {
+            assert_eq!(
+                handlers
+                    .iter()
+                    .filter(|handler| handler["command"].as_str().unwrap().contains(name))
+                    .count(),
+                1
+            );
+        }
+    }
 
     #[test]
     fn recognizes_both_nhm_binary_and_legacy_ps1_commands() {
