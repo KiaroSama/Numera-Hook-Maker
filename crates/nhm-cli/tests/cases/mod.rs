@@ -1,3 +1,5 @@
+mod coverage_large_file;
+mod coverage_test_plan;
 mod hooks_ci_status_v106;
 mod hooks_git_cf_testmisc;
 mod hooks_graph_mcp;

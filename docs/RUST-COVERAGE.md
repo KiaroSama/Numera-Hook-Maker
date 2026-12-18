@@ -11,9 +11,7 @@ separate because conditional compilation changes the set of executable lines.
 The target is **strictly over 90% line coverage**, not 90% after rounding.
 The workflow summary says whether that target is met. On manual dispatch,
 enable `require_target` to make the workflow fail unless both native jobs exceed
-the target. Until the repository actually reaches it, ordinary Linux CI
-enforces a measured non-regression floor without turning every build red.
-Windows reports a result before a measured Windows floor is established.
+the target. Until the repository actually reaches it, ordinary CI enforces measured non-regression floors without turning every build red.
 Do not interpret a green non-regression check as meeting the 90% target.
 Neither line coverage nor passing tests measure branch coverage or functional
 parity.
@@ -25,10 +23,12 @@ physical source lines. On Linux, hooks contribute about two thirds of the
 instrumented lines; reporting per file keeps the work to reach the target
 visible rather than restricting the denominator to an already-tested crate.
 
-With the coverage fixture suites, Linux measures **17,370 / 50,758
-(34.2212%)**, with 130 passing tests: 33 new cases cover 2,151 additional
+With the coverage fixture suites, Linux locally measures **18,062 / 50,758
+(35.5845%)**, with 135 passing tests: 38 new cases cover 2,843 additional
 instrumented lines without changing the denominator. The ordinary Linux gate
-uses 34.22% as its initial floor. The strict target remains unmet.
+uses 34.22%. The first hosted Windows result on commit `4d1bb0e6` measured
+**17,485 / 50,939 (34.3254%)** before five further CLI tests, establishing the
+34.32% Windows floor. The strict target remains unmet.
 
 ## Local reproduction
 
