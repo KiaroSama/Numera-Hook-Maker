@@ -396,7 +396,9 @@ fn guarded_runner_exports_the_same_worker_ceiling_it_records() {
             "printf 'worker-cap:%s\n' \"$HOOKMAKER_MAX_TEST_WORKERS\"",
         )
     };
-    for (ambient, requested) in [("8", "1"), ("1", "8")] {
+    let state = env.root.join("timing-state");
+    let mut previous = Vec::new();
+    for (ambient, requested) in [("8", "1"), ("1", "8"), ("1", "4")] {
         let receipt = env.root.join(format!("worker-{ambient}-{requested}.json"));
         let out = env.run_with_env(
             &[
@@ -418,11 +420,31 @@ fn guarded_runner_exports_the_same_worker_ceiling_it_records() {
             ],
             "",
             None,
-            &std::collections::BTreeMap::from([(KEY, ambient)]),
+            &std::collections::BTreeMap::from([
+                (KEY, ambient),
+                ("HOOKMAKER_STATE_DIR", state.to_str().unwrap()),
+            ]),
         );
         assert_eq!(out.code, 0, "{}", out.stderr);
         let doc: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
         assert_eq!(doc["workerBudget"], 1);
+        assert_eq!(doc["overall"], "ok");
+        assert_eq!(doc["exitCode"], 0);
+        let timing = state.join(format!(
+            "TestTiming-{}-{}.json",
+            doc["projectKey"].as_str().unwrap(),
+            doc["commandFingerprint"].as_str().unwrap()
+        ));
+        let sidecar = timing.with_extension("json.lock");
+        assert!(sidecar.is_file());
+        let history: serde_json::Value =
+            serde_json::from_slice(&fs::read(timing).unwrap()).unwrap();
+        let samples = history["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), previous.len() + 1);
+        assert_eq!(&samples[..previous.len()], &previous);
+        assert_eq!(samples.last().unwrap()["workerCeiling"], 1);
+        assert_eq!(samples.last().unwrap()["runId"], doc["runId"]);
+        previous = samples.clone();
         assert!(
             out.stdout.lines().any(|line| line.trim() == "worker-cap:1"),
             "ambient cap {ambient}, requested cap {requested}: {}",
