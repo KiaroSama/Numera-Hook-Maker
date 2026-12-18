@@ -566,3 +566,7 @@ fn get_github_about_gap(repository: &str) -> Option<String> {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/github_baseline.rs"]
+mod coverage_github_baseline;
