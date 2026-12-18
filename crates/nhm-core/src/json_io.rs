@@ -24,6 +24,7 @@ static NEWLINE_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\r?\n
 /// Exclusive advisory lock guard backed by a sibling `.lock` file that is never unlinked while other processes may open it.
 pub struct FileLockGuard {
     file: File,
+    target: PathBuf,
 }
 
 impl Drop for FileLockGuard {
@@ -53,7 +54,12 @@ pub fn acquire_file_lock(target_path: &Path, timeout_ms: u64) -> Result<FileLock
     let deadline = Duration::from_millis(timeout_ms);
     loop {
         match file.try_lock_exclusive() {
-            Ok(()) => return Ok(FileLockGuard { file }),
+            Ok(()) => {
+                return Ok(FileLockGuard {
+                    file,
+                    target: target_path.to_path_buf(),
+                });
+            }
             Err(_) if start.elapsed() < deadline => {
                 std::thread::sleep(Duration::from_millis(LOCK_POLL_INTERVAL_MS));
             }
@@ -133,6 +139,22 @@ pub fn read_json_file(path: String) -> Result<Value, String> {
 /// Writes `value` as UTF-8 (no BOM) pretty JSON using a locked sibling temp file and atomic replace.
 pub fn write_json_file_atomic(value: Value, path: String) -> Result<Value, String> {
     let target = Path::new(&path);
+    validate_json_target(target, &path)?;
+    let lock = acquire_file_lock(target, DEFAULT_LOCK_TIMEOUT_MS)?;
+    lock.write_json_atomic(value)
+}
+
+impl FileLockGuard {
+    /// Atomically writes JSON to the same target protected by this already-held lock.
+    pub fn write_json_atomic(&self, value: Value) -> Result<Value, String> {
+        let target = &self.target;
+        let path = target.to_string_lossy();
+        let parent = validate_json_target(target, &path)?;
+        persist_json(value, target, parent, &path)
+    }
+}
+
+fn validate_json_target<'a>(target: &'a Path, path: &str) -> Result<&'a Path, String> {
     let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Err(
             "Cannot bind argument to parameter 'Path' because it is an empty string.".to_owned(),
@@ -146,7 +168,7 @@ pub fn write_json_file_atomic(value: Value, path: String) -> Result<Value, Strin
         {
             &path[2..]
         } else {
-            path.as_str()
+            path
         };
         if tail.contains(':') {
             return Err(
@@ -163,8 +185,10 @@ pub fn write_json_file_atomic(value: Value, path: String) -> Result<Value, Strin
             .map_err(|err| format!("failed to create directory {}: {err}", parent.display()))?;
     }
 
-    let _lock = acquire_file_lock(target, DEFAULT_LOCK_TIMEOUT_MS)?;
+    Ok(parent)
+}
 
+fn persist_json(value: Value, target: &Path, parent: &Path, path: &str) -> Result<Value, String> {
     let json = serde_json::to_string_pretty(&value)
         .map_err(|err| format!("failed to serialize JSON for {path}: {err}"))?;
     let mut temp = NamedTempFile::new_in(parent)

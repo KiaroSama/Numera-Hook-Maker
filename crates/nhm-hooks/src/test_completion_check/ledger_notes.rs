@@ -6,7 +6,7 @@ use std::path::Path;
 
 use chrono::Utc;
 use nhm_core::hash::short_hash;
-use nhm_core::json_io::{acquire_file_lock, read_json_file, write_json_file_atomic};
+use nhm_core::json_io::{acquire_file_lock, read_json_file};
 use nhm_protocol::scope::is_reparse_or_symlink;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -64,7 +64,7 @@ impl CompletionLedger {
     where
         F: FnOnce(&mut Self) -> Result<(), String>,
     {
-        let Ok(_guard) = acquire_file_lock(&self.state_path, 5000) else {
+        let Ok(guard) = acquire_file_lock(&self.state_path, 5000) else {
             if strict {
                 return Err(
                     "The incident ledger is busy or inaccessible. Retry after the current writer finishes."
@@ -144,10 +144,7 @@ impl CompletionLedger {
             Value::String(Utc::now().to_rfc3339()),
         );
 
-        let res = write_json_file_atomic(
-            Value::Object(payload),
-            self.state_path.to_string_lossy().into_owned(),
-        );
+        let res = guard.write_json_atomic(Value::Object(payload));
         if let Err(e) = res {
             if strict {
                 return Err(e);
