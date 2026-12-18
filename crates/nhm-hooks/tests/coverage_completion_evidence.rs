@@ -125,7 +125,7 @@ fn matching_allocates_each_result_once_and_prefers_controlled_identity() {
     );
     let assignment = get_observed_result_assignment(
         &[controlled.clone(), first.clone()],
-        &[shared.clone()],
+        std::slice::from_ref(&shared),
         "state",
     );
     assert_eq!(assignment.sorted_observed[0].path, "first-observation");
