@@ -4,6 +4,7 @@ pub mod audit;
 pub mod capability;
 pub mod catalog;
 pub mod ci_tools;
+pub mod custom_hooks;
 pub mod fleet;
 pub mod guarded_runner;
 pub mod installer;

@@ -71,7 +71,7 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     tool_root: &Path,
-) -> Result<(), &'static str> {
+) -> Result<Option<String>, &'static str> {
     write_phase_header("Create a Custom Hook", PhaseColor::Input, '=');
     write_menu_title("Template:");
     for (idx, t) in HOOK_TEMPLATES.iter().enumerate() {
@@ -80,25 +80,29 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
     let tmpl_prompt = format_question_prompt("Select template", Some("1-5"), None, false);
     let choice = read_answer(reader, writer, &tmpl_prompt)?;
     if choice == "0" || choice.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(tmpl) = HOOK_TEMPLATES.iter().find(|t| t.key == choice) else {
         write_error_line("Invalid template selection.");
-        return Ok(());
+        return Ok(None);
     };
     let name_prompt = format_question_prompt("Custom hook name", None, None, false);
     let name = read_answer(reader, writer, &name_prompt)?;
     if name == "0" || name.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let slug = slugify(&name);
-    if slug.is_empty() {
-        write_error_line("Hook name must contain ASCII letters or digits.");
-        return Ok(());
+    if slug.is_empty() || slug.len() > 80 {
+        write_error_line("Hook name must form an ASCII identifier of 1–80 characters.");
+        return Ok(None);
     }
     let note = if tmpl.key == "1" || tmpl.key == "2" {
         let note_prompt = format_question_prompt("Note or pattern text", None, None, false);
-        read_answer(reader, writer, &note_prompt)?
+        let note = read_answer(reader, writer, &note_prompt)?;
+        if note == "0" || note.trim().is_empty() {
+            return Ok(None);
+        }
+        note
     } else {
         String::new()
     };
@@ -106,7 +110,7 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
     let custom_dir = tool_root.join("state").join("custom-hooks");
     if let Err(e) = fs::create_dir_all(&custom_dir) {
         write_error_line(&format!("Failed creating custom-hooks dir: {e}"));
-        return Ok(());
+        return Ok(None);
     }
     let manifest_path = custom_dir.join(format!("{slug}.json"));
     let doc = json!({
@@ -119,18 +123,24 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
     });
     match serde_json::to_string_pretty(&doc) {
         Ok(s) => {
-            if let Err(e) = fs::write(&manifest_path, s) {
+            if let Err(e) = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&manifest_path)
+                .and_then(|mut f| f.write_all(s.as_bytes()))
+            {
                 write_error_line(&format!("Could not save custom hook manifest: {e}"));
             } else {
                 write_ok_line(&format!(
                     "Saved custom hook descriptor at {}",
                     manifest_path.display()
                 ));
+                return Ok(Some(format!("{}{}", crate::custom_hooks::PREFIX, slug)));
             }
         }
         Err(e) => write_error_line(&format!("Serialization error: {e}")),
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn ensure_sync_config_seeded(tool_root: &Path, config_path: &Path) {

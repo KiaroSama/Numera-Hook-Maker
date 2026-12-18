@@ -49,7 +49,7 @@ you add or create hooks:
 | `35` | **Uninstall installed hooks** |
 | `36` | **Reset sync groups** |
 | `37` | **Fix a renamed or moved project** |
-| `38`+ | Your own created/custom hooks under `hooks\`, in deterministic name order |
+| `38`+ | Your own saved custom templates under `state/custom-hooks/`, in deterministic name order |
 
 Discovering or creating a custom hook adds rows from `38` onward and **never shifts `33`–`37`**.
 The management rows are derived from the shipped-hook count, never from a hand-edited constant:
@@ -62,9 +62,9 @@ rather than half-executed.
 
 ## Updating installed hooks (`33`)
 
-Because installs are self-contained copies, editing a hook's source under `hooks/` (or updating
-Numera Hook Maker itself) does **not** change any copy you already installed; the copies are frozen at
-install time. Rather than re-selecting and reconfiguring every hook you've installed one by one,
+Installed native registrations invoke the packaged Rust binary. Updating that binary changes
+runtime behavior immediately; a fleet update separately reconciles registrations, settings and
+recorded metadata. Rather than re-selecting and reconfiguring every hook you've installed one by one,
 use item **`33` Update installed hooks** (also reachable as `4` in the "Create or install a hook"
 submenu, which is a compatibility alias for the *same* implementation).
 
@@ -735,14 +735,38 @@ pwsh -NoLogo -NoProfile -File .\scripts\Test-Engine.ps1
 
 `-NoInstall` configures groups without installing the hooks. `Validate-Config.ps1` checks the sync configuration, and `Test-Engine.ps1` runs the engine smoke test.
 
-Install a sync profile or a custom hook directly:
+Install a sync profile or a saved custom template directly with the packaged Rust binary:
 
 ```powershell
-.\Numera Hook Maker install -Profile "<profile-id>" -TargetProject "<projectRoot>"
-.\Numera Hook Maker install -CustomHook .\hooks\MyHook.ps1 -Events SessionStart -TargetProject "<projectRoot>"
+& ".\bin\Numera Hook Maker.exe" install --hook "Cross-Project-.ai-Knowledge-Sync" --profile "<profile-id>" --target-project "<projectRoot>"
+& ".\bin\Numera Hook Maker.exe" install --hook custom-my-note --clients claude --target-project "<projectRoot>"
 ```
 
-Omit `-TargetProject` only for a user-level installation. To register with just one client, add `-ClaudeOnly` or `-CodexOnly`.
+The wizard's **Create a new hook** menu saves a declarative descriptor under
+`state/custom-hooks/<slug>.json` and offers immediate project registration. Saved templates
+also appear after the fixed management rows on **Install an existing hook**. Duplicate
+names do not overwrite existing descriptors. The packaged binary evaluates these data-only
+templates itself: Context note, Prompt guard (literal case-insensitive terms), Tool logger
+(event/tool/path metadata only, never tool arguments), Git sync check, or a silent skeleton.
+They do not load or execute arbitrary legacy PowerShell hook scripts. Registrations refer
+to the descriptor at the Hook Maker installation root, so descriptor edits apply to all
+registrations for that identifier; keep that root and the packaged binary together.
+
+**Install from config** reads `hooks/<hook-id>/.env` from the Hook Maker installation
+(not from a target project), validates all target directories, and shows the settings for
+confirmation before writing. Built-in IDs are unchanged; saved custom template IDs use
+the `custom-<slug>` form.
+
+```dotenv
+EVENTS=SessionStart,UserPromptSubmit
+CLIENTS=Claude
+TARGET_PROJECTS="C:\Work\Project One";"C:\Work\Project Two"
+```
+
+Omit `EVENTS` to use the catalog or template defaults. `CLIENTS=Both` retains the
+legacy Claude + Codex meaning; `All` explicitly includes Antigravity and OpenCode too.
+Alternatively set `CLIENTS` to a comma-separated list of supported client IDs. An
+invalid client, event, or target is rejected instead of broadening the installation.
 
 
 ## Logs

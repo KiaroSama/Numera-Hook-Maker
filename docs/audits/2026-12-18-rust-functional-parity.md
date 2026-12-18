@@ -1,0 +1,18 @@
+# Rust rewrite functional parity audit
+
+Comparison: final PowerShell tree `e28525431f324609e9124df6bc2f8223c83e367f` (parent of
+rewrite `7922ce3`), Rust main `09dfe5236596bf60f218c13b075c50d41ce6cb58`.
+
+| Surface | Evidence and result |
+| --- | --- |
+| Built-in hook inventory | All 31 old `hooks/*/.env.example` event defaults match the Rust catalog's ordered event lists. Runtime has named dispatch for all 31. This proves wiring and defaults, not every branch of every hook. |
+| Guided custom hooks | PowerShell generates runnable templates and supports immediate or later install. The Rust baseline wrote unconsumed manifests. CLI regression failed with `Unknown built-in hook`; fixed registration and dispatch, wizard row ordering, immediate registration, and safe declarative template execution. |
+| Template runtime | PowerShell 7.5.4 disposable fixtures: session context payload, literal case-insensitive prompt blocking, tool metadata without tool payload. Rust tests now verify the same outcomes; tool log uses structured line records. Git sync routes to the existing native hook; the empty skeleton is deliberately silent. |
+| Config install | Old flow read operator-owned `EVENTS`, `CLIENTS`, `TARGET_PROJECTS`; Rust baseline asked for target paths instead and installed two hard-coded clients. Real wizard regression produced no target settings from the supplied config; repaired flow reads and validates the three fields before confirming. |
+| Existing management and built-in runtime | Full Rust workspace tests cover installed/discovered removal, move/repair, bridge registration, CI evidence/provenance, sync state, tool-guard and other hook behaviors. Static tool correspondence and tests are not a complete differential proof. |
+| External and OS-specific behavior | No real signed-in providers, release deployments, or host applications used. Linux shell exercised Rust and the old generated PowerShell templates. Real Windows GUI applications, PowerShell 5.1, and live macOS hook integrations were not exercised. |
+| Legacy arbitrary custom script execution | Not reintroduced: the native binary only implements the five declarative templates. There is no general compatibility interpreter for hand-authored PowerShell or custom script bodies. |
+
+Testing kept personal settings and projects untouched. All new tests install into temporary
+project directories and use synthetic event payloads. Scope excludes code-coverage
+threshold/workflow changes; those are independently reviewed.

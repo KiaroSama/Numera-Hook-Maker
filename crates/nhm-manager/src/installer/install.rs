@@ -54,8 +54,14 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
     let mut messages = Vec::new();
     let mut audit = ManagementAuditSession::start(&req.tool_root, "Install-Hook", None);
 
-    let Some(entry) = find_catalog_entry(&req.hook_name) else {
-        let msg = format!("Unknown built-in hook '{}'.", req.hook_name);
+    let entry = find_catalog_entry(&req.hook_name);
+    let custom = if entry.is_none() {
+        crate::custom_hooks::CustomHook::load(&req.tool_root, &req.hook_name).ok()
+    } else {
+        None
+    };
+    if entry.is_none() && custom.is_none() {
+        let msg = format!("Unknown or invalid hook '{}'.", req.hook_name);
         acc.set("validation", ComponentStatus::Failed, "unknownHook", &msg);
         let overall = acc.write_to_path(req.result_path.as_deref());
         return InstallReport {
@@ -65,9 +71,10 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
             messages,
             error: Some(msg),
         };
-    };
+    }
 
-    let friendly_name = entry.internal_name.to_owned();
+    let friendly_name = entry.map_or_else(|| req.hook_name.clone(), |e| e.internal_name.to_owned());
+    let is_sync_engine = entry.is_some_and(|e| e.is_sync_engine);
     let scope = if req.scope.eq_ignore_ascii_case("global") {
         "global".to_owned()
     } else {
@@ -126,11 +133,11 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
     };
 
     let raw_events = if req.events.is_empty() {
-        entry
-            .recommended_events
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect()
+        let events = entry
+            .map(|e| e.recommended_events)
+            .or_else(|| custom.as_ref().map(|c| c.events()))
+            .unwrap_or_default();
+        events.iter().map(|s| (*s).to_owned()).collect()
     } else {
         req.events.clone()
     };
@@ -182,7 +189,7 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
             .iter()
             .find_map(|c| r.clients.get(c).and_then(|o| o.as_ref()).map(|s| s.timeout))
     });
-    let effective_timeout = effective_timeout_seconds(Some(entry), req.timeout.or(prev_timeout));
+    let effective_timeout = effective_timeout_seconds(entry, req.timeout.or(prev_timeout));
     let binary_path = resolve_binary_command_path(Some(&req.tool_root));
 
     let mut subrecords: BTreeMap<String, Option<ClientSubrecord>> = BTreeMap::new();
@@ -292,7 +299,7 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
     }
 
     let mut native_git = None;
-    if scope == "project" && entry.supports_native_pre_push {
+    if scope == "project" && entry.is_some_and(|e| e.supports_native_pre_push) {
         let prior = existing_rec.as_ref().and_then(|r| r.native_git.as_ref());
         match install_ignore_pre_push(
             &friendly_name,
@@ -342,7 +349,7 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
         schema: 2,
         internal_name: friendly_name.clone(),
         friendly_name: friendly_name.clone(),
-        hook_type: if entry.is_sync_engine {
+        hook_type: if is_sync_engine {
             "Engine".to_owned()
         } else {
             "CustomHook".to_owned()
@@ -388,7 +395,7 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
         acc.set("registry", ComponentStatus::Skipped, "noClients", "");
     }
 
-    if record.profile.is_empty() && entry.is_sync_engine && !record.config_path.is_empty() {
+    if record.profile.is_empty() && is_sync_engine && !record.config_path.is_empty() {
         record.last_reason = "installed".to_owned();
     }
     let overall = acc.write_to_path(req.result_path.as_deref());
