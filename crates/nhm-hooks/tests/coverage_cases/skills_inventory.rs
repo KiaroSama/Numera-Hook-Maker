@@ -353,3 +353,155 @@ fn desktop_inventory_flags_cross_owner_skill_collisions_as_unknown() {
             .any(|note| note == "Desktop owner collision: report")
     );
 }
+
+#[test]
+fn claude_inventory_respects_project_scope_revision_and_explicit_enablement() {
+    use super::claude_discovery::get_claude_discovery;
+
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("project");
+    let other = dir.path().join("another-project");
+    let old = dir.path().join("prior-version");
+    let chosen = dir.path().join("current-version");
+    let newer_wrong_project = dir.path().join("other-version");
+    for folder in [&old, &chosen, &newer_wrong_project] {
+        manifest(&folder.join("skills").join("report"), "report");
+    }
+    write(
+        &chosen.join(".claude-plugin/plugin.json"),
+        r#"{"name":"report-tools","defaultEnabled":false,"skills":["extras"]}"#,
+    );
+    manifest(&chosen.join("extras").join("summary"), "summary");
+    let registry = dir.path().join("installed_plugins.json");
+    write(
+        &registry,
+        &json!({"plugins": {
+          "reports@catalogue": [
+            {"scope":"user","installPath":old,"version":"1.0","lastUpdated":"2026-01-01T00:00:00Z"},
+            {"scope":"project","projectPath":project,"installPath":chosen,"version":"2.0","lastUpdated":"2026-02-01T00:00:00Z"},
+            {"scope":"project","projectPath":other,"installPath":newer_wrong_project,"version":"3.0","lastUpdated":"2026-03-01T00:00:00Z"}
+          ]
+        }})
+        .to_string(),
+    );
+    let settings = dir.path().join("settings.local.json");
+    write(
+        &settings,
+        r#"{"enabledPlugins":{"reports@catalogue":true}}"#,
+    );
+    let cfg = SkillDiscoveryConfig {
+        client: "claude".into(),
+        plugins_file: registry.display().to_string(),
+        settings_files: vec![settings.display().to_string()],
+        relevant_names: vec!["summary".into()],
+        ..Default::default()
+    };
+    let mut index = SkillIndex::default();
+    get_claude_discovery(&cfg, project.to_str().unwrap(), &mut index);
+    assert!(index.install_known);
+    assert_eq!(index.install_keys, ["reports@catalogue"]);
+    assert_eq!(index.plugin.len(), 2);
+    assert_eq!(index.plugin[0].invocation, "report-tools:summary");
+    assert_eq!(index.plugin[1].invocation, "report-tools:report");
+    assert!(
+        index
+            .plugin
+            .iter()
+            .all(|row| row.version == "2.0" && row.status == "enabled")
+    );
+    assert!(index.partial.is_empty(), "{:?}", index.partial);
+
+    write(&settings, "{}");
+    let mut defaults = SkillIndex::default();
+    get_claude_discovery(&cfg, project.to_str().unwrap(), &mut defaults);
+    assert_eq!(defaults.plugin.len(), 2);
+    assert!(defaults.plugin.iter().all(|row| row.status == "disabled"));
+}
+
+#[test]
+fn claude_manifest_exclusive_scope_and_unknown_namespace_are_reported() {
+    use super::claude_discovery::get_claude_discovery;
+
+    let dir = tempdir().unwrap();
+    let plugin = dir.path().join("plugin");
+    manifest(&plugin.join("skills/ordinary"), "ordinary");
+    manifest(&plugin.join("chosen/published"), "published");
+    let manifest_file = plugin.join(".claude-plugin/plugin.json");
+    write(&manifest_file, r#"{"name":"namespace","skills":"skills"}"#);
+    write(
+        &plugin.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"local","plugins":[{"name":"name","source":"./","skills":"chosen"}]}"#,
+    );
+    let registry = dir.path().join("installed_plugins.json");
+    write(
+        &registry,
+        &json!({"plugins":{"name@local":{"scope":"user","installPath":plugin,"version":"1","lastUpdated":"2026-01-01T00:00:00Z"}}}).to_string(),
+    );
+    let cfg = SkillDiscoveryConfig {
+        client: "claude".into(),
+        plugins_file: registry.display().to_string(),
+        ..Default::default()
+    };
+    let mut selected = SkillIndex::default();
+    get_claude_discovery(&cfg, dir.path().to_str().unwrap(), &mut selected);
+    assert_eq!(selected.plugin.len(), 1);
+    assert_eq!(selected.plugin[0].invocation, "namespace:published");
+    assert_eq!(selected.plugin[0].status, "enabled");
+
+    write(
+        &manifest_file,
+        r#"{"name":"invalid namespace","defaultEnabled":"yes"}"#,
+    );
+    let mut uncertain = SkillIndex::default();
+    get_claude_discovery(&cfg, dir.path().to_str().unwrap(), &mut uncertain);
+    assert_eq!(uncertain.plugin.len(), 1);
+    assert_eq!(uncertain.plugin[0].name, "published");
+    assert_eq!(uncertain.plugin[0].status, "unknown");
+    assert!(uncertain.plugin[0].invocation.is_empty());
+    assert!(
+        uncertain
+            .partial
+            .iter()
+            .any(|line| line.ends_with("namespace unknown"))
+    );
+    assert!(
+        uncertain
+            .partial
+            .iter()
+            .any(|line| line.ends_with("defaultEnabled bad"))
+    );
+}
+
+#[test]
+fn claude_inventory_uses_ordered_skill_overrides_without_treating_plugin_keys_as_names() {
+    use super::claude_discovery::get_claude_skill_override_settings;
+
+    let dir = tempdir().unwrap();
+    let base = dir.path().join("settings.json");
+    let local = dir.path().join("settings.local.json");
+    write(
+        &base,
+        r#"{"disableBundledSkills":true,"skillOverrides":{" Report ":"enabled","market:default":"blocked"}}"#,
+    );
+    write(
+        &local,
+        r#"{"disableBundledSkills":false,"skillOverrides":{"REPORT":" Disabled ","market:local":"enabled"," ":"ignored"}}"#,
+    );
+    let mut cfg = SkillDiscoveryConfig {
+        client: "claude".into(),
+        settings_files: vec![base.display().to_string(), local.display().to_string()],
+        ..Default::default()
+    };
+    let mut partial = Vec::new();
+    let resolved = get_claude_skill_override_settings(&cfg, &mut partial);
+    assert!(!resolved.disable_bundled_skills);
+    assert_eq!(resolved.skill_overrides.len(), 1);
+    assert_eq!(resolved.skill_overrides["report"], "disabled");
+    assert_eq!(resolved.local_plugin_override_keys, ["market:local"]);
+    assert!(partial.is_empty());
+    cfg.client = "codex".into();
+    let unrelated = get_claude_skill_override_settings(&cfg, &mut partial);
+    assert!(
+        unrelated.skill_overrides.is_empty() && unrelated.local_plugin_override_keys.is_empty()
+    );
+}

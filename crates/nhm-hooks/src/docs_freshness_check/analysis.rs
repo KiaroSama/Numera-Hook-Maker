@@ -462,3 +462,7 @@ pub(super) fn get_ci_green_head(
     }
     String::new()
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/docs_impact.rs"]
+mod coverage_impact;
