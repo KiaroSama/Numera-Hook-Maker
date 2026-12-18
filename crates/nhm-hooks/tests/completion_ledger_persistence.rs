@@ -1,4 +1,6 @@
-use std::fs;
+use std::{fs, path::PathBuf};
+
+use nhm_core::paths::normalize_path;
 
 use nhm_hooks::test_completion_check::ledger::CompletionLedger;
 use serde_json::json;
@@ -36,7 +38,10 @@ fn ledger_preserves_unknown_notes_but_diagnoses_them_once_per_change() {
 #[test]
 fn ledger_merges_sequential_writers_and_removes_resolved_pending_obligations() {
     let dir = tempdir().unwrap();
-    let state = dir.path().to_path_buf();
+    // Match the canonical parent returned by the receipt reader. Windows runner
+    // temp paths may use a different spelling of that directory.
+    let canonical = fs::canonicalize(dir.path()).expect("canonical fixture state directory");
+    let state = PathBuf::from(normalize_path(canonical.to_str().unwrap()));
     let cwd = state.to_str().unwrap();
     let mut first = CompletionLedger::load(&state, cwd, "proj", 1);
     let mut second = CompletionLedger::load(&state, cwd, "proj", 1);
@@ -44,7 +49,7 @@ fn ledger_merges_sequential_writers_and_removes_resolved_pending_obligations() {
     fs::write(&receipt, json!({"workingDirectory":cwd,"runId":"fixture-1","commandFingerprint":"cargo-test","overall":"failed"}).to_string()).unwrap();
     let origin = first
         .new_note_origin("result", receipt.to_str().unwrap())
-        .unwrap();
+        .expect("regular result receipt belongs to the canonical fixture state directory");
     first.register_pending_note("one", "first receipt", Some(origin.clone()));
     first.register_pending_note("two", "second note", Some(origin));
     first.add_expired_marker("marker", "one");
