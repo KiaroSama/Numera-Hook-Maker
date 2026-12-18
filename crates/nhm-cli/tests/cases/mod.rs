@@ -1,6 +1,7 @@
 mod coverage_git_sync_dispatch;
 mod coverage_large_file;
 mod coverage_test_plan;
+mod coverage_utf8;
 mod hooks_ci_status_v106;
 mod hooks_git_cf_testmisc;
 mod hooks_graph_mcp;
