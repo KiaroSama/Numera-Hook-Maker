@@ -378,3 +378,55 @@ fn guarded_launcher_finds_bare_cmd_shim_and_preserves_receipt_exit() {
         assert_eq!(receipt["overall"], "failed");
     }
 }
+
+#[test]
+fn guarded_runner_exports_the_same_worker_ceiling_it_records() {
+    const KEY: &str = "HOOKMAKER_MAX_TEST_WORKERS";
+    let env = IsolatedEnv::new();
+    let (exe, flag, script) = if cfg!(windows) {
+        (
+            "cmd.exe",
+            "/C",
+            "echo worker-cap:%HOOKMAKER_MAX_TEST_WORKERS%",
+        )
+    } else {
+        (
+            "sh",
+            "-c",
+            "printf 'worker-cap:%s\n' \"$HOOKMAKER_MAX_TEST_WORKERS\"",
+        )
+    };
+    for (ambient, requested) in [("8", "1"), ("1", "8")] {
+        let receipt = env.root.join(format!("worker-{ambient}-{requested}.json"));
+        let out = env.run_with_env(
+            &[
+                "run-tests-guarded",
+                "--file-path",
+                exe,
+                "--arguments",
+                flag,
+                "--arguments",
+                script,
+                "--working-directory",
+                env.project.to_str().unwrap(),
+                "--result-path",
+                receipt.to_str().unwrap(),
+                "--max-workers",
+                requested,
+                "--timeout-seconds",
+                "15",
+            ],
+            "",
+            None,
+            &std::collections::BTreeMap::from([(KEY, ambient)]),
+        );
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let doc: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+        assert_eq!(doc["workerBudget"], 1);
+        assert!(
+            out.stdout.lines().any(|line| line.trim() == "worker-cap:1"),
+            "ambient cap {ambient}, requested cap {requested}: {}",
+            out.stdout
+        );
+    }
+}

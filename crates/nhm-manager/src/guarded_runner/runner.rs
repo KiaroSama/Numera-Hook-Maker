@@ -120,6 +120,8 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
     let program = super::program::resolve(&req.file_path, &cwd_buf)?;
     let mut cmd = Command::new(program);
     cmd.args(&req.arguments)
+        // The child's ceiling must match the budget persisted in its receipt.
+        .env("HOOKMAKER_MAX_TEST_WORKERS", worker_budget.to_string())
         .current_dir(&cwd_buf)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
