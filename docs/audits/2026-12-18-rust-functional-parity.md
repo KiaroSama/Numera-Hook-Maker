@@ -18,3 +18,21 @@ rewrite `7922ce3`), Rust main `09dfe5236596bf60f218c13b075c50d41ce6cb58`.
 Testing kept personal settings and projects untouched. All new tests install into temporary
 project directories and use synthetic event payloads. Scope excludes code-coverage
 threshold/workflow changes; those are independently reviewed.
+
+### Stop-summary receipt discovery
+
+The PowerShell baseline recognized the installed Stop commands for the
+session-summary observer and its validation gates. Rust still recognized the
+old script paths but returned an empty gate list for the executable commands
+written by its own installer. That let the summary observer consider a
+published wrap-up verified without seeing the expected same-task validation
+receipts. Recognize both installed command formats, leaving receipt identity
+and verdict ordering unchanged.
+
+An isolated regression fixture checks the installer command format and the
+resulting lifecycle: a sibling task's pass cannot finalize this task; replay
+does not publish another summary; matching late evidence finalizes the original
+publication while preserving its timestamp and first failure; a blocking
+verdict still wins. The equivalent scenario passed with PowerShell 7.5.4 on
+the pinned legacy revision. This validates stored completion bookkeeping,
+not the last visible message in a live Claude or Codex session.

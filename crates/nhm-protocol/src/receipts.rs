@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use nhm_core::hash::sha256_hex;
 use nhm_core::json_io::{acquire_file_lock, field};
+use nhm_core::tokens::{program_name, tokenize_command};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -501,6 +502,25 @@ fn collect_required_stop_gates(hook_input: &Value) -> Option<RequiredStopGates> 
     })
 }
 
+// Match the single-binary command emitted by the installer, not an arbitrary
+// command that happens to mention a managed hook name in its arguments.
+fn native_receipt_hook(command: &str) -> Option<String> {
+    let tokens = tokenize_command(command);
+    let [binary, subcommand, hook, client_flag, client, rest @ ..] = tokens.as_slice() else {
+        return None;
+    };
+    let optional_profile = rest.is_empty()
+        || matches!(rest, [flag, profile] if flag == "--profile" && !profile.trim().is_empty());
+    (matches!(
+        program_name(binary).as_str(),
+        "numera hook maker" | "numera-hook-maker"
+    ) && subcommand == "hook"
+        && client_flag == "--client"
+        && client.parse::<ClientId>().is_ok()
+        && optional_profile)
+        .then(|| hook.clone())
+}
+
 fn collect_handler_gate(
     handler: &Value,
     is_codex: bool,
@@ -537,13 +557,17 @@ fn collect_handler_gate(
     }
     let combined = parts.join(" ");
     let hits: Vec<_> = script_re.captures_iter(&combined).collect();
-    if hits.is_empty() {
-        return true;
-    }
-    if hits.len() != 1 || hits[0][1] != hits[0][2] {
-        return false;
-    }
-    let name = &hits[0][1];
+    let native_name = if hits.is_empty() {
+        native_receipt_hook(&combined)
+    } else {
+        None
+    };
+    let name = match (hits.as_slice(), native_name.as_deref()) {
+        ([], Some(name)) => name,
+        ([], None) => return true,
+        ([hit], _) if hit[1] == hit[2] => &hit[1],
+        _ => return false,
+    };
     if name == "Session-Summary-Check" {
         *observer = true;
         return true;
