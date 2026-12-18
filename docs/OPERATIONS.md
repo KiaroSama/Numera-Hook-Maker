@@ -752,6 +752,10 @@ They do not load or execute arbitrary legacy PowerShell hook scripts. Registrati
 to the descriptor at the Hook Maker installation root, so descriptor edits apply to all
 registrations for that identifier; keep that root and the packaged binary together.
 
+Project install and `update-fleet` copy legacy per-hook `.env` settings only
+when a canonical copy is missing. Both runtime roots are preserved because their
+filenames do not prove ownership or whether a legacy registration still uses them.
+
 **Install from config** reads `hooks/<hook-id>/.env` from the Hook Maker installation
 (not from a target project), validates all target directories, and shows the settings for
 confirmation before writing. Built-in IDs are unchanged; saved custom template IDs use

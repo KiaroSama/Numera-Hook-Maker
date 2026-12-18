@@ -144,6 +144,38 @@ fn parallel_fleet_update_and_upstream_bridges_execute_hooks_end_to_end() {
     fs::create_dir_all(&p1).expect("p1");
     fs::create_dir_all(&p2).expect("p2");
 
+    let files = [
+        ".claude/hooks/Hook-Maker/operator.ps1",
+        ".claude/hooks/Hook-Maker/_hooklib.ps1",
+        ".claude/hooks/Numera-Hook-Maker/operator.bak-keep",
+        ".claude/hooks/Numera-Hook-Maker/Session-Summary-Check/nested/notes.cs",
+    ];
+    let legacy_env = ".claude/hooks/Hook-Maker/Session-Summary-Check/.env";
+    let new_env = ".claude/hooks/Numera-Hook-Maker/Session-Summary-Check/.env";
+    for proj in [&p1, &p2] {
+        for file in files.iter().chain(std::iter::once(&legacy_env)) {
+            let path = proj.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file.as_bytes()).unwrap();
+        }
+    }
+    fs::create_dir_all(p2.join(new_env).parent().unwrap()).unwrap();
+    fs::write(p2.join(new_env), b"# prefer current config\n").unwrap();
+    let assert_preserved = || {
+        for proj in [&p1, &p2] {
+            for file in files.iter().chain(std::iter::once(&legacy_env)) {
+                assert_eq!(
+                    fs::read(proj.join(file)).unwrap_or_else(|e| panic!("{file}: {e}")),
+                    file.as_bytes(),
+                );
+            }
+        }
+        assert_eq!(fs::read(p1.join(new_env)).unwrap(), legacy_env.as_bytes());
+        assert_eq!(
+            fs::read(p2.join(new_env)).unwrap(),
+            b"# prefer current config\n"
+        );
+    };
     // Install Session-Summary-Check on both projects.
     for proj in [&p1, &p2] {
         let rep = install_hook(&InstallRequest {
@@ -162,6 +194,8 @@ fn parallel_fleet_update_and_upstream_bridges_execute_hooks_end_to_end() {
         });
         assert_eq!(rep.overall, OverallResult::Ok);
     }
+
+    assert_preserved();
 
     // Inject legacy command drift on proj1 record to force upgrade via parallel `rayon` fleet update.
     let reg = read_install_registry(&env.tool_root);
@@ -182,6 +216,11 @@ fn parallel_fleet_update_and_upstream_bridges_execute_hooks_end_to_end() {
     assert_eq!(summary.current, 1);
     assert_eq!(summary.failed, 0);
     assert_eq!(summary.bridges_synced, 2);
+    assert_preserved();
+    let current = run_fleet_update(&env.tool_root, None);
+    assert_eq!(current.updated, 0);
+    assert_eq!(current.failed, 0);
+    assert_preserved();
 
     // End-to-end Antigravity upstream bridge test against p1!
     let agy_payload = json!({

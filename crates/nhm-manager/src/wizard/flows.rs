@@ -390,10 +390,7 @@ pub fn run_update_fleet_flow(tool_root: &Path, config_path: &Path) {
     write_field("Unreachable", &summary.unreachable.to_string());
     write_field("Failed", &summary.failed.to_string());
     write_field("Bridges synced", &summary.bridges_synced.to_string());
-    write_field(
-        "Legacy scripts cleaned",
-        &summary.legacy_scripts_cleaned.to_string(),
-    );
+    write_field("Legacy runtime files", "Preserved");
     if !summary.errors.is_empty() {
         for err in summary.errors.iter().take(10) {
             write_error_line(err);

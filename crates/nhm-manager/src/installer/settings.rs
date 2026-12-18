@@ -356,157 +356,25 @@ pub fn migrate_legacy_user_env(project_root: &Path, client_id: &str, hook_name: 
     }
 }
 
-fn is_obsolete_legacy_file(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    if lower.contains(".bak-")
-        || matches!(
-            lower.as_str(),
-            ".hookmaker-runtime.json" | "_ci-policy.json" | "sync-hooks.json" | "sync-projects.txt"
-        )
-    {
-        return true;
-    }
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("ps1" | "cs" | "cmd" | "bat" | "sh"))
-}
-
-fn remove_obsolete_files_in_dir(dir: &Path) -> usize {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_file() && is_obsolete_legacy_file(&p) && fs::remove_file(&p).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
-}
-
-fn remove_duplicate_migrated_env(project_root: &Path, client_id: &str, hook_name: &str) -> usize {
-    let Ok(cap) = get_client_capability(client_id) else {
-        return 0;
-    };
-    let new_env = project_root
-        .join(cap.runtime_relative_root)
-        .join(hook_name)
-        .join(".env");
-    let legacy_env = project_root
-        .join(cap.legacy_runtime_relative_root)
-        .join(hook_name)
-        .join(".env");
-    if new_env.is_file()
-        && legacy_env.is_file()
-        && let (Ok(new_bytes), Ok(old_bytes)) = (fs::read(&new_env), fs::read(&legacy_env))
-        && new_bytes == old_bytes
-        && fs::remove_file(&legacy_env).is_ok()
-    {
-        return 1;
-    }
-    0
-}
-
-fn remove_dir_if_empty(dir: &Path) {
-    if let Ok(mut entries) = fs::read_dir(dir)
-        && entries.next().is_none()
-    {
-        let _ = fs::remove_dir(dir);
-    }
-}
-
-/// Removes obsolete legacy script and runtime metadata files for one installed hook after
-/// migrating any user `.env` (and removing the byte-identical legacy `.env` duplicate so
-/// empty `Hook-Maker/` folders disappear completely), without touching custom hooks.
-pub fn cleanup_legacy_hook_scripts(project_root: &Path, client_id: &str, hook_name: &str) -> usize {
-    let Ok(cap) = get_client_capability(client_id) else {
-        return 0;
-    };
-    migrate_legacy_user_env(project_root, client_id, hook_name);
-
-    let legacy_root = project_root.join(cap.legacy_runtime_relative_root);
-    let runtime_root = project_root.join(cap.runtime_relative_root);
-    let mut removed = 0usize;
-
-    for base in [&legacy_root, &runtime_root] {
-        if !base.is_dir() {
-            continue;
-        }
-        removed += remove_obsolete_files_in_dir(base);
-        let hook_dir = base.join(hook_name);
-        if hook_dir.is_dir() {
-            removed += cleanup_managed_runtime_root(&hook_dir, false);
-            if base == &legacy_root {
-                removed += remove_duplicate_migrated_env(project_root, client_id, hook_name);
-            }
-            remove_dir_if_empty(&hook_dir);
-        }
-        remove_dir_if_empty(base);
-    }
-    removed
-}
-
-/// Sweeps legacy `Hook-Maker/` and `Numera-Hook-Maker/` runtime directories across
-/// Claude and Codex for a project root, migrating `.env` files first and strictly limiting
-/// deletion to built-in `HOOK_CATALOG` subdirectories plus top-level legacy helpers so
-/// empty `Hook-Maker/` folders disappear cleanly while custom hooks are never touched.
-pub fn cleanup_project_legacy_hook_dirs(project_root: &Path) -> usize {
-    let mut removed = 0usize;
+/// Copy settings for known hooks without removing files from either runtime root.
+pub fn migrate_project_legacy_hook_env(project_root: &Path) {
     for client_id in ["claude", "codex"] {
         let Ok(cap) = get_client_capability(client_id) else {
             continue;
         };
         let legacy_root = project_root.join(cap.legacy_runtime_relative_root);
-        let runtime_root = project_root.join(cap.runtime_relative_root);
-
-        if legacy_root.is_dir() {
-            if let Ok(entries) = fs::read_dir(&legacy_root) {
-                for entry in entries.flatten() {
-                    let sub = entry.path();
-                    if sub.is_dir()
-                        && let Some(hook_name) = sub.file_name().and_then(|s| s.to_str())
-                        && find_catalog_entry(hook_name).is_some()
-                    {
-                        migrate_legacy_user_env(project_root, client_id, hook_name);
-                        removed +=
-                            remove_duplicate_migrated_env(project_root, client_id, hook_name);
-                    }
-                }
-            }
-            removed += cleanup_managed_runtime_root(&legacy_root, true);
-        }
-        if runtime_root.is_dir() {
-            removed += cleanup_managed_runtime_root(&runtime_root, true);
-        }
-    }
-    removed
-}
-
-fn cleanup_managed_runtime_root(root: &Path, is_root: bool) -> usize {
-    let mut removed = remove_obsolete_files_in_dir(root);
-    if let Ok(entries) = fs::read_dir(root) {
+        let Ok(entries) = fs::read_dir(legacy_root) else {
+            continue;
+        };
         for entry in entries.flatten() {
-            let sub = entry.path();
-            if sub.is_dir() {
-                if is_root
-                    && let Some(dir_name) = sub.file_name().and_then(|s| s.to_str())
-                    && find_catalog_entry(dir_name).is_none()
-                {
-                    continue;
-                }
-                removed += cleanup_managed_runtime_root(&sub, false);
-                remove_dir_if_empty(&sub);
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && let Some(hook_name) = entry.file_name().to_str()
+                && find_catalog_entry(hook_name).is_some()
+            {
+                migrate_legacy_user_env(project_root, client_id, hook_name);
             }
         }
     }
-    remove_dir_if_empty(root);
-    removed
 }
 
 /// Returns true when any client capability has at least one active Claude hook registered.
@@ -621,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn cleans_legacy_ps1_and_cs_while_preserving_env_and_custom_sibling_hooks() {
+    fn migrates_env_without_removing_legacy_runtime_files() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let root = tmp.path();
         let legacy_hook = root
@@ -648,10 +516,20 @@ mod tests {
         )
         .expect("custom in hm");
 
-        let removed = cleanup_project_legacy_hook_dirs(root);
-        assert_eq!(removed, 5);
-        assert!(!legacy_root.join("_hooklib.ps1").exists());
-        assert!(!legacy_hook.exists());
+        migrate_project_legacy_hook_env(root);
+        assert_eq!(
+            fs::read(legacy_root.join("_hooklib.ps1")).unwrap(),
+            b"# lib\n"
+        );
+        assert_eq!(
+            fs::read(legacy_hook.join("Secrets-Check.ps1")).unwrap(),
+            b"# hook\n"
+        );
+        assert_eq!(fs::read(legacy_hook.join("Helper.cs")).unwrap(), b"// cs\n");
+        assert_eq!(
+            fs::read(legacy_hook.join(".env")).unwrap(),
+            b"API_KEY=keep\n"
+        );
         assert!(
             root.join(".claude")
                 .join("hooks")
