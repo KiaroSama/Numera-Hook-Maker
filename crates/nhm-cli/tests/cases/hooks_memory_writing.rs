@@ -288,17 +288,44 @@ fn sync_notice_native_acknowledgment_persists_review_and_advances_pages() {
     let command = first.split("~~~").nth(1).unwrap().trim();
     assert!(command.contains("--acknowledge"));
     let ack = |command: &str| {
-        let mut shell = if cfg!(windows) {
-            let mut s = std::process::Command::new("pwsh");
-            s.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-            s
+        let mut process = if cfg!(windows) {
+            // Validate the human-facing command without launching a shell on Windows.
+            let state = read();
+            let fingerprint = state["pending"]["reviewFingerprint"].as_str().unwrap();
+            let quote = |value: &std::path::Path| {
+                format!("'{}'", value.to_str().unwrap().replace('\'', "''"))
+            };
+            assert_eq!(
+                command,
+                format!(
+                    "& {} hook Cross-Project-.ai-Knowledge-Sync --acknowledge --project-root {} --profile 'pair' --route 'route' --config-path {} --content-fingerprint '{fingerprint}'",
+                    quote(&bin),
+                    quote(std::path::Path::new(&nhm_core::paths::normalize_path(
+                        dst.to_str().unwrap()
+                    ))),
+                    quote(&cfg)
+                )
+            );
+            let mut native = std::process::Command::new(&bin);
+            native
+                .args([
+                    "hook",
+                    "Cross-Project-.ai-Knowledge-Sync",
+                    "--acknowledge",
+                    "--project-root",
+                ])
+                .arg(&dst)
+                .args(["--profile", "pair", "--route", "route", "--config-path"])
+                .arg(&cfg)
+                .args(["--content-fingerprint", fingerprint]);
+            native
         } else {
-            let mut s = std::process::Command::new("sh");
-            s.arg("-c");
-            s
+            let mut shell = std::process::Command::new("sh");
+            shell.args(["-c", command]);
+            shell
         };
-        isolated(&mut shell);
-        let out = shell.arg(command).output().unwrap();
+        isolated(&mut process);
+        let out = process.output().unwrap();
         assert!(
             out.status.success(),
             "{}",
