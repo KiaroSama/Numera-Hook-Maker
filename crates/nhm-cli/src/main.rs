@@ -11,7 +11,7 @@ use nhm_manager::ci_tools::{
     CiEvidenceRequest, CiReviewRequest, CostReportOptions, TrustAction, run_ci_input_evidence,
     run_ci_workload_review, run_cost_report, run_repository_trust, validate_sync_config_file,
 };
-use nhm_manager::fleet::{FleetSummary, run_fleet_update};
+use nhm_manager::fleet::{FleetSummary, preview_fleet_update, run_fleet_update};
 use nhm_manager::guarded_runner::{GuardedRunRequest, run_tests_guarded};
 use nhm_manager::installer::bridges::execute_upstream_bridge_event;
 use nhm_manager::installer::install::{InstallRequest, install_hook};
@@ -134,6 +134,9 @@ struct UpdateFleetArgs {
     config_path: Option<PathBuf>,
     #[arg(long)]
     json: bool,
+    /// Apply changes; omit for a read-only preview.
+    #[arg(long)]
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -429,8 +432,12 @@ fn main() -> ExitCode {
         }
         Some(Commands::UpdateFleet(a)) => {
             let tr = default_tool_root(a.tool_root.as_ref());
-            let summary = run_fleet_update(&tr, a.config_path.as_deref());
-            print_fleet_summary(&summary, a.json);
+            let summary = if a.apply {
+                run_fleet_update(&tr, a.config_path.as_deref())
+            } else {
+                preview_fleet_update(&tr)
+            };
+            print_fleet_summary(&summary, a.json, a.apply);
             if summary.failed > 0 { 1 } else { 0 }
         }
         Some(Commands::Status(a)) => {
@@ -661,16 +668,19 @@ fn main() -> ExitCode {
     ExitCode::from(clamped)
 }
 
-fn print_fleet_summary(s: &FleetSummary, as_json: bool) {
+fn print_fleet_summary(s: &FleetSummary, as_json: bool, apply: bool) {
+    let mode = if apply { "apply" } else { "preview" };
     if as_json {
         println!(
             "{}",
             json!({
+                "mode": mode,
                 "totalManaged": s.total_managed,
                 "current": s.current,
                 "stale": s.stale,
                 "pendingMigration": s.pending_migration,
                 "unreachable": s.unreachable,
+                "skipped": s.skipped,
                 "updated": s.updated,
                 "failed": s.failed,
                 "bridgesSynced": s.bridges_synced,
@@ -680,15 +690,21 @@ fn print_fleet_summary(s: &FleetSummary, as_json: bool) {
         );
     } else {
         println!(
-            "Fleet update: total={} updated={} current={} unreachable={} failed={} bridgesSynced={} legacyScriptsCleaned={}",
+            "Fleet {mode}: total={} current={} stale={} pendingMigration={} unreachable={} skipped={} updated={} failed={} bridgesSynced={} legacyScriptsCleaned={}",
             s.total_managed,
-            s.updated,
             s.current,
+            s.stale,
+            s.pending_migration,
             s.unreachable,
+            s.skipped,
+            s.updated,
             s.failed,
             s.bridges_synced,
             s.legacy_scripts_cleaned
         );
+        if !apply {
+            println!("No changes made. Use --apply to update the fleet.");
+        }
         for err in &s.errors {
             eprintln!("ERROR: {err}");
         }

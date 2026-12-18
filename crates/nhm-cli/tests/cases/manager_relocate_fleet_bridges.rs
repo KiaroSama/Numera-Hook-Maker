@@ -210,12 +210,66 @@ fn parallel_fleet_update_and_upstream_bridges_execute_hooks_end_to_end() {
         RecordUpdateState::Current
     );
 
-    let summary = run_fleet_update(&env.tool_root, None);
-    assert_eq!(summary.total_managed, 2);
-    assert_eq!(summary.updated, 1);
-    assert_eq!(summary.current, 1);
-    assert_eq!(summary.failed, 0);
-    assert_eq!(summary.bridges_synced, 2);
+    fn snapshot(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+        fn walk(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+        ) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let key = path.strip_prefix(root).unwrap().to_path_buf();
+                if entry.file_type().unwrap().is_dir() {
+                    out.insert(key, None);
+                    walk(root, &path, out);
+                } else {
+                    out.insert(key, Some(fs::read(path).unwrap()));
+                }
+            }
+        }
+        let mut contents = BTreeMap::new();
+        walk(root, root, &mut contents);
+        contents
+    }
+
+    let tool = env.tool_root.to_str().unwrap();
+    let before = snapshot(&env.root);
+    let preview = env.run(&["update-fleet", "--tool-root", tool], "", None);
+    assert_eq!(preview.code, 0, "{}", preview.stderr);
+    assert!(
+        snapshot(&env.root) == before,
+        "text preview changed project or tool-root files"
+    );
+    assert!(preview.stdout.contains("preview"));
+    let preview = env.run(&["update-fleet", "--tool-root", tool, "--json"], "", None);
+    assert_eq!(preview.code, 0, "{}", preview.stderr);
+    assert!(
+        snapshot(&env.root) == before,
+        "JSON preview changed project or tool-root files"
+    );
+    let preview = preview.stdout_json().unwrap();
+    assert_eq!(preview["mode"], "preview");
+    assert_eq!(preview["totalManaged"], 2);
+    assert_eq!(preview["stale"], 1);
+    assert_eq!(preview["current"], 1);
+    assert_eq!(preview["updated"], 0);
+    assert_eq!(preview["bridgesSynced"], 0);
+
+    let apply = env.run(
+        &["update-fleet", "--tool-root", tool, "--json", "--apply"],
+        "",
+        None,
+    );
+    assert_eq!(apply.code, 0, "{}", apply.stderr);
+    let summary = apply.stdout_json().unwrap();
+    assert_eq!(summary["mode"], "apply");
+    assert_eq!(summary["totalManaged"], 2);
+    assert_eq!(summary["updated"], 1);
+    assert_eq!(summary["current"], 1);
+    assert_eq!(summary["failed"], 0);
+    assert_eq!(summary["bridgesSynced"], 2);
+    assert!(snapshot(&env.root) != before);
     assert_preserved();
     let current = run_fleet_update(&env.tool_root, None);
     assert_eq!(current.updated, 0);

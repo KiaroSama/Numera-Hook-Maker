@@ -29,6 +29,7 @@ pub struct FleetSummary {
     pub stale: usize,
     pub pending_migration: usize,
     pub unreachable: usize,
+    pub skipped: usize,
     pub updated: usize,
     pub failed: usize,
     pub bridges_synced: usize,
@@ -55,29 +56,41 @@ pub fn evaluate_fleet(tool_root: &Path) -> Vec<FleetRecordEval> {
         .collect()
 }
 
-/// Upgrades, migrates, and repairs all outdated/legacy hooks across projects in parallel
-/// (grouped per project scope to prevent intra-project settings file races), syncs
-/// Antigravity & OpenCode upstream bridges on every reachable Claude project, and writes
-/// the registry once atomically.
-pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSummary {
-    let evals = evaluate_fleet(tool_root);
+/// Summarize installed state without changing runtime files, registrations, or the registry.
+pub fn preview_fleet_update(tool_root: &Path) -> FleetSummary {
+    summarize_evaluations(&evaluate_fleet(tool_root))
+}
+
+fn summarize_evaluations(evals: &[FleetRecordEval]) -> FleetSummary {
     let mut summary = FleetSummary {
         total_managed: evals.len(),
         ..FleetSummary::default()
     };
-
-    let mut project_groups: BTreeMap<String, Vec<FleetRecordEval>> = BTreeMap::new();
-    let mut claude_project_roots = HashSet::new();
-    let mut reachable_project_roots = HashSet::new();
-
     for item in evals {
         match item.eval.state {
             RecordUpdateState::Current => summary.current += 1,
             RecordUpdateState::Stale => summary.stale += 1,
             RecordUpdateState::PendingMigration => summary.pending_migration += 1,
             RecordUpdateState::Unreachable => summary.unreachable += 1,
-            RecordUpdateState::Skipped => {}
+            RecordUpdateState::Skipped => summary.skipped += 1,
         }
+    }
+    summary
+}
+
+/// Upgrades, migrates, and repairs all outdated/legacy hooks across projects in parallel
+/// (grouped per project scope to prevent intra-project settings file races), syncs
+/// Antigravity & OpenCode upstream bridges on every reachable Claude project, and writes
+/// the registry once atomically.
+pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSummary {
+    let evals = evaluate_fleet(tool_root);
+    let mut summary = summarize_evaluations(&evals);
+
+    let mut project_groups: BTreeMap<String, Vec<FleetRecordEval>> = BTreeMap::new();
+    let mut claude_project_roots = HashSet::new();
+    let mut reachable_project_roots = HashSet::new();
+
+    for item in evals {
         if item.record.scope == "project" && Path::new(&item.record.target_project_root).is_dir() {
             reachable_project_roots.insert(item.record.target_project_root.clone());
             if item.record.clients.contains_key("claude")

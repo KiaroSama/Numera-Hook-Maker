@@ -82,25 +82,14 @@ session transcripts for a project and prints each Stop hook's median, p95 and ma
 how often it reached its registered timeout. It is read-only; the durations come from an
 undocumented client field, so a missing value is counted rather than guessed.
 
-For a whole fleet without prompts, `Numera Hook Maker update-fleet` is the non-interactive form of `33`:
-the same evaluation and the same installer call, one record/client pair at a time with its own
-recorded events, scope and (for the sync engine) profile/config. With no switch it is a dry run that
-prints counts (current / stale / pending-migration / unreachable / skipped) and changes nothing;
-`-Apply` repairs what is stale, `-OnlyProject <root or folder name>` limits it to one project, and
-each repeatable `-Marker <file>[:<pattern>]` marks a runtime stale when the file (relative to the
-hook's runtime folder) is missing or lacks the text. Its state comes only from the registry and the
-installed files, so an interrupted `-Apply` resumes by running it again. `-Compare` byte-compares
-every managed runtime against its source. A recorded hook timeout below the wizard's current value for that hook is stale and is raised on `-Apply` (never lowered; the wizard's update does the same). Each run writes `logs\Update-Fleet_<UTC>.log`, one line
-per registration; the exit code is the number of failed registrations. A project folder that no
-longer exists is first looked for: a renamed or moved folder still carries its hooks' record ids in
-their runtime metadata, so exactly one folder carrying them (searched under the nearest existing
-parent, bounded) is a proven move - the dry run announces it (`RELOCATE would move ...`) and
-`-Apply` reinstalls there with each client's own events, drops the old records and repoints sync
-routes, then names the Codex step (open the project, trust it if asked, and trust the changed hooks
-in `/hooks` - Codex ties trust to the exact command). None found, or two folders carrying the same
-ids (a copy), is reported and nothing is touched; the record stays unreachable. `-ConfigPath`
-names the sync config whose routes follow a move (default `sync-hooks.json` in the tool root).
-The wizard's `33` runs the same repair first.
+Run `Numera Hook Maker update-fleet` to preview all managed records without
+changing registrations, bridges, configuration or registry files. The summary
+counts current, stale, pending-migration, unreachable and skipped records.
+Use `--json` for machine-readable counts and a `mode` field. Add `--apply`
+to refresh stale and pending records and synchronize bridges on reachable
+projects. `--config-path` selects the optional sync configuration used when
+applying. Applying returns exit code 1 if any update fails. The interactive
+wizard's fleet update runs the apply path directly.
 
 A project root that still exists but is a symbolic link or junction to another folder (or sits
 under one) is the same physical project under a second name. The installer now always records the
