@@ -693,3 +693,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/review.rs"]
 mod coverage_review_tests;
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_review_local.rs"]
+mod ci_review_local_coverage;
