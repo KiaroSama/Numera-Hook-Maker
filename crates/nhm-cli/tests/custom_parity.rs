@@ -1,22 +1,39 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+fn packaged_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+    let source = std::path::Path::new(env!("CARGO_BIN_EXE_numera-hook-maker"));
+    // On Linux the packaged binary must resolve its own installation root while
+    // running from another project. Hard-link it rather than briefly opening an
+    // executable for writing: another concurrent fork can inherit the writable
+    // descriptor before exec closes it, and trigger ETXTBSY in this fixture.
+    #[cfg(target_os = "linux")]
+    let dir = tempfile::tempdir_in(source.parent().unwrap()).unwrap();
+    #[cfg(not(target_os = "linux"))]
+    let dir = tempfile::tempdir().unwrap();
+    let packaged = dir.path().join("bin");
+    std::fs::create_dir(&packaged).unwrap();
+    let bin = packaged.join(if cfg!(windows) {
+        "Numera Hook Maker.exe"
+    } else {
+        "Numera Hook Maker"
+    });
+    #[cfg(target_os = "linux")]
+    std::fs::hard_link(source, &bin).unwrap();
+    #[cfg(not(target_os = "linux"))]
+    std::fs::copy(source, &bin).unwrap();
+    (dir, bin)
+}
+
 #[test]
 fn wizard_created_context_note_can_be_installed_and_run() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, bin) = packaged_fixture();
     let root = dir.path();
     let project = root.join("project");
     std::fs::create_dir(&project).unwrap();
     let custom = root.join("state/custom-hooks");
     std::fs::create_dir_all(&custom).unwrap();
     std::fs::write(custom.join("my-note.json"), r#"{"schema":1,"name":"My Note","slug":"my-note","template":"Context note","recommendedEvents":["SessionStart","UserPromptSubmit"],"note":"Use Persian."}"#).unwrap();
-    std::fs::create_dir(root.join("bin")).unwrap();
-    let bin = root.join("bin").join(if cfg!(windows) {
-        "Numera Hook Maker.exe"
-    } else {
-        "Numera Hook Maker"
-    });
-    std::fs::copy(env!("CARGO_BIN_EXE_numera-hook-maker"), &bin).unwrap();
     let status = Command::new(&bin)
         .args([
             "install",
@@ -79,18 +96,10 @@ fn run_event(
 
 #[test]
 fn declarative_templates_preserve_guard_log_and_silence_behavior() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, bin) = packaged_fixture();
     let root = dir.path();
     let custom = root.join("state/custom-hooks");
     std::fs::create_dir_all(&custom).unwrap();
-    let packaged = root.join("bin");
-    std::fs::create_dir(&packaged).unwrap();
-    let bin = packaged.join(if cfg!(windows) {
-        "Numera Hook Maker.exe"
-    } else {
-        "Numera Hook Maker"
-    });
-    std::fs::copy(env!("CARGO_BIN_EXE_numera-hook-maker"), &bin).unwrap();
     for (slug, template, note) in [
         ("guard", "Prompt guard", "api key,a.b"),
         ("logger", "Tool logger", ""),
@@ -179,18 +188,10 @@ fn config_install_uses_legacy_env_targets_clients_and_events() {
 
 #[test]
 fn wizard_keeps_saved_custom_rows_after_fixed_management_numbers() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, bin) = packaged_fixture();
     let root = dir.path();
     let project = root.join("custom target");
-    let bin_folder = root.join("bin");
     std::fs::create_dir(&project).unwrap();
-    std::fs::create_dir(&bin_folder).unwrap();
-    let bin = bin_folder.join(if cfg!(windows) {
-        "Numera Hook Maker.exe"
-    } else {
-        "Numera Hook Maker"
-    });
-    std::fs::copy(env!("CARGO_BIN_EXE_numera-hook-maker"), &bin).unwrap();
     let mut child = Command::new(&bin)
         .args(["wizard", "--tool-root"])
         .arg(root)
