@@ -701,3 +701,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/completion_output.rs"]
 mod coverage_completion_output;
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/completion_recovery.rs"]
+mod coverage_completion_recovery;
