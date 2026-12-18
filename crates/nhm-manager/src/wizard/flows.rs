@@ -10,7 +10,7 @@ use crate::status::{HookStatusScanRequest, run_hook_status_scan};
 use crate::uninstaller::discovered::uninstall_discovered_record;
 use crate::uninstaller::uninstall::{UninstallRequest, uninstall_hook};
 use crate::wizard::create_hook::{
-    prompt_project_roots, run_create_custom_hook, run_reset_sync_groups, slugify,
+    prompt_project_roots, run_create_custom_hook, run_reset_sync_groups,
 };
 use crate::wizard::presentation::{
     PhaseColor, TagHue, format_question_prompt, read_answer, read_yes_no, write_error_line,
@@ -18,9 +18,9 @@ use crate::wizard::presentation::{
     write_ok_line, write_phase_header, write_tagged_menu_line,
 };
 use crate::wizard::relocate_flow::run_fix_relocated_projects;
-use nhm_core::json_io::{read_json_file, write_json_file_atomic};
+use nhm_core::json_io::write_json_file_atomic;
 use nhm_core::selection::parse_menu_selection;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -88,7 +88,11 @@ pub fn run_custom_hook_menu<R: BufRead, W: Write>(
                         tool_root,
                         config_path,
                         &[name],
-                        false,
+                        InstallPreferences {
+                            no_install: false,
+                            choose_events: false,
+                            shared: None,
+                        },
                         backup_stamp,
                     )?;
                 }
@@ -269,16 +273,22 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
                 .collect()
         };
 
-        if run_sync_group {
-            run_sync_group_install(
+        let shared = if run_sync_group {
+            let Some(shared) = run_sync_group_install(
                 reader,
                 writer,
                 tool_root,
                 config_path,
                 no_install,
                 backup_stamp,
-            )?;
-        }
+            )?
+            else {
+                return Ok(());
+            };
+            Some(shared)
+        } else {
+            None
+        };
         if !selected_hooks.is_empty() {
             install_selected_hooks(
                 reader,
@@ -286,7 +296,11 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
                 tool_root,
                 config_path,
                 &selected_hooks,
-                no_install,
+                InstallPreferences {
+                    no_install,
+                    choose_events: true,
+                    shared: shared.as_ref(),
+                },
                 backup_stamp,
             )?;
         }
@@ -301,65 +315,126 @@ fn run_sync_group_install<R: BufRead, W: Write>(
     config_path: &Path,
     no_install: bool,
     backup_stamp: &str,
-) -> Result<(), &'static str> {
+) -> Result<Option<InstallTargets>, &'static str> {
     write_phase_header("Create or Update a Sync Group", PhaseColor::Input, '-');
     let prompt = format_question_prompt("Sync group name", None, None, false);
     let group_name = read_answer(reader, writer, &prompt)?;
     if group_name == "0" || group_name.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(roots) = prompt_project_roots(reader, writer, 2)? else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(clients) = prompt_clients(reader, writer)? else {
-        return Ok(());
+        return Ok(None);
     };
     if no_install {
         write_note_line("Dry run (-NoInstall): sync group changes skipped.");
-        return Ok(());
+        return Ok(Some(InstallTargets { clients, roots }));
     }
 
-    let profile_id = slugify(&group_name);
-    let mut routes = Vec::new();
-    for (i, src) in roots.iter().enumerate() {
-        for (j, dst) in roots.iter().enumerate() {
-            if i == j {
-                continue;
+    let original = match fs::read(config_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            write_error_line(&format!("Could not read sync config: {e}"));
+            return Ok(None);
+        }
+    };
+    let cfg = match original.as_deref() {
+        Some(bytes) => {
+            match serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    write_error_line(&format!("Invalid sync config; left unchanged: {e}"));
+                    return Ok(None);
+                }
             }
-            let sname = Path::new(src)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("src");
-            let dname = Path::new(dst)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("dst");
-            routes.push(json!({
-                "id": format!("r-{}-to-{}", i + 1, j + 1),
-                "source": { "root": src, "name": sname },
-                "destination": { "root": dst, "name": dname },
-            }));
+        }
+        None => json!({ "version": 2, "profiles": [] }),
+    };
+    let make_plan =
+        |expand| crate::wizard::sync_group_plan::plan_group(&cfg, &roots, &group_name, expand);
+    let mut plan = match make_plan(true) {
+        Ok(plan) => plan,
+        Err(e) => {
+            write_error_line(&e);
+            return Ok(None);
+        }
+    };
+    if !plan.expanded.is_empty() {
+        write_field("overlapping groups", &plan.absorbed.join(", "));
+        for added in &plan.expanded {
+            write_field("would add project", added);
+        }
+        if !read_yes_no(reader, writer, "Expand into these existing groups?", false)? {
+            plan = match make_plan(false) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    write_error_line(&e);
+                    return Ok(None);
+                }
+            };
         }
     }
-
-    let mut cfg = read_json_file(config_path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| json!({ "profiles": [] }));
-    if !cfg.is_object() {
-        cfg = json!({ "profiles": [] });
+    write_field("profile", &plan.id);
+    for root in &plan.roots {
+        write_field("sync project", root);
     }
-    let profiles = cfg.as_object_mut().and_then(|m| {
-        m.entry("profiles".to_owned())
-            .or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut()
-    });
-    if let Some(arr) = profiles {
-        arr.retain(|p| p.get("id").and_then(Value::as_str) != Some(profile_id.as_str()));
-        arr.push(json!({ "id": profile_id, "name": group_name, "routes": routes }));
+    if !read_yes_no(
+        reader,
+        writer,
+        "Save this sync profile and install hooks?",
+        true,
+    )? {
+        return Ok(None);
     }
-    if let Err(e) = write_json_file_atomic(cfg, config_path.to_string_lossy().into_owned()) {
-        write_error_line(&format!("Could not save sync config: {e}"));
-        return Ok(());
+    if fs::read(config_path).ok() != original {
+        write_error_line(
+            "Sync config changed while confirmation was pending. Retry using the latest file.",
+        );
+        return Ok(None);
     }
+    let mut created = Vec::new();
+    let setup = (|| -> Result<(), String> {
+        for root in &plan.roots {
+            let dir = Path::new(root).join(".ai");
+            if dir.is_dir() {
+                if crate::path_canonical::path_has_reparse_component(&dir) {
+                    return Err(format!(
+                        "Refusing linked knowledge directory: {}",
+                        dir.display()
+                    ));
+                }
+                continue;
+            }
+            fs::create_dir(&dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+            created.push(dir);
+        }
+        if let Some(bytes) = &original {
+            let backup = format!(
+                "{}.backup-{}",
+                config_path.display(),
+                chrono::Utc::now().format("%Y%m%d-%H%M%S%.9f")
+            );
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(backup)
+                .map_err(|e| e.to_string())?;
+            file.write_all(bytes).map_err(|e| e.to_string())?;
+        }
+        write_json_file_atomic(plan.config, config_path.to_string_lossy().into_owned()).map(|_| ())
+    })();
+    if let Err(e) = setup {
+        for path in created.into_iter().rev() {
+            let _ = fs::remove_dir(path); // refuses a directory that gained user content
+        }
+        write_error_line(&e);
+        return Ok(None);
+    }
+    let profile_id = plan.id;
+    let roots = plan.roots;
 
     if let Some(sync_entry) = HOOK_CATALOG.iter().find(|e| e.is_sync_engine) {
         let events: Vec<String> = sync_entry
@@ -392,7 +467,86 @@ fn run_sync_group_install<R: BufRead, W: Write>(
             }
         }
     }
-    Ok(())
+    Ok(Some(InstallTargets { clients, roots }))
+}
+
+#[derive(Clone)]
+struct InstallTargets {
+    clients: Vec<String>,
+    roots: Vec<String>,
+}
+
+struct InstallPreferences<'a> {
+    no_install: bool,
+    choose_events: bool,
+    shared: Option<&'a InstallTargets>,
+}
+
+fn install_targets<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    shared: Option<&InstallTargets>,
+) -> Result<Option<InstallTargets>, &'static str> {
+    if let Some(targets) = shared {
+        return Ok(Some(targets.clone()));
+    }
+    let Some(clients) = prompt_clients(reader, writer)? else {
+        return Ok(None);
+    };
+    let Some(roots) = prompt_project_roots(reader, writer, 1)? else {
+        return Ok(None);
+    };
+    Ok(Some(InstallTargets { clients, roots }))
+}
+
+fn prompt_install_events<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<Option<Vec<String>>, &'static str> {
+    loop {
+        write_menu_line(1, "Recommended events", "");
+        write_menu_line(2, "Session Start + User Prompt Submit", "");
+        write_menu_line(3, "Session Start", "");
+        write_menu_line(4, "User Prompt Submit", "");
+        write_menu_line(5, "Custom event names", "(comma separated)");
+        let choice = read_answer(
+            reader,
+            writer,
+            "Select events [1–5, default 1, 0 to cancel]: ",
+        )?;
+        let events = match choice.as_str() {
+            "0" => return Ok(None),
+            "" | "1" => vec![],
+            "2" => vec!["SessionStart".to_owned(), "UserPromptSubmit".to_owned()],
+            "3" => vec!["SessionStart".to_owned()],
+            "4" => vec!["UserPromptSubmit".to_owned()],
+            "5" => {
+                let raw = read_answer(reader, writer, "Event names: ")?;
+                if raw == "0" {
+                    continue;
+                }
+                let events: Option<Vec<_>> = raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .map(crate::capability::resolve_logical_event)
+                    .map(|e| e.map(str::to_owned))
+                    .collect();
+                match events {
+                    Some(v) if !v.is_empty() => v,
+                    _ => {
+                        write_error_line("Enter at least one supported hook event.");
+                        continue;
+                    }
+                }
+            }
+            _ => {
+                write_error_line("Enter 1 through 5, or 0 to cancel.");
+                continue;
+            }
+        };
+        return Ok(Some(events));
+    }
 }
 
 fn install_selected_hooks<R: BufRead, W: Write>(
@@ -401,31 +555,98 @@ fn install_selected_hooks<R: BufRead, W: Write>(
     tool_root: &Path,
     config_path: &Path,
     hooks: &[String],
-    no_install: bool,
+    preferences: InstallPreferences<'_>,
     backup_stamp: &str,
 ) -> Result<(), &'static str> {
-    let Some(clients) = prompt_clients(reader, writer)? else {
-        return Ok(());
+    let mut plans = Vec::new();
+    let per_hook = if hooks.len() <= 1 || !preferences.choose_events {
+        false
+    } else {
+        write_menu_line(
+            1,
+            "Shared targets and clients",
+            "(recommended events for each hook)",
+        );
+        write_menu_line(
+            2,
+            "Configure each hook separately",
+            "(events, clients, and projects)",
+        );
+        loop {
+            let choice = read_answer(
+                reader,
+                writer,
+                "Batch setup [1/2, default 1, 0 to cancel]: ",
+            )?;
+            match choice.as_str() {
+                "" | "1" => break false,
+                "2" => break true,
+                "0" => return Ok(()),
+                _ => write_error_line("Select 1 or 2."),
+            }
+        }
     };
-    let Some(targets) = prompt_project_roots(reader, writer, 1)? else {
-        return Ok(());
-    };
-    if no_install {
-        write_note_line("Dry run (-NoInstall): no files or settings were modified.");
+    if per_hook {
+        for name in hooks {
+            write_menu_title(name);
+            let Some(events) = prompt_install_events(reader, writer)? else {
+                return Ok(());
+            };
+            let Some(targets) = install_targets(reader, writer, preferences.shared)? else {
+                return Ok(());
+            };
+            plans.push((name, events, targets));
+        }
+    } else {
+        let events = if hooks.len() == 1 && preferences.choose_events {
+            let Some(events) = prompt_install_events(reader, writer)? else {
+                return Ok(());
+            };
+            events
+        } else {
+            Vec::new()
+        };
+        let Some(targets) = install_targets(reader, writer, preferences.shared)? else {
+            return Ok(());
+        };
+        plans.extend(
+            hooks
+                .iter()
+                .map(|name| (name, events.clone(), targets.clone())),
+        );
+    }
+    for (name, events, targets) in &plans {
+        write_field(
+            name,
+            &format!(
+                "events={}, clients={}, targets={}",
+                if events.is_empty() {
+                    "recommended".to_owned()
+                } else {
+                    events.join(",")
+                },
+                targets.clients.join(","),
+                targets.roots.join("; ")
+            ),
+        );
+    }
+    if preferences.no_install
+        || !read_yes_no(reader, writer, "Install these registrations now?", true)?
+    {
         return Ok(());
     }
 
     let mut ok_count = 0usize;
     let mut fail_count = 0usize;
-    for name in hooks {
-        for target in &targets {
+    for (name, events, targets) in plans {
+        for target in &targets.roots {
             let report = install_hook(&InstallRequest {
                 tool_root: tool_root.to_path_buf(),
                 hook_name: name.to_owned(),
                 scope: "project".to_owned(),
                 target_project: target.clone(),
-                events: Vec::new(),
-                clients: clients.clone(),
+                events: events.clone(),
+                clients: targets.clients.clone(),
                 timeout: None,
                 profile: String::new(),
                 config_path: config_path.to_string_lossy().into_owned(),

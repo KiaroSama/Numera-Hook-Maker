@@ -4,6 +4,7 @@ pub mod create_hook;
 pub mod flows;
 pub mod presentation;
 pub mod relocate_flow;
+mod sync_group_plan;
 
 use crate::audit::ManagementAuditSession;
 use crate::wizard::create_hook::{

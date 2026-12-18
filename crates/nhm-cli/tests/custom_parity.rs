@@ -199,7 +199,7 @@ fn wizard_keeps_saved_custom_rows_after_fixed_management_numbers() {
         .spawn()
         .unwrap();
     let input = format!(
-        "1\n2\n1\nTeam note\nUse Persian.\nn\n1\n1\n38\n2\n{}\ndone\n0\n",
+        "1\n2\n1\nTeam note\nUse Persian.\nn\n1\n1\n38\n1\n2\n{}\ndone\ny\n0\n",
         project.display()
     );
     child
@@ -213,4 +213,91 @@ fn wizard_keeps_saved_custom_rows_after_fixed_management_numbers() {
     assert!(root.join("state/custom-hooks/team-note.json").is_file());
     let settings = std::fs::read_to_string(project.join(".claude/settings.local.json")).unwrap();
     assert!(settings.contains("custom-team-note"));
+}
+
+#[test]
+fn interactive_batch_supports_per_hook_events_clients_and_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let first = root.join("first");
+    let second = root.join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_numera-hook-maker"))
+        .args(["wizard", "--tool-root"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = format!(
+        "1\n1\n3,4\n2\n3\n2\n{}\ndone\n5\nUserPromptSubmit\n3\n{}\ndone\ny\n0\n",
+        first.display(),
+        second.display()
+    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let first_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(first.join(".claude/settings.local.json")).unwrap())
+            .unwrap();
+    let second_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(second.join(".codex/hooks.json")).unwrap()).unwrap();
+    assert!(first_doc["hooks"]["SessionStart"].is_array());
+    assert!(first_doc["hooks"]["Stop"].is_null());
+    assert!(second_doc["hooks"]["UserPromptSubmit"].is_array());
+    assert!(!first.join(".codex/hooks.json").exists());
+    assert!(!second.join(".claude/settings.local.json").exists());
+}
+
+#[test]
+fn sync_group_merges_overlaps_with_consent_and_preserves_disabled_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let a = root.join("a");
+    let b = root.join("b");
+    let c = root.join("c");
+    for d in [&a, &b, &c] {
+        std::fs::create_dir(d).unwrap();
+    }
+    let config = root.join("sync-hooks.json");
+    std::fs::write(&config, serde_json::json!({"version":2,"profiles":[{"id":"retained","name":"Earlier group","routes":[{"id":"old-disabled","enabled":false,"source":{"root":a},"destination":{"root":b}},{"id":"reverse","enabled":true,"source":{"root":b},"destination":{"root":a}}]}]}).to_string()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_numera-hook-maker"))
+        .args(["wizard", "--tool-root"])
+        .arg(root)
+        .arg("--config-path")
+        .arg(&config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = format!(
+        "1\n1\n2\nExpanded\n{}\n{}\ndone\n2\ny\ny\n0\n",
+        b.display(),
+        c.display()
+    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+    let profiles = json["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0]["id"], "retained");
+    let routes = profiles[0]["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 6);
+    assert!(
+        routes
+            .iter()
+            .any(|r| r["id"] == "old-disabled" && r["enabled"] == false)
+    );
+    assert!(c.join(".ai").is_dir());
 }
