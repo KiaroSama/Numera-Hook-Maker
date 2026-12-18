@@ -1,16 +1,15 @@
 //! High-speed parallel fleet evaluation and updater powered by `rayon`.
 
-use crate::catalog::{effective_timeout_seconds, find_catalog_entry};
 use crate::installer::bridges::sync_project_upstream_bridges;
 use crate::installer::evaluate::{
     RecordEvaluation, RecordUpdateState, evaluate_record_update_state,
 };
-use crate::installer::install::{InstallRequest, install_hook};
+use crate::installer::repair::repair_client_bindings;
 use crate::installer::settings::{migrate_project_legacy_hook_env, resolve_binary_command_path};
 use crate::registry::model::{InstallRecord, RegistryRecord};
 use crate::registry::storage::{read_install_registry, save_install_registry};
 use crate::relocate::rebase_legacy_paths;
-use crate::results::OverallResult;
+use crate::results::{ComponentStatus, OverallResult};
 use chrono::Utc;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashSet};
@@ -100,10 +99,8 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
                 claude_project_roots.insert(item.record.target_project_root.clone());
             }
         }
-        if matches!(
-            item.eval.state,
-            RecordUpdateState::Stale | RecordUpdateState::PendingMigration
-        ) {
+        // Bridge-only drift is fixed by the project bridge pass below.
+        if !item.eval.clients_to_repair.is_empty() {
             let group_key = if item.record.scope == "global" {
                 "global".to_owned()
             } else {
@@ -129,50 +126,40 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
 
             for mut item in group {
                 rebase_legacy_paths(&mut item.record, tool_root, &cfg_path_ref);
-                let entry = find_catalog_entry(&item.record.friendly_name);
-                let events = item.eval.migrated_events.unwrap_or_else(|| {
-                    item.record
-                        .clients
-                        .values()
-                        .flatten()
-                        .find_map(|s| (!s.events.is_empty()).then(|| s.events.clone()))
-                        .unwrap_or_default()
-                });
-                let max_to = item
-                    .record
-                    .clients
-                    .values()
-                    .flatten()
-                    .map(|s| s.timeout)
-                    .max();
-                let clients = item.record.installed_client_names();
-                let req = InstallRequest {
-                    tool_root: tool_root.to_path_buf(),
-                    hook_name: item.record.friendly_name.clone(),
-                    scope: item.record.scope.clone(),
-                    target_project: item.record.target_project_root.clone(),
-                    events,
-                    clients,
-                    timeout: Some(effective_timeout_seconds(entry, max_to)),
-                    profile: item.record.profile.clone(),
-                    config_path: item.record.config_path.clone(),
-                    result_path: None,
-                    batch_backup_stamp: stamp.clone(),
-                    skip_registry_write: true,
-                };
-                let report = install_hook(&req);
+                let report = repair_client_bindings(
+                    tool_root,
+                    &item.record,
+                    &item.eval,
+                    &item.eval.clients_to_repair,
+                    &stamp,
+                    true,
+                );
+                let component_errors: Vec<_> = report
+                    .acc
+                    .entries()
+                    .iter()
+                    .filter(|outcome| outcome.status == ComponentStatus::Failed)
+                    .map(|outcome| format!("{}: {}", outcome.component, outcome.message))
+                    .collect();
                 if report.overall != OverallResult::Failed
                     && let Some(new_rec) = report.record
                 {
                     ok_count += 1;
                     updated_recs.push(new_rec);
-                } else {
+                }
+                if report.overall == OverallResult::Failed || !component_errors.is_empty() {
                     fail_count += 1;
                     errs.push(format!(
                         "{} ({}): {}",
                         item.record.friendly_name,
                         item.record.target_project_root,
-                        report.error.unwrap_or_else(|| "update failed".to_owned())
+                        report.error.unwrap_or_else(|| {
+                            if component_errors.is_empty() {
+                                "update failed".to_owned()
+                            } else {
+                                component_errors.join("; ")
+                            }
+                        })
                     ));
                 }
             }

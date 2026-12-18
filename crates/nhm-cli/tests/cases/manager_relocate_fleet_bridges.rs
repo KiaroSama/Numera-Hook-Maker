@@ -297,3 +297,156 @@ fn parallel_fleet_update_and_upstream_bridges_execute_hooks_end_to_end() {
     assert_eq!(oc_out.code, 0, "stderr: {}", oc_out.stderr);
     assert!(oc_out.stdout.contains("mergedContext") || oc_out.stdout.contains("DONE:"));
 }
+
+fn assert_fleet_preserves_each_client(claude_events: &[&str], expected: &[&str], migration: bool) {
+    let env = IsolatedEnv::new();
+    let run = |apply| {
+        let mut args = vec![
+            "update-fleet",
+            "--json",
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+        ];
+        if apply {
+            args.push("--apply");
+        }
+        let out = env.run(&args, "", None);
+        assert_eq!(out.code, 0, "{}\n{}", out.stdout, out.stderr);
+        out.stdout_json().expect("fleet JSON")
+    };
+    let install = |client: &str, events: &[&str], timeout| {
+        let out = install_hook(&InstallRequest {
+            tool_root: env.tool_root.clone(),
+            hook_name: "Rules-Check".to_owned(),
+            scope: "project".to_owned(),
+            target_project: env.project.to_string_lossy().into_owned(),
+            events: events.iter().map(|event| (*event).to_owned()).collect(),
+            clients: vec![client.to_owned()],
+            timeout: Some(timeout),
+            profile: "fleet-fixture".to_owned(),
+            config_path: String::new(),
+            result_path: None,
+            batch_backup_stamp: String::new(),
+            skip_registry_write: false,
+        });
+        assert_eq!(out.overall, OverallResult::Ok, "{out:?}");
+        out.record.unwrap()
+    };
+    install("claude", claude_events, 60);
+    let id = install("codex", &["Stop"], 90).id;
+    let read = || {
+        let reg = read_install_registry(&env.tool_root);
+        assert_eq!(reg.installs.len(), 1);
+        reg.installs[0].as_managed().unwrap().clone()
+    };
+    let before = read();
+    let claude_path = &before.clients["claude"].as_ref().unwrap().settings_path;
+    let codex = before.clients["codex"].as_ref().unwrap();
+    let codex_bytes = fs::read(&codex.settings_path).unwrap();
+    if !migration {
+        let mut claude_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(claude_path).unwrap()).unwrap();
+        claude_json["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SessionStart");
+        fs::write(claude_path, serde_json::to_vec(&claude_json).unwrap()).unwrap();
+    }
+    let claude_stale = fs::read(claude_path).unwrap();
+    let preview = run(false);
+    assert_eq!(
+        preview[if migration {
+            "pendingMigration"
+        } else {
+            "stale"
+        }],
+        1
+    );
+    assert_eq!(preview["updated"], 0);
+    assert_eq!(fs::read(claude_path).unwrap(), claude_stale);
+    assert_eq!(read(), before);
+
+    let result = run(true);
+    assert_eq!(result["updated"], 1, "{result}");
+    assert_eq!(result["failed"], 0, "{result}");
+    let after = read();
+    assert_eq!(after.id, id);
+    assert_eq!(after.scope, before.scope);
+    assert_eq!(after.profile, "fleet-fixture");
+    let claude = after.clients["claude"].as_ref().unwrap();
+    assert_eq!(
+        claude.events, expected,
+        "preserve only this client's event selection"
+    );
+    assert_eq!(
+        claude.timeout, 60,
+        "preserve the repaired client's own timeout"
+    );
+    assert_eq!(&after.clients["codex"], &before.clients["codex"]);
+    assert_eq!(fs::read(&codex.settings_path).unwrap(), codex_bytes);
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(claude_path).unwrap()).unwrap();
+    for event in expected {
+        assert_eq!(
+            doc["hooks"][*event][0]["hooks"][0]["timeout"], 60,
+            "{event}"
+        );
+    }
+    assert_eq!(run(false)["current"], 1);
+    assert_eq!(run(true)["updated"], 0, "second apply must not reinstall");
+}
+
+#[test]
+fn fleet_repairs_only_drifted_client_with_its_own_events_and_timeout() {
+    assert_fleet_preserves_each_client(&["SessionStart"], &["SessionStart"], false);
+}
+
+#[test]
+fn fleet_migrates_retired_default_only_for_the_matching_client() {
+    assert_fleet_preserves_each_client(
+        &["SessionStart", "UserPromptSubmit"],
+        &["SessionStart", "UserPromptSubmit", "Stop", "SubagentStop"],
+        true,
+    );
+}
+
+#[test]
+fn fleet_repairs_a_missing_bridge_without_reinstalling_clients() {
+    let env = IsolatedEnv::new();
+    let report = install_hook(&InstallRequest {
+        tool_root: env.tool_root.clone(),
+        hook_name: "Rules-Check".to_owned(),
+        scope: "project".to_owned(),
+        target_project: env.project.to_string_lossy().into_owned(),
+        events: vec!["Stop".to_owned()],
+        clients: vec!["claude".to_owned(), "codex".to_owned()],
+        timeout: Some(60),
+        profile: String::new(),
+        config_path: String::new(),
+        result_path: None,
+        batch_backup_stamp: String::new(),
+        skip_registry_write: false,
+    });
+    assert_eq!(report.overall, OverallResult::Ok, "{report:?}");
+    let before = read_install_registry(&env.tool_root).installs;
+    let bridge = env.project.join(".agents/hooks.json");
+    fs::remove_file(&bridge).unwrap();
+    let out = env.run(
+        &[
+            "update-fleet",
+            "--json",
+            "--apply",
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+        ],
+        "",
+        None,
+    );
+    assert_eq!(out.code, 0, "{}\n{}", out.stdout, out.stderr);
+    let summary = out.stdout_json().unwrap();
+    assert_eq!(summary["stale"], 1);
+    assert_eq!(summary["bridgesSynced"], 1);
+    assert_eq!(summary["updated"], 0, "no managed client needed reinstall");
+    assert_eq!(summary["failed"], 0);
+    assert!(bridge.is_file());
+    assert_eq!(read_install_registry(&env.tool_root).installs, before);
+}

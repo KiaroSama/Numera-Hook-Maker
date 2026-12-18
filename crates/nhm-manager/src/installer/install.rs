@@ -1,7 +1,9 @@
 //! Hook installation orchestrator (`Install-Hook` Rust equivalent).
 
 use crate::audit::ManagementAuditSession;
-use crate::capability::{get_client_capability, resolve_event_plan, resolve_logical_event};
+use crate::capability::{
+    ClientEventPlan, get_client_capability, resolve_event_plan, resolve_logical_event,
+};
 use crate::catalog::{effective_timeout_seconds, find_catalog_entry};
 use crate::installer::bridges::sync_project_upstream_bridges;
 use crate::installer::native_git::install_ignore_pre_push;
@@ -50,6 +52,57 @@ pub struct InstallReport {
 
 /// Installs one built-in hook for a project or global scope using the single Rust binary.
 pub fn install_hook(req: &InstallRequest) -> InstallReport {
+    install_hook_inner(req, None)
+}
+
+pub(crate) struct ClientRepairBinding<'a> {
+    pub events: &'a [String],
+    pub timeout: u64,
+}
+
+pub(crate) fn install_hook_for_repair(
+    req: &InstallRequest,
+    bindings: &BTreeMap<&str, ClientRepairBinding<'_>>,
+) -> InstallReport {
+    install_hook_inner(req, Some(bindings))
+}
+
+fn canonicalize_events(events: &[String]) -> Result<Vec<String>, String> {
+    let mut canonical = Vec::new();
+    for event in events {
+        let canon = resolve_logical_event(event)
+            .ok_or_else(|| format!("Unsupported logical event '{event}'."))?;
+        if !canonical.iter().any(|name| name == canon) {
+            canonical.push(canon.to_owned());
+        }
+    }
+    Ok(canonical)
+}
+
+fn resolve_client_plans(
+    shared_events: &[String],
+    client_ids: &[String],
+    bindings: Option<&BTreeMap<&str, ClientRepairBinding<'_>>>,
+) -> Result<Vec<ClientEventPlan>, String> {
+    let Some(bindings) = bindings else {
+        return resolve_event_plan(shared_events, client_ids).map(|p| p.per_client);
+    };
+    let mut plans = Vec::with_capacity(client_ids.len());
+    for id in client_ids {
+        let binding = bindings
+            .get(id.as_str())
+            .ok_or_else(|| format!("No saved event and timeout binding for '{id}'."))?;
+        let events = canonicalize_events(binding.events)?;
+        let plan = resolve_event_plan(&events, std::slice::from_ref(id))?;
+        plans.extend(plan.per_client);
+    }
+    Ok(plans)
+}
+
+fn install_hook_inner(
+    req: &InstallRequest,
+    bindings: Option<&BTreeMap<&str, ClientRepairBinding<'_>>>,
+) -> InstallReport {
     let mut acc = ResultAccumulator::default();
     let mut messages = Vec::new();
     let mut audit = ManagementAuditSession::start(&req.tool_root, "Install-Hook", None);
@@ -142,10 +195,9 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
         req.events.clone()
     };
 
-    let mut canonical_events = Vec::new();
-    for ev in &raw_events {
-        let Some(canon) = resolve_logical_event(ev) else {
-            let msg = format!("Unsupported logical event '{ev}'.");
+    let canonical_events = match canonicalize_events(&raw_events) {
+        Ok(events) => events,
+        Err(msg) => {
             acc.set("validation", ComponentStatus::Failed, "invalidEvent", &msg);
             let overall = acc.write_to_path(req.result_path.as_deref());
             return InstallReport {
@@ -155,13 +207,10 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
                 messages,
                 error: Some(msg),
             };
-        };
-        if !canonical_events.iter().any(|x| x == canon) {
-            canonical_events.push(canon.to_owned());
         }
-    }
+    };
 
-    let event_plan = match resolve_event_plan(&canonical_events, &client_ids) {
+    let event_plan = match resolve_client_plans(&canonical_events, &client_ids, bindings) {
         Ok(p) => p,
         Err(err) => {
             acc.set("validation", ComponentStatus::Failed, "invalidPlan", &err);
@@ -189,13 +238,17 @@ pub fn install_hook(req: &InstallRequest) -> InstallReport {
             .iter()
             .find_map(|c| r.clients.get(c).and_then(|o| o.as_ref()).map(|s| s.timeout))
     });
-    let effective_timeout = effective_timeout_seconds(entry, req.timeout.or(prev_timeout));
+    let shared_timeout = req.timeout.or(prev_timeout);
     let binary_path = resolve_binary_command_path(Some(&req.tool_root));
 
     let mut subrecords: BTreeMap<String, Option<ClientSubrecord>> = BTreeMap::new();
     let now_utc = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
 
-    for plan in &event_plan.per_client {
+    for plan in &event_plan {
+        let timeout = bindings
+            .and_then(|b| b.get(plan.client_id.as_str()))
+            .map_or(shared_timeout, |b| Some(b.timeout));
+        let effective_timeout = effective_timeout_seconds(entry, timeout);
         let Some(settings_str) =
             get_canonical_client_settings_path(&plan.client_id, &scope, &project_root)
         else {
