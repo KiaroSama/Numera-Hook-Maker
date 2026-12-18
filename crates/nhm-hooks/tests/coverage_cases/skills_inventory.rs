@@ -27,10 +27,20 @@ fn manifest(path: &Path, name: &str) {
 fn observed_installations_round_trip_and_changed_plugin_content_invalidates_index() {
     let dir = tempdir().unwrap();
     let codex = dir.path().join("codex");
-    let cache = codex.join("plugins/cache");
-    let primary = cache.join("official/reporting/1.2/skills/report");
-    let inactive = cache.join("official/paused/1.2/skills/paused");
-    let manual = codex.join("skills/local");
+    let cache = codex.join("plugins").join("cache");
+    let primary = cache
+        .join("official")
+        .join("reporting")
+        .join("1.2")
+        .join("skills")
+        .join("report");
+    let inactive = cache
+        .join("official")
+        .join("paused")
+        .join("1.2")
+        .join("skills")
+        .join("paused");
+    let manual = codex.join("skills").join("local");
     let shared = dir.path().join("shared");
     let library = dir.path().join("library");
     let state = dir.path().join("state");
@@ -40,11 +50,11 @@ fn observed_installations_round_trip_and_changed_plugin_content_invalidates_inde
     manifest(&inactive, "paused");
     manifest(&manual, "local");
     write(
-        &manual.join("agents/openai.yaml"),
+        &manual.join("agents").join("openai.yaml"),
         "allow_implicit_invocation: false\n",
     );
     manifest(&shared.join("reference"), "reference");
-    manifest(&library.join("templates/archive"), "archive");
+    manifest(&library.join("templates").join("archive"), "archive");
     write(
         &config_file,
         "[plugins.\"reporting@official\"]\nenabled=true\n[plugins.\"paused@official\"]\nenabled=false\n",
@@ -78,11 +88,27 @@ fn observed_installations_round_trip_and_changed_plugin_content_invalidates_inde
     assert_eq!(first.library.len(), 1);
     assert_eq!(first.library[0].name, "archive");
     assert_eq!(first.library[0].description, "Report summarize");
-    assert_eq!(first.plugin.len(), 4);
+    let mut names: Vec<_> = first
+        .plugin
+        .iter()
+        .map(|skill| skill.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["local", "paused", "reference", "report"],
+        "unexpected inventory rows: {:?}",
+        first
+            .plugin
+            .iter()
+            .map(|skill| (&skill.name, &skill.source, &skill.status, &skill.path))
+            .collect::<Vec<_>>(),
+    );
     let skill = |name| first.plugin.iter().find(|s| s.name == name).unwrap();
     assert_eq!(skill("report").source, "codex-plugin");
     assert_eq!(skill("report").definition_hash.len(), 64);
     assert!(test_skill_candidate(skill("report")));
+    assert_eq!(skill("paused").status, "disabled");
     assert!(!test_skill_candidate(skill("paused")));
     assert_eq!(skill("local").explicit, "1");
     assert!(!test_skill_candidate(skill("local")));

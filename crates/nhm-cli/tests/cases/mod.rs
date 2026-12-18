@@ -1,3 +1,4 @@
+mod coverage_git_sync_dispatch;
 mod coverage_large_file;
 mod coverage_test_plan;
 mod hooks_ci_status_v106;
