@@ -688,3 +688,7 @@ fn walk_tree_into(
     }
     Some(())
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/git_ro.rs"]
+mod coverage_tests;

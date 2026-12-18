@@ -689,3 +689,7 @@ mod tests {
         assert!(outcome.message.contains("record-invalid"));
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/review.rs"]
+mod coverage_review_tests;

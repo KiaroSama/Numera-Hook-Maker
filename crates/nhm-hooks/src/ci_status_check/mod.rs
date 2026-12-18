@@ -17,6 +17,9 @@ pub mod workload;
 pub mod workload_eval;
 
 #[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_status.rs"]
+mod coverage_tests;
+#[cfg(test)]
 mod tests;
 
 use std::fs;

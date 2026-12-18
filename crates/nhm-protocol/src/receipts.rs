@@ -770,3 +770,7 @@ pub fn wait_stop_gate_receipts(
     }
     results
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/receipts.rs"]
+mod coverage_receipt_scope_tests;

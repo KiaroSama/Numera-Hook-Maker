@@ -1,0 +1,87 @@
+name: Coverage
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      require_target:
+        description: Fail unless workspace line coverage is strictly above 90 percent
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  line-coverage:
+    name: Rust line coverage (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+            floor_bps: 3422
+            sha256: d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482
+          - os: windows-2025
+            triple: x86_64-pc-windows-msvc
+            floor_bps: 0 # Report first; no verified Windows baseline yet.
+            sha256: 143edde62449357235268790a7a30577636d977100e37e5177b91ded2c84389f
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      NUMERA_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install pinned Rust and coverage tools
+        shell: bash
+        env:
+          TRIPLE: ${{ matrix.triple }}
+          TOOL_SHA256: ${{ matrix.sha256 }}
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools-preview
+          tool="cargo-llvm-cov-${TRIPLE}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$tool" \
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/$tool"
+          printf '%s  %s\n' "$TOOL_SHA256" "$tool" | sha256sum --check
+          mkdir -p .coverage-bin
+          tar -xzf "$tool" -C .coverage-bin
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cygpath -w "$PWD/.coverage-bin" >> "$GITHUB_PATH"
+          else
+            printf '%s\n' "$PWD/.coverage-bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Measure all workspace crates
+        shell: bash
+        run: |
+          cargo llvm-cov --version
+          cargo llvm-cov --locked --workspace --include-build-script --json --output-path coverage.json
+
+      - name: Publish coverage and enforce the measured floor
+        shell: bash
+        env:
+          REQUIRE_COVERAGE_TARGET: ${{ inputs.require_target || false }}
+          COVERAGE_FLOOR_BPS: ${{ matrix.floor_bps }}
+        run: python -I .github/scripts/check_line_coverage.py coverage.json
+
+      - name: Retain coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage-${{ matrix.triple }}-${{ env.NUMERA_SOURCE_REVISION }}
+          path: coverage.json
+          if-no-files-found: warn
+          retention-days: 14
