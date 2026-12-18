@@ -117,7 +117,8 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
         ended_utc: String::new(),
     };
 
-    let mut cmd = Command::new(&req.file_path);
+    let program = super::program::resolve(&req.file_path, &cwd_buf)?;
+    let mut cmd = Command::new(program);
     cmd.args(&req.arguments)
         .current_dir(&cwd_buf)
         .stdin(Stdio::null())

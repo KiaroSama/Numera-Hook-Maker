@@ -46,3 +46,15 @@ regression fixture now checks both JSON numbers and numeric strings while
 confirming that nonnumeric text still counts as missing. Relative project
 lookup already worked in the Rust baseline and is unchanged. This test uses
 synthetic records, not a live Claude transcript.
+
+### Guarded test launcher lookup
+
+Resolve an explicitly relative launcher under the guarded project first,
+then under the caller directory, as the legacy runner did. Missing explicit
+paths do not become bare PATH lookups. On Windows, search PATH using the
+startable native and batch extensions from PATHEXT, so the bare command can
+select a standard CMD launcher without generating custom shell command
+text. The named launcher, argument vector and receipt fingerprint do not
+change. Fixtures cover paths with spaces and non-ASCII text and a Windows
+CMD shim that returns a deliberate nonzero status. Process-tree cleanup
+and output-drain behavior are separate and unchanged.

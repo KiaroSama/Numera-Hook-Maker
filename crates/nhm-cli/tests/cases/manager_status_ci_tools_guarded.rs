@@ -283,3 +283,98 @@ fn report_cost_preserves_legacy_numeric_duration_strings() {
     assert_eq!(output["Rows"][0]["MedianMs"].as_f64(), Some(150.0));
     assert_eq!(output["Rows"][0]["NoDuration"], 1);
 }
+
+fn run_launcher_fixture(
+    env: &IsolatedEnv,
+    executable: &str,
+    caller: &std::path::Path,
+    extra: &std::collections::BTreeMap<&str, &str>,
+) -> crate::common::NhlOutput {
+    env.run_with_env(
+        &[
+            "run-tests-guarded",
+            "--file-path",
+            executable,
+            "--working-directory",
+            env.project.to_str().unwrap(),
+            "--result-path",
+            env.root.join("launcher.json").to_str().unwrap(),
+            "--timeout-seconds",
+            "6",
+        ],
+        "",
+        Some(caller),
+        extra,
+    )
+}
+
+fn write_test_launcher(path: &std::path::Path, marker: &str, code: i32) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if cfg!(windows) {
+        fs::write(
+            path,
+            format!("@echo off\r\necho {marker}\r\nexit /b {code}\r\n"),
+        )
+        .unwrap();
+    } else {
+        fs::write(
+            path,
+            format!("#!/bin/sh\nprintf '%s\\n' '{marker}'\nexit {code}\n"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn guarded_launcher_resolves_project_relative_path_then_caller() {
+    let env = IsolatedEnv::new();
+    let executable = if cfg!(windows) {
+        "tést dir/fixture.cmd"
+    } else {
+        "tést dir/fixture"
+    };
+    let project_tool = env.project.join(executable);
+    write_test_launcher(&project_tool, "project-target", 0);
+    write_test_launcher(&env.root.join(executable), "caller-target", 0);
+    let extra = std::collections::BTreeMap::new();
+
+    let result = run_launcher_fixture(&env, executable, &env.root, &extra);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert!(result.stdout.contains("project-target"));
+    fs::remove_file(project_tool).unwrap();
+
+    let result = run_launcher_fixture(&env, executable, &env.root, &extra);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert!(result.stdout.contains("caller-target"));
+}
+
+#[cfg(windows)]
+#[test]
+fn guarded_launcher_finds_bare_cmd_shim_and_preserves_receipt_exit() {
+    let env = IsolatedEnv::new();
+    let dir = env.root.join("fixture PATH with spaces");
+    write_test_launcher(&dir.join("nhm-fixture-shim.cmd"), "cmd-marker", 7);
+    let dirs = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let extra = std::collections::BTreeMap::from([
+        ("PATH", dirs.to_str().unwrap()),
+        ("PATHEXT", ".PS1;.EXE;.CMD"),
+    ]);
+
+    for executable in ["nhm-fixture-shim.cmd", "nhm-fixture-shim"] {
+        let result = run_launcher_fixture(&env, executable, &env.root, &extra);
+        assert_eq!(result.code, 7, "{}", result.stderr);
+        assert!(result.stdout.contains("cmd-marker"));
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(env.root.join("launcher.json")).unwrap()).unwrap();
+        assert_eq!(receipt["exitCode"], 7);
+        assert_eq!(receipt["overall"], "failed");
+    }
+}

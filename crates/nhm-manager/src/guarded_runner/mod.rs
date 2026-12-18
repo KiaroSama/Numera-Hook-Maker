@@ -1,5 +1,6 @@
 //! Bounded guarded test runner (`Run-Tests-Guarded` pure-Rust implementation).
 
+mod program;
 pub mod runner;
 pub mod state;
 pub mod timing;
