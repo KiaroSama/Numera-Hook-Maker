@@ -392,3 +392,107 @@ fn writing_voice_reloads_on_mixed_case_resume_and_compact_sources() {
         }
     }
 }
+
+struct SyncReviewFixture {
+    env: IsolatedEnv,
+    source: std::path::PathBuf,
+    destination: std::path::PathBuf,
+}
+
+impl SyncReviewFixture {
+    fn new(mode: &str) -> Self {
+        let env = IsolatedEnv::new();
+        let source_root = env.root.join("knowledge-source");
+        let destination_root = env.root.join("knowledge-destination");
+        let source = source_root.join(".ai");
+        let destination = destination_root.join(".ai");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        fs::create_dir_all(&env.tool_root).unwrap();
+        fs::write(
+            env.tool_root.join("sync-hooks.json"),
+            json!({
+                "defaults": { "initialSyncMode": mode },
+                "profiles": [{
+                    "id": "review-pair",
+                    "routes": [{
+                        "id": "source-to-destination",
+                        "source": { "root": source_root, "name": "Source" },
+                        "destination": { "root": destination_root, "name": "Destination" }
+                    }]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Self {
+            env,
+            source,
+            destination,
+        }
+    }
+
+    fn scan(&self, session: &str) -> String {
+        let payload = json!({
+            "session_id": session,
+            "cwd": self.destination.parent().unwrap(),
+            "hook_event_name": "SessionStart",
+            "source": "startup"
+        });
+        let result = self.env.run_with_env(
+            &[
+                "hook",
+                "Cross-Project-.ai-Knowledge-Sync",
+                "--client",
+                "claude",
+            ],
+            &payload.to_string(),
+            self.destination.parent(),
+            &std::collections::BTreeMap::from([(
+                "HOOKMAKER_ROOT",
+                self.env.tool_root.to_str().unwrap(),
+            )]),
+        );
+        assert_eq!(result.code, 0, "{}", result.stderr);
+        result.stdout
+    }
+}
+
+#[test]
+fn sync_review_lists_a_bounded_batch_of_source_notes_without_copying_them() {
+    let fixture = SyncReviewFixture::new("review");
+    for i in 0..26 {
+        fs::write(
+            fixture.source.join(format!("note-{i:02}.md")),
+            format!("# Note {i}\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        fixture.source.join("not-markdown.txt"),
+        "not part of review",
+    )
+    .unwrap();
+    let notice = fixture.scan("first");
+    assert!(notice.contains("advisory"));
+    assert!(notice.contains("source-to-destination"));
+    assert!(notice.contains("note-00.md"));
+    assert!(notice.contains("note-23.md"));
+    assert!(!notice.contains("note-24.md"));
+    assert!(!notice.contains("not-markdown.txt"));
+    assert!(!fixture.destination.join("note-00.md").exists());
+    assert_eq!(
+        fs::read_to_string(fixture.source.join("note-00.md")).unwrap(),
+        "# Note 0\n"
+    );
+}
+
+#[test]
+fn sync_baseline_keeps_existing_notes_quiet_and_does_not_copy_them() {
+    let fixture = SyncReviewFixture::new("baseline");
+    let file = fixture.source.join("existing.md");
+    fs::write(&file, "# First edition\n").unwrap();
+    assert!(fixture.scan("baseline").trim().is_empty());
+    assert_eq!(fs::read_to_string(file).unwrap(), "# First edition\n");
+    assert!(!fixture.destination.join("existing.md").exists());
+}

@@ -409,3 +409,7 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
     });
     receipt.finish(out)
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/skills_inventory.rs"]
+mod coverage_inventory;

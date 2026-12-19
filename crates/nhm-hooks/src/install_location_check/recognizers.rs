@@ -602,3 +602,7 @@ pub fn get_install_findings(
 
     Vec::new()
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/install_recognition.rs"]
+mod coverage_recognizers;

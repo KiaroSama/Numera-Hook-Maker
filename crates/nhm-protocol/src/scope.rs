@@ -654,3 +654,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/scope.rs"]
+mod coverage_walk_tests;

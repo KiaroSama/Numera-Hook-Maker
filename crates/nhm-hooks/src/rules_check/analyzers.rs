@@ -424,3 +424,7 @@ pub(super) fn should_report_closing(
         Err(_) => false,
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/rules_advisories.rs"]
+mod coverage_advisories;

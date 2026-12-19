@@ -579,3 +579,7 @@ fn set_generation_receipt_snapshot(
         Err(reason) => (false, false, vec![reason]),
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/summary_generation.rs"]
+mod summary_generation_coverage;

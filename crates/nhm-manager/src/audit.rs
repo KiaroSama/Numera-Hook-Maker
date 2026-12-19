@@ -244,3 +244,7 @@ mod tests {
         assert!(!cleaned.contains("user:pass"));
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/management_audit.rs"]
+mod management_audit_coverage;

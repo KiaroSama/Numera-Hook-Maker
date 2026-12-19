@@ -1,0 +1,150 @@
+use super::*;
+
+#[test]
+fn does_not_treat_pip_options_or_comments_as_dependencies() {
+    for s in [
+        "",
+        " # notes",
+        "-r requirements-base.txt",
+        "-e ./sample",
+        "@invalid",
+    ] {
+        assert_eq!(get_requirement_name(s), "", "{s}");
+    }
+    for (name, expected) in [
+        (
+            "My_Package[fast]>=1.2 ; python_version >= '3.10'",
+            "my-package",
+        ),
+        (
+            "Some...Package @ https://example.invalid/package.zip",
+            "some-package",
+        ),
+        ("HeLLo__World==1 # pin", "hello-world"),
+    ] {
+        assert_eq!(get_requirement_name(name), expected);
+    }
+}
+
+#[test]
+fn gathers_declared_packages_and_marks_unreadable_manifests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("requirements-dev.txt"),
+        "Proto_Name==1\n# comment\n--index-url ignored\n",
+    )
+    .unwrap();
+    fs::write(root.join("requirements-invalid.txt"), [0xff]).unwrap();
+    fs::write(
+        root.join("requirements-over.txt"),
+        "x".repeat(MAX_MANIFEST_BYTES as usize + 1),
+    )
+    .unwrap();
+    fs::write(
+        root.join("Pipfile"),
+        "[packages]\nFlask = \"*\"\nPython = \"3.11\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("setup.cfg"),
+        "[options]\ninstall_requires=\n click\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("pyproject.toml"),
+        r#"[project]
+dependencies = [
+  "Widget_Plus>=1",
+]
+[project.optional-dependencies]
+tests = ["PyTest"]
+[tool.poetry.group.tiny.dependencies]
+Tiny_Helper = { path = "../tiny" }
+python = "^3.11"
+"#,
+    )
+    .unwrap();
+    let (names, mut issues) = get_declared_python_packages(root);
+    for expected in [
+        "proto-name",
+        "flask",
+        "click",
+        "widget-plus",
+        "pytest",
+        "tiny-helper",
+    ] {
+        assert!(names.contains(expected), "{expected}: {names:?}");
+    }
+    assert!(!names.contains("python"));
+    issues.sort();
+    assert_eq!(
+        issues,
+        ["requirements-invalid.txt", "requirements-over.txt"]
+    );
+
+    fs::write(root.join("setup.cfg"), "[options]\n").unwrap();
+    fs::write(root.join("pyproject.toml"), "[project]\nname = 'fixture'\n").unwrap();
+    let (_, issues) = get_declared_python_packages(root);
+    assert!(issues.contains(&"setup.cfg".to_owned()));
+    assert!(issues.contains(&"pyproject.toml".to_owned()));
+}
+
+#[test]
+fn resolves_a_declared_venv_before_the_configured_interpreter() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = root.join("custom-python");
+    fs::write(&fake, "").unwrap();
+    let venv = root.join(".venv");
+    let primary = venv.join("bin").join("python3");
+    fs::create_dir_all(primary.parent().unwrap()).unwrap();
+    fs::write(&primary, "").unwrap();
+    let config = HashMap::from([(
+        "PYTHON_EXECUTABLE".to_owned(),
+        fake.to_string_lossy().to_string(),
+    )]);
+    assert_eq!(find_project_python(root, &config), Some(fake));
+    fs::write(venv.join("pyvenv.cfg"), "home = fixture").unwrap();
+    assert_eq!(find_project_python(root, &config), Some(primary));
+    assert!(find_project_python(root, &HashMap::new()).is_some());
+    assert_eq!(
+        find_project_python(&root.join("missing"), &HashMap::new()),
+        None
+    );
+    assert!(
+        expand_python_closure(root, &HashSet::new())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        expand_python_closure(
+            &root.join("missing"),
+            &HashSet::from(["example".to_owned()])
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn classifies_update_risk_and_loads_only_complete_cache_headers() {
+    for (from, to, expected) in [
+        ("v1.2.3", "2.0.0", "major"),
+        ("1.2.3", "1.3.0", "minor"),
+        ("1.2.3", "1.2.4+local", "patch"),
+        ("1.2.3", "1.2.3", "unknown"),
+        ("1.2.3", "2.0.0-rc1", "prerelease"),
+    ] {
+        assert_eq!(update_classification(from, to), expected);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("dependency.cache");
+    assert!(read_cached_state(&file).is_none());
+    fs::write(&file, "digest\n2026-01-03T11:00:00Z\n").unwrap();
+    assert!(read_cached_state(&file).is_none());
+    fs::write(&file, " digest \n 2026-01-03T11:00:00Z \nfirst\nsecond\n").unwrap();
+    let report = read_cached_state(&file).unwrap();
+    assert_eq!(report.fingerprint, "digest");
+    assert_eq!(report.checked_iso, "2026-01-03T11:00:00Z");
+    assert_eq!(report.report, "first\nsecond");
+}

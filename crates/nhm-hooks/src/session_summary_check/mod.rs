@@ -240,3 +240,7 @@ mod tests {
         assert!(test_generation_key_shape(&json!({"taskId": "bad id!", "actor": "main"})).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/generation_document.rs"]
+mod coverage_generation_document;

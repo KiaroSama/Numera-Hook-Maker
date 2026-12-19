@@ -211,3 +211,258 @@ fn speckit_bom_checklist_counts_first_unchecked_task() {
     assert!(report.contains("specs/chosen"), "{report}");
     assert!(report.contains("1 unchecked"), "{report}");
 }
+
+#[test]
+fn dependency_advisory_reports_offline_findings_and_tracks_the_manifest_revision() {
+    let env = IsolatedEnv::new();
+    let workflow_dir = env.project.join(".github").join("workflows");
+    std::fs::create_dir_all(&workflow_dir).unwrap();
+    std::fs::write(
+        workflow_dir.join("build.yml"),
+        "steps:\n  - uses: actions/checkout@v2\n  - uses: actions/setup-node@v4\n",
+    )
+    .unwrap();
+    std::fs::write(env.project.join(".nvmrc"), "v14.21.3\n").unwrap();
+    std::fs::write(env.project.join(".python-version"), "3.8.20\n").unwrap();
+    std::fs::write(
+        env.project.join("Dockerfile"),
+        "FROM ubuntu:18.04 AS old\nFROM debian:latest\nFROM ubuntu:24.04\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.project.join("Cargo.toml"),
+        "[package]\nname = \"offline-fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let run = |event, session, prompt| {
+        let payload = serde_json::json!({
+            "session_id": session, "cwd": env.project,
+            "hook_event_name": event, "prompt": prompt,
+        });
+        let result = env.run(
+            &["hook", "Dependency-Version-Check", "--client", "claude"],
+            &payload.to_string(),
+            None,
+        );
+        assert_eq!(result.code, 0, "{}", result.stderr);
+        result.stdout
+    };
+    let report = run("SessionStart", "offline-dependency", "");
+    for item in [
+        "actions/checkout@v2 old major",
+        "Node 14.21.3",
+        "Python 3.8",
+        "ubuntu:18.04 known end-of-life",
+        "debian:latest floating",
+        "cargo UNCHECKED",
+    ] {
+        assert!(report.contains(item), "{item}: {report}");
+    }
+    assert!(!report.contains("actions/setup-node@v4"));
+    assert!(!report.contains("ubuntu:24.04"));
+    assert!(run("SessionStart", "fresh-session", "").contains("actions/checkout@v2 old major"));
+    let closing = run("Stop", "offline-dependency", "");
+    assert!(
+        closing.contains("earlier findings need decisions"),
+        "{closing}"
+    );
+    assert!(closing.contains("explicit retain reason"));
+    assert!(!run("Stop", "offline-dependency", "").contains("earlier findings need decisions"));
+    assert!(
+        run(
+            "UserPromptSubmit",
+            "offline-dependency",
+            "Upgrade the dependency"
+        )
+        .contains("BEFORE dependency/runtime/tool/Action/image changes")
+    );
+
+    std::fs::write(env.project.join(".nvmrc"), "v22.0.0\n").unwrap();
+    assert!(!run("Stop", "second-session", "").contains("earlier findings need decisions"));
+    let refreshed = run("SessionStart", "second-session", "");
+    assert!(refreshed.contains("Python 3.8"));
+    assert!(!refreshed.contains("Node 14.21.3"));
+}
+
+fn run_rules(env: &IsolatedEnv, client: &str, input: serde_json::Value) -> String {
+    let output = env.run(
+        &["hook", "Rules-Check", "--client", client],
+        &input.to_string(),
+        None,
+    );
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    output.stdout
+}
+
+#[test]
+fn rules_inventory_reports_changes_and_selects_the_active_client_policy() {
+    let env = IsolatedEnv::new();
+    let rules = env.project.join(".claude/rules");
+    let global_rules = env.home_dir.join(".claude/rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::create_dir_all(&global_rules).unwrap();
+    fs::write(global_rules.join("readme-policy (1).md"), "# Old copy\n").unwrap();
+    fs::write(rules.join("styles.md"), "# Style\n").unwrap();
+    fs::write(rules.join("retired.md"), "# Retired\n").unwrap();
+    fs::write(rules.join("ignored.txt"), "Not a rule\n").unwrap();
+    let session_start = json!({
+        "session_id": "rules-inventory",
+        "cwd": env.project,
+        "hook_event_name": "SessionStart"
+    });
+    let first = run_rules(&env, "claude", session_start.clone());
+    assert!(first.contains("first check"), "{first}");
+    assert!(first.contains("load ONLY skill-policy.md"), "{first}");
+    assert!(first.contains("NOT canonical"), "{first}");
+    assert!(first.contains("readme-policy (1).md"), "{first}");
+    assert!(!first.contains("ignored.txt"), "{first}");
+    assert!(!run_rules(&env, "claude", session_start.clone()).contains("RULES CHECK"));
+
+    fs::write(rules.join("styles.md"), "# Updated style guide\n").unwrap();
+    fs::write(rules.join("new.md"), "# Current\n").unwrap();
+    fs::remove_file(rules.join("retired.md")).unwrap();
+    let changed = run_rules(&env, "claude", session_start.clone());
+    let report: serde_json::Value = serde_json::from_str(&changed).unwrap();
+    let context = report["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("rules inventory context");
+    for (marker, file) in [
+        ("NEW", "new.md"),
+        ("CHANGED", "styles.md"),
+        ("REMOVED", "retired.md"),
+    ] {
+        let expected = format!("- {marker}: ");
+        assert!(
+            context
+                .lines()
+                .any(|line| line.starts_with(&expected) && line.contains(file)),
+            "{expected}{file}: {changed}",
+        );
+    }
+    assert!(changed.contains("Route complete registry"), "{changed}");
+
+    let codex_rules = env.project.join(".codex/rules");
+    fs::create_dir_all(&codex_rules).unwrap();
+    fs::write(codex_rules.join("codex-only.md"), "# Codex\n").unwrap();
+    let codex = run_rules(&env, "codex", session_start);
+    assert!(
+        codex.contains("load ONLY skill-policy-codex-optimized.md"),
+        "{codex}"
+    );
+    assert!(!codex.contains("readme-policy (1).md"), "{codex}");
+}
+
+#[test]
+fn rules_language_and_bot_advice_repeats_only_for_new_context() {
+    let env = IsolatedEnv::new();
+    let rules = env.project.join(".claude/rules");
+    fs::create_dir_all(&rules).unwrap();
+    let policy = rules.join("global-architecture-rules.md");
+    fs::write(&policy, "# Policy\n").unwrap();
+    let run = |session| {
+        run_rules(
+            &env,
+            "claude",
+            json!({
+                "session_id": session, "cwd": env.project,
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": "Choose a language for the Telegram bot."
+            }),
+        )
+    };
+    let first = run("rules-reminders");
+    assert!(first.contains("LANGUAGE: BEFORE selection"), "{first}");
+    assert!(first.contains("TELEGRAM BOT:"), "{first}");
+    let repeated = run("rules-reminders");
+    assert!(!repeated.contains("LANGUAGE: BEFORE selection"));
+    assert!(!repeated.contains("TELEGRAM BOT:"));
+    fs::write(&policy, "# Revised language guidance\n").unwrap();
+    let updated = run("rules-reminders");
+    assert!(updated.contains("LANGUAGE: BEFORE selection"), "{updated}");
+    assert!(!updated.contains("TELEGRAM BOT:"));
+    let fresh = run("new-rules-session");
+    assert!(fresh.contains("LANGUAGE: BEFORE selection"), "{fresh}");
+    assert!(fresh.contains("TELEGRAM BOT:"), "{fresh}");
+}
+
+#[test]
+fn rules_typescript_advice_distinguishes_source_from_generated_files() {
+    let env = IsolatedEnv::new();
+    let run = |file, session| {
+        run_rules(
+            &env,
+            "claude",
+            json!({
+                "session_id": session, "cwd": env.project,
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Write", "tool_input": {"file_path": file}
+            }),
+        )
+    };
+    const MARKER: &str = "TypeScript-First Development Policy";
+    assert!(!run("src/main.js", "no-manifest").contains(MARKER));
+    fs::write(env.project.join("package.json"), "{}\n").unwrap();
+    for file in [
+        "dist/render.js",
+        "src/view.generated.js",
+        "tool.config.js",
+        "src/main.ts",
+    ] {
+        assert!(!run(file, "rules-ts").contains(MARKER), "{file}");
+    }
+    let report = run("src/main.js", "rules-ts");
+    assert!(report.contains(MARKER), "{report}");
+    assert!(!run("src/other.js", "rules-ts").contains(MARKER));
+    assert!(run("src/other.js", "new-ts-session").contains(MARKER));
+}
+
+#[test]
+fn rules_workflow_reminders_are_distinct_and_once_per_session() {
+    let env = IsolatedEnv::new();
+    let rules = env.project.join(".claude/rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::write(rules.join("guide.md"), "# Guide\n").unwrap();
+    let run = |prompt, session| {
+        run_rules(
+            &env,
+            "claude",
+            json!({
+                "session_id": session, "cwd": env.project,
+                "hook_event_name": "UserPromptSubmit", "prompt": prompt,
+            }),
+        )
+    };
+    let debug = "::deep-debug Please investigate the incorrect heading.";
+    let closure = "::final-closure Please finish the formatting review.";
+    let first = run(debug, "rules-workflow");
+    assert!(first.contains("DEEP DEBUG: BLOCKED"), "{first}");
+    assert!(!first.contains("FINAL CLOSURE: BLOCKED"), "{first}");
+    assert!(!run(debug, "rules-workflow").contains("DEEP DEBUG: BLOCKED"));
+    let closing = run(closure, "rules-workflow");
+    assert!(closing.contains("FINAL CLOSURE: BLOCKED"), "{closing}");
+    assert!(!closing.contains("DEEP DEBUG: BLOCKED"), "{closing}");
+    assert!(!run(closure, "rules-workflow").contains("FINAL CLOSURE: BLOCKED"));
+    assert!(run(closure, "new-workflow-session").contains("FINAL CLOSURE: BLOCKED"));
+}
+
+#[test]
+fn rules_read_only_closing_reports_missing_confirmation_without_blocking() {
+    let env = IsolatedEnv::new();
+    let rules = env.project.join(".claude/rules");
+    fs::create_dir_all(&rules).unwrap();
+    fs::write(rules.join("guide.md"), "# Guide\n").unwrap();
+    let input = json!({
+        "session_id": "rules-read-only",
+        "cwd": env.project,
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "I summarized the guide without making edits."
+    });
+    let text = run_rules(&env, "claude", input.clone());
+    assert!(text.contains("no rule-compliance confirmation"), "{text}");
+    assert!(text.contains("Rules applied:"), "{text}");
+    let payload: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_ne!(payload["decision"], "block", "{payload}");
+    assert!(!run_rules(&env, "claude", input).contains("no rule-compliance confirmation"));
+}

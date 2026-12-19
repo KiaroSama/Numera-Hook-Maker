@@ -17,6 +17,9 @@ pub mod workload;
 pub mod workload_eval;
 
 #[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_status.rs"]
+mod coverage_tests;
+#[cfg(test)]
 mod tests;
 
 use std::fs;
@@ -553,3 +556,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     receipt.finish(silent_output(event_name, client))
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_wait_local.rs"]
+mod ci_wait_local;

@@ -386,3 +386,7 @@ mod tests {
         assert_eq!(read_answer(&mut r, &mut w, &prompt), Err("WIZ:EXIT"));
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/presentation.rs"]
+mod coverage_prompt_tests;

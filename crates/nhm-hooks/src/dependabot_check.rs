@@ -355,3 +355,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         client,
     )
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/dependabot_reports.rs"]
+mod coverage_reports;
