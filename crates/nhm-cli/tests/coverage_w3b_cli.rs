@@ -62,14 +62,14 @@ fn cli_covers_help_version_status_validate_cost_bridge_hook_fleet_and_errors() {
     let cfg = root.join("hooks.json");
     fs::write(&cfg, json!({"hooks": {}}).to_string()).unwrap();
     let vc_ok = run(
-        &["validate-config", "--config", cfg.to_str().unwrap()],
+        &["validate-config", "--config-path", cfg.to_str().unwrap()],
         None,
     );
     let _ = vc_ok.status.code();
     let vc_bad = run(
         &[
             "validate-config",
-            "--config",
+            "--config-path",
             root.join("missing.json").to_str().unwrap(),
         ],
         None,
@@ -89,8 +89,8 @@ fn cli_covers_help_version_status_validate_cost_bridge_hook_fleet_and_errors() {
     .unwrap();
     let cr = run(
         &[
-            "cost-report",
-            "--transcript",
+            "report-cost",
+            "--transcript-path",
             tx.to_str().unwrap(),
             "--json",
         ],
@@ -144,9 +144,11 @@ fn cli_covers_help_version_status_validate_cost_bridge_hook_fleet_and_errors() {
 
     let rev = run(
         &[
-            "review-ci-workload",
+            "ci-review",
             "--record-id",
             "missing",
+            "--client",
+            "claude",
             "--policy-path",
             cfg.to_str().unwrap(),
             "--repository",

@@ -61,6 +61,8 @@ fn ensure_generation_entry_handles_retired_existing_capacity_and_missing_array()
     let scope = GenerationScope {
         session: "s-cap".to_owned(),
         client: "claude".to_owned(),
+        root: "/tmp".to_owned(),
+        actor: "main".to_owned(),
         path: PathBuf::from("/tmp/gen-cap.json"),
     };
     let id_ret = GenerationIdentity {

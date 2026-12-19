@@ -393,10 +393,10 @@ fn deep_debug_seek_and_survivor_rows_cover_remaining_audit_branches() {
     let mut warns = Vec::new();
     let cfg = HashMap::new();
     let _lines = build_survivor_advisory_lines(
-        dir.path().to_str().unwrap(),
-        "s1",
         &state,
         "pk1",
+        "s1",
+        dir.path().to_str().unwrap(),
         &cfg,
         &mut warns,
     );

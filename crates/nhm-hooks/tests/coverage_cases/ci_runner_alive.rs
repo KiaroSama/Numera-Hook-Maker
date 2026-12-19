@@ -6,8 +6,8 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use super::{
-    eval_windows_runner_procs, get_ci_runner_retirement_advice, get_live_project_runner,
-    get_runner_left_running_text, get_runner_repository_slug_for_root,
+    eval_windows_runner_procs, get_ci_local_runner_inventory, get_ci_runner_retirement_advice,
+    get_live_project_runner, get_runner_left_running_text, get_runner_repository_slug_for_root,
     invoke_runner_left_running_gate, normalize_windows_runner_path, test_ci_runner_local_config,
     test_ci_runner_physical_path,
 };
