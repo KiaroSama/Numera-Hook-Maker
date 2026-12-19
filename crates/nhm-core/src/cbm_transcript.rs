@@ -100,10 +100,7 @@ pub fn get_cbm_cli_advice(
         return Ok(Value::String(String::new()));
     }
 
-    let program = Path::new(&command)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
+    let program = command.rsplit(['/', '\\']).next().unwrap_or("");
     if !CBM_BIN_RE.as_ref().is_some_and(|re| re.is_match(program)) {
         return Ok(Value::String(String::new()));
     }

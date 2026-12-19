@@ -18,7 +18,11 @@ fn evaluate_distinguishes_unreachable_current_stale_and_missing_settings() {
     let tmp = tempfile::tempdir().unwrap();
     let tool = tmp.path().join("tool");
     let proj = tmp.path().join("proj");
-    fs::create_dir_all(&tool).unwrap();
+    fs::create_dir_all(tool.join("bin")).unwrap();
+    #[cfg(windows)]
+    fs::write(tool.join("bin").join("Numera Hook Maker.exe"), b"").unwrap();
+    #[cfg(not(windows))]
+    fs::write(tool.join("bin").join("Numera Hook Maker"), b"").unwrap();
     fs::create_dir_all(&proj).unwrap();
 
     // Missing project root -> Unreachable

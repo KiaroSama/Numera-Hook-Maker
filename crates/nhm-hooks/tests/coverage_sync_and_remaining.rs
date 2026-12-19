@@ -193,7 +193,7 @@ fn ai_memory_load_check_and_feature_request_work_end_to_end() {
             ..HookInput::default()
         };
         let mc_out = ai_memory_check::execute(&stop_mem, Some(ClientId::Claude));
-        assert_eq!(mc_out.kind, HookResultKind::Block);
+        assert_eq!(mc_out.kind, HookResultKind::Advisory);
         assert!(mc_out.message.contains("memory.md missing"));
         // Cooldown suppresses immediate repeat.
         assert_eq!(

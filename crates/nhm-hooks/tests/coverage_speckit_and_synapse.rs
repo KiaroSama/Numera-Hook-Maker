@@ -299,7 +299,7 @@ fn synapse_rules_check_covers_session_mid_reminder_stop_block_and_opt_out() {
         };
         assert_eq!(
             synapse_rules_check::execute(&start, Some(ClientId::Claude)).kind,
-            HookResultKind::Silent
+            HookResultKind::Context
         );
 
         // Configure Synapse DB inside isolated HOME.

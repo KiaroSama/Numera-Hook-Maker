@@ -128,6 +128,11 @@ fn install_current_ci_record(
     use crate::registry::storage::save_install_registry;
 
     fs::create_dir_all(runtime_dir).unwrap();
+    fs::create_dir_all(tool_root.join("bin")).unwrap();
+    #[cfg(windows)]
+    fs::write(tool_root.join("bin").join("Numera Hook Maker.exe"), b"").unwrap();
+    #[cfg(not(windows))]
+    fs::write(tool_root.join("bin").join("Numera Hook Maker"), b"").unwrap();
     let report = install_hook(&InstallRequest {
         tool_root: tool_root.to_path_buf(),
         hook_name: "Ci-Status-Check".to_owned(),

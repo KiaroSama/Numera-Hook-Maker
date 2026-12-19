@@ -283,11 +283,12 @@ fn tail_gates_cover_malformed_unknown_unresolved_notes_and_deep_debug() {
     assert!(complete.message.contains("DEEP DEBUG: COMPLETE"));
     assert!(complete.message.contains("timing note"));
 
+    let dd_gate_stale = state.join("ddgate-stale.txt");
     let stale = finish_note_dd_and_tail(
         &env,
         &TailGateCtx {
             cwd: root,
-            session_id: "sess-t",
+            session_id: "sess-stale",
             project_key: "proj",
             state_fp: "fp2",
             overall: "failed",
@@ -295,7 +296,7 @@ fn tail_gates_cover_malformed_unknown_unresolved_notes_and_deep_debug() {
             active_pid: 0,
             leaked: &[],
             timing_regression_lines: &[],
-            dd_gate_path: &dd_gate,
+            dd_gate_path: &dd_gate_stale,
         },
         &mut ledger,
         &mut warnings,

@@ -17,6 +17,7 @@ fn write(root: &Path, rel: &str, body: impl AsRef<[u8]>) {
 }
 
 fn run_git(root: &Path, args: &[&str]) -> String {
+    fs::create_dir_all(root).unwrap();
     let out = Command::new("git")
         .current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1")

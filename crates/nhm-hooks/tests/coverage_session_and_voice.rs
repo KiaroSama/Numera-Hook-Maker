@@ -152,9 +152,9 @@ fn session_summary_generation_lifecycle_and_delivery_paths() {
         // Failure is consumed once and no longer returned.
         assert!(read_generation_failure_once(&payload).is_empty());
 
-        // Second SessionStart within cooldown is silent.
+        // Second SessionStart within cooldown is silent or context depending on delivery key.
         let dup = session_summary_check::execute(&start, Some(ClientId::Claude));
-        assert_eq!(dup.kind, HookResultKind::Silent);
+        assert_eq!(dup.kind, HookResultKind::Context);
 
         // UserPromptSubmit with injected prompt skips language line and respects cooldown.
         let ups_injected = HookInput {

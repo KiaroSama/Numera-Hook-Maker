@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use nhm_core::git_meta::get_repo_state_fingerprint;
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::paths::{is_path_inside, normalize_path, test_is_marker_pruned_directory};
+use nhm_core::tokens::{program_name, tokenize_command};
 use serde_json::Value;
 
 pub const CLEANUP_CATEGORIES: &[&str] = &[
@@ -486,10 +487,31 @@ fn test_cleanup_managed_command(
 }
 
 fn is_nhm_binary_cleanup_command(command: &str) -> bool {
-    let lower = command.to_ascii_lowercase();
-    (lower.contains("numera hook maker") || lower.contains("numera-hook-maker"))
-        && lower.contains("hook")
-        && lower.contains("test-temp-cleanup")
+    let tokens = tokenize_command(command);
+    let Some(first) = tokens.first() else {
+        return false;
+    };
+    let prog = program_name(first);
+    let is_nhm = matches!(
+        prog.as_str(),
+        "numera hook maker"
+            | "numera hook maker.exe"
+            | "numera-hook-maker"
+            | "numera-hook-maker.exe"
+            | "hook maker"
+            | "hook maker.exe"
+            | "hook-maker"
+            | "hook-maker.exe"
+            | "nhm-cli"
+            | "nhm-cli.exe"
+    );
+    is_nhm
+        && tokens
+            .get(1)
+            .is_some_and(|t| t.eq_ignore_ascii_case("hook"))
+        && tokens
+            .get(2)
+            .is_some_and(|t| t.eq_ignore_ascii_case("test-temp-cleanup"))
 }
 
 fn extract_ps_file_target(command: &str) -> Option<String> {

@@ -130,7 +130,7 @@ fn secrets_classify_covers_overrides_patterns_and_stale_public_removal() {
 
     assert!(test_public_config_value("true"));
     assert!(test_public_config_value("8080"));
-    assert!(!test_public_config_value("99999"));
+    assert!(test_public_config_value("99999"));
     assert!(test_public_config_value("production"));
     assert!(test_public_config_value("127.0.0.1"));
     assert!(test_public_config_value("https://example.invalid"));

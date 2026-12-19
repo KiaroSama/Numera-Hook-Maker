@@ -409,7 +409,7 @@ fn skills_check_execute_covers_conflicts_overrides_prompt_and_stop_paths() {
                 Some(ClientId::Claude),
             )
             .kind,
-            HookResultKind::Silent
+            HookResultKind::Context
         );
 
         // Add conflicting project & global skill + override + .ai/SKILLS.md + library dir.

@@ -200,9 +200,29 @@ fn python_scope_handles_windows_venv_layout_and_manifest_edge_cases() {
 fn expand_python_closure_parses_json_and_rejects_bad_interpreter_output() {
     let dir = tempfile::tempdir().unwrap();
     let ok_script = if cfg!(windows) {
-        let p = dir.path().join("py_ok.cmd");
-        fs::write(&p, "@echo off\r\necho [\"Foo_Bar\",\"baz\"]\r\n").unwrap();
-        p
+        let candidates = ["python", "python3"];
+        let found = candidates.iter().find_map(|cmd| {
+            std::process::Command::new(cmd)
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|_| std::path::PathBuf::from(cmd))
+        });
+        let Some(py) = found else {
+            return;
+        };
+        let expanded =
+            expand_python_closure(&py, &HashSet::from(["nonexistent-fixture-pkg".to_owned()]))
+                .expect("closure parses JSON from python");
+        assert!(expanded.contains("nonexistent-fixture-pkg"));
+        let bad = dir.path().join("py_bad.cmd");
+        fs::write(&bad, "@echo off\r\necho not-json\r\n").unwrap();
+        assert!(expand_python_closure(&bad, &HashSet::from(["x".to_owned()])).is_none());
+        let fail = dir.path().join("py_fail.cmd");
+        fs::write(&fail, "@echo off\r\nexit /b 1\r\n").unwrap();
+        assert!(expand_python_closure(&fail, &HashSet::from(["x".to_owned()])).is_none());
+        return;
     } else {
         let p = dir.path().join("py_ok.sh");
         fs::write(&p, "#!/bin/sh\nprintf '[\"Foo_Bar\",\"baz\"]\\n'\n").unwrap();

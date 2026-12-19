@@ -104,7 +104,6 @@ fn make_job(
     name: &str,
     check_id: i64,
     labels: Value,
-    group: &str,
     steps: Value,
     completed_at: &str,
 ) -> Value {
@@ -117,7 +116,7 @@ fn make_job(
         "status": "completed",
         "conclusion": "success",
         "labels": labels,
-        "runner_group_name": group,
+        "runner_group_name": "Default",
         "check_run_url": format!("https://api.github.com/repos/{REPO}/check-runs/{check_id}"),
         "completed_at": completed_at,
         "steps": steps
@@ -225,7 +224,7 @@ fn run_snapshot_proves_public_literal_workflow_and_checks_visibility() {
         cache_api(
             &mut ctx,
             &jobs_ep,
-            json!({"total_count": 1, "jobs": [make_job(501, 101, "Build ubuntu-24.04", 701, json!(["ubuntu-24.04"]), "Default", steps, &done)]}),
+            json!({"total_count": 1, "jobs": [make_job(501, 101, "Build ubuntu-24.04", 701, json!(["ubuntu-24.04"]), steps, &done)]}),
         );
         cache_api(
             &mut ctx,
@@ -385,7 +384,7 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
         &mut ctx,
         &format!("repos/{REPO}/actions/runs/201/attempts/1/jobs?per_page=100"),
         json!({"total_count": 2, "jobs": [
-            make_job(601, 201, "Tests", 801, json!(["ubuntu-24.04"]), "Default", json!([make_step(1, "Run tests", "success", &done)]), &done),
+            make_job(601, 201, "Tests", 801, json!(["ubuntu-24.04"]), json!([make_step(1, "Run tests", "success", &done)]), &done),
             json!({"id": 602, "run_id": 201, "run_attempt": 1, "head_sha": SHA, "name": "Release", "status": "completed", "conclusion": "skipped", "check_run_url": format!("https://api.github.com/repos/{REPO}/check-runs/802"), "completed_at": done, "steps": []})
         ]}),
     );
@@ -393,7 +392,7 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
         &mut ctx,
         &jobs_ep,
         json!({"total_count": 2, "jobs": [
-            make_job(603, 202, "Tests", 803, json!(["ubuntu-24.04"]), "Default", json!([make_step(1, "Run tests", "success", &done)]), &done),
+            make_job(603, 202, "Tests", 803, json!(["ubuntu-24.04"]), json!([make_step(1, "Run tests", "success", &done)]), &done),
             json!({"id": 604, "run_id": 202, "run_attempt": 1, "head_sha": SHA, "name": "Release", "status": "completed", "conclusion": "skipped", "check_run_url": format!("https://api.github.com/repos/{REPO}/check-runs/804"), "completed_at": done, "steps": []})
         ]}),
     );

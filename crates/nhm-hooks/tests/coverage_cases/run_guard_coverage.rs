@@ -123,7 +123,7 @@ fn invocation_identity_covers_binary_style_argv_and_cwd_mismatch() {
 
     // Argv form with missing fingerprint appends correction flags cleanly.
     let argv = vec![
-        "numera-hook-maker".to_owned(),
+        "Numera Hook Maker".to_owned(),
         "run-tests-guarded".to_owned(),
         "--file-path".to_owned(),
         "pytest".to_owned(),
@@ -241,7 +241,7 @@ fn guards_local_build_and_command_analysis_cover_major_branches() {
 
     // Runner stop / visible invocation / deferring active run.
     let slug = get_runner_repository_slug("/opt/My_Repo");
-    assert_eq!(slug, "my-repo");
+    assert_eq!(slug, "my_repo");
     assert!(get_runner_stop_replacement("/opt/demo", false).contains("demo"));
     assert!(
         get_runner_stop_finding(

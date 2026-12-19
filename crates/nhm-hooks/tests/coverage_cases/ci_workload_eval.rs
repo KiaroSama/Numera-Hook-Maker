@@ -153,7 +153,7 @@ fn eval_commit_checks_handles_missing_docs_incomplete_and_defects() {
                 {"id": 100, "name": "Gitleaks secret scan", "head_sha": SHA, "status": "completed", "conclusion": "skipped"},
                 {"id": 101, "name": "Wait", "head_sha": SHA, "status": "waiting", "conclusion": "action_required"},
                 {"id": 102, "name": "Run", "head_sha": SHA, "status": "in_progress", "conclusion": ""},
-                {"id": 102, "name": "Dup", "head_sha": "bad", "status": "completed", "conclusion": "success"}
+                {"id": 103, "name": "Dup", "head_sha": "bad", "status": "completed", "conclusion": "success"}
             ]
         }),
     );

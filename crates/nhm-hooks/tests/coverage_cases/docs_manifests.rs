@@ -36,6 +36,7 @@ fn manifest_checks_workspace_cargo_optional_json_and_invalid_yaml() {
     assert!(get_skill_manifest_details(root).is_none());
 
     // Add valid SKILL.md + all 14 manifests + workspace-only Cargo.toml (no [package] version required).
+    fs::create_dir_all(root.join("skills/demo")).unwrap();
     fs::write(root.join("skills/demo/SKILL.md"), "# Demo").unwrap();
     let pjson = r#"{"name":"demo","version":"2.0.0"}"#;
     let mjson = r#"{"name":"demo","metadata":{"version":"2.0.0"},"plugins":[{"name":"demo","version":"2.0.0"}]}"#;

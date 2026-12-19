@@ -64,8 +64,14 @@ fn wait_owner_claim_heartbeat_close_and_owner_lost_transitions() {
     };
     assert!(!test_ci_wait_owner(&zero));
 
-    let started = Utc::now();
     let pid = i64::from(std::process::id());
+    let started = nhm_core::process_tree::get_process_snapshot(5)
+        .and_then(|snap| {
+            snap.into_iter()
+                .find(|e| e.process_id == pid)
+                .and_then(|e| e.created_utc)
+        })
+        .unwrap_or_else(Utc::now);
     let claimed = update_ci_wait_receipt(
         &path,
         SHA,

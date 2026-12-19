@@ -140,7 +140,7 @@ fn documentation_manifest_validation_detects_missing_invalid_and_mismatched_meta
     assert!(docs_freshness_check::get_skill_manifest_details(dir).is_none());
     write(dir, "skills/widget/SKILL.md", "# Widget");
     let missing = docs_freshness_check::get_skill_manifest_details(dir).unwrap();
-    assert_eq!(missing.len(), 6);
+    assert_eq!(missing.len(), 17);
     for filename in [
         ".claude-plugin/plugin.json",
         ".claude-plugin/marketplace.json",
@@ -148,9 +148,23 @@ fn documentation_manifest_validation_detects_missing_invalid_and_mismatched_meta
         ".codex-plugin/plugin.json",
         ".antigravity-plugin/plugin.json",
         ".agents/plugins/marketplace.json",
+        ".copilot-plugin/plugin.json",
+        ".devin-plugin/plugin.json",
+        ".kimi-plugin/plugin.json",
+        ".muse-plugin/plugin.json",
+        ".muse-plugin/marketplace.json",
+        "plugin.json",
+        "gemini-extension.json",
     ] {
         write(dir, filename, "\u{feff}{\"version\":\"1.2.3\"}");
     }
+    write(
+        dir,
+        ".hermes-plugin/plugin.yaml",
+        "name: widget\nversion: 1.2.3\n",
+    );
+    std::fs::create_dir_all(dir.join(".opencode")).unwrap();
+    std::fs::create_dir_all(dir.join(".pi/extensions")).unwrap();
     write(
         dir,
         "Cargo.toml",

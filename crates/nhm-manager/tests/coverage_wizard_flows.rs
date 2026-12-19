@@ -37,7 +37,7 @@ fn config_install_dry_run_reads_env_without_writing_settings() {
 
     let transcript = String::from_utf8(transcript).unwrap();
     assert!(transcript.contains("Select hook number"));
-    assert!(transcript.contains("config"));
+    assert!(transcript.contains("Install these configured registrations"));
     assert!(!config.exists());
     assert_eq!(project.path().read_dir().unwrap().count(), 0);
 }
@@ -134,7 +134,7 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
     std::fs::create_dir(&second).unwrap();
     let config = tools.path().join("sync-hooks.json");
     let input = format!(
-        "1\n2\nFixture Group\n{}\n{}\ndone\n3\n",
+        "1\n2\nFixture Group\n{}\n{}\ndone\n3\ny\n",
         first.display(),
         second.display()
     );
@@ -442,7 +442,10 @@ fn wizard_management_actions_cover_status_back_update_and_sync_group_back() {
     // Status scan: invalid y/n reprompt, back(0) to folder, back(0) to menu, exit(0)
     let mut status_out = Vec::new();
     let outcome = run_custom_hook_menu(
-        &mut Cursor::new(format!("1\n{status}\n{}\nmaybe\n0\n0\n0\n", p1.display())),
+        &mut Cursor::new(format!(
+            "1\n{status}\n{}\nmaybe\n0\n0\n0\n0\n",
+            p1.display()
+        )),
         &mut status_out,
         tools.path(),
         &cfg,

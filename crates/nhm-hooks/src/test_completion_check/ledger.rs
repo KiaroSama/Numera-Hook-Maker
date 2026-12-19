@@ -43,6 +43,13 @@ pub struct CompletionLedger {
     pub write_failed: String,
 }
 
+fn same_canonical_path(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    normalize_path(&ca.to_string_lossy())
+        .eq_ignore_ascii_case(&normalize_path(&cb.to_string_lossy()))
+}
+
 impl CompletionLedger {
     pub fn load(
         state_dir: &Path,
@@ -337,14 +344,13 @@ impl CompletionLedger {
         let prefix = format!("TestRunGuard-{expected_kind}-{}", self.project_key);
         let parent = Path::new(&rec.path).parent()?.to_string_lossy();
         let leaf = Path::new(&rec.path).file_name()?.to_string_lossy();
-        if !normalize_path(&parent)
-            .eq_ignore_ascii_case(&normalize_path(&self.state_dir.to_string_lossy()))
+        if !same_canonical_path(Path::new(&parent.as_ref()), &self.state_dir)
             || !leaf.starts_with(&prefix)
             || !leaf.ends_with(".json")
         {
             return None;
         }
-        if !wd.is_empty() && !normalize_path(&wd).eq_ignore_ascii_case(&normalize_path(&self.cwd)) {
+        if !wd.is_empty() && !same_canonical_path(Path::new(&wd), Path::new(&self.cwd)) {
             return None;
         }
         if kind == "always" && (run.trim().is_empty() || cmd.trim().is_empty()) {
@@ -372,7 +378,7 @@ impl CompletionLedger {
         let wd = val_str(origin, "workingDirectory");
         if wd.trim().is_empty()
             || val_str(origin, "projectKey") != self.project_key
-            || !normalize_path(&wd).eq_ignore_ascii_case(&normalize_path(&self.cwd))
+            || !same_canonical_path(Path::new(&wd), Path::new(&self.cwd))
         {
             return false;
         }
@@ -394,8 +400,7 @@ impl CompletionLedger {
         let Some(leaf) = Path::new(&path).file_name().and_then(|s| s.to_str()) else {
             return false;
         };
-        if !normalize_path(&parent.to_string_lossy())
-            .eq_ignore_ascii_case(&normalize_path(&self.state_dir.to_string_lossy()))
+        if !same_canonical_path(parent, &self.state_dir)
             || !leaf.starts_with(&prefix)
             || !leaf.ends_with(".json")
         {

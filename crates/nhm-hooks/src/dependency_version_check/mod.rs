@@ -318,11 +318,29 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     if let Some(npm_dirs) = manifest_paths.get("npm") {
         let mut checked_any = false;
         for dir in npm_dirs.iter().take(3) {
-            match Command::new("npm")
-                .current_dir(dir)
-                .args(["outdated", "--json"])
-                .output()
-            {
+            let npm_res = {
+                #[cfg(windows)]
+                {
+                    Command::new("npm.cmd")
+                        .current_dir(dir)
+                        .args(["outdated", "--json"])
+                        .output()
+                        .or_else(|_| {
+                            Command::new("npm")
+                                .current_dir(dir)
+                                .args(["outdated", "--json"])
+                                .output()
+                        })
+                }
+                #[cfg(not(windows))]
+                {
+                    Command::new("npm")
+                        .current_dir(dir)
+                        .args(["outdated", "--json"])
+                        .output()
+                }
+            };
+            match npm_res {
                 Ok(out) => {
                     checked_any = true;
                     let code = out.status.code().unwrap_or(2);

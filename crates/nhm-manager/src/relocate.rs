@@ -58,7 +58,7 @@ pub fn test_text_names_root(text: &str, root: &str) -> bool {
     if text.is_empty() || root.trim().is_empty() {
         return false;
     }
-    let clean = trim_trailing_dir_sep(root);
+    let clean = root.trim().trim_end_matches(['\\', '/']);
     let forward = clean.replace('\\', "/");
     let escaped_win = clean.replace('/', "\\").replace('\\', "\\\\");
     let variants = [clean.replace('/', "\\"), forward, escaped_win];

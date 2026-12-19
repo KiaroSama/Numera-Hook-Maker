@@ -25,8 +25,12 @@ fn additional_summary_label_handles_defaults_quotes_and_word_boundaries() {
         "\"DONE:\" 'REMAINING:' \u{00ab}DONE:\u{00bb}",
         ""
     ));
-    assert!(test_additional_summary_label(
+    assert!(!test_additional_summary_label(
         "note __CUSTOM__ : val",
+        "CUSTOM"
+    ));
+    assert!(test_additional_summary_label(
+        "note **CUSTOM** : val",
         "CUSTOM"
     ));
     assert!(!test_additional_summary_label("value", "[unclosed"));
@@ -52,7 +56,7 @@ fn closing_declaration_line_handles_summary_bidi_fences_and_escaped_newlines() {
     // Escaped \n splits when summary_label is false.
     assert_eq!(
         get_closing_declaration_line(
-            "first line\\n**MCP used**: Context7",
+            "first line\\n**MCP used:** Context7",
             r"MCP[ \t]+used",
             false
         ),
