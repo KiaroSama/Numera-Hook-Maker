@@ -115,3 +115,85 @@ fn client_prose_verdicts_formatting_and_dedup_claims() {
         dir.path(),
     );
 }
+
+#[test]
+fn task_identity_and_stop_ledger_cover_full_lifecycle_and_corruption() {
+    use nhm_protocol::client_override::push_hook_client_override;
+    use nhm_protocol::stop_ledger::{
+        get_stop_agent_key, get_stop_correction_budget, get_stop_event_id, get_stop_ledger_keys,
+        get_stop_ledger_path, get_stop_ledger_state, get_stop_project_key,
+        get_stop_session_gate_history, get_stop_suppression_identity, get_stop_unresolved_history,
+        new_stop_ledger_document, read_stop_ledger, register_stop_block_ledger,
+        remove_retired_stop_chains, test_stop_ledger_writable, test_stop_stand_down_ledger,
+    };
+    use nhm_protocol::task_identity::{
+        add_task_block_fingerprint, get_current_user_task_identity, get_task_prompt_fingerprint,
+        get_task_scope, read_task_identity_record, register_task_continuation,
+        register_user_task_boundary,
+    };
+
+    const CHILD: &str = "NHM_W3B_PROTO_STATE";
+    if let Some(sb) = std::env::var_os(CHILD) {
+        let root = Path::new(&sb);
+        let proj = root.join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        let cwd = proj.to_string_lossy().into_owned();
+
+        // Task identity lifecycle (Claude + Codex).
+        let _cg = push_hook_client_override(Some(ClientId::Claude));
+        assert!(!get_task_prompt_fingerprint("hello task").is_empty());
+        assert!(get_task_prompt_fingerprint("   \n").is_empty());
+        let mut inp = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "ti-w3b",
+            "cwd": cwd,
+            "prompt": "implement feature X"
+        });
+        let scope = get_task_scope(Some(&inp)).unwrap();
+        assert_eq!(scope.client, "claude");
+        register_user_task_boundary(&mut inp);
+        let cur = get_current_user_task_identity(&inp);
+        assert!(!cur.task_id.is_empty());
+        let rec = read_task_identity_record(Path::new(&scope.path)).unwrap();
+        assert_eq!(rec.phase, "working");
+        add_task_block_fingerprint(&inp, "blocked once");
+        let _ = register_task_continuation(&inp, "continue task", true);
+        assert!(get_task_scope(None).is_none());
+
+        // Stop ledger lifecycle.
+        assert!(!get_stop_project_key(&cwd).is_empty());
+        assert!(get_stop_correction_budget() >= 1);
+        let stop_inp = json!({
+            "hook_event_name": "Stop",
+            "session_id": "sl-w3b",
+            "cwd": cwd,
+            "tool_use_id": "tu-1"
+        });
+        assert!(!get_stop_agent_key(&stop_inp).is_empty());
+        assert!(!get_stop_event_id(&stop_inp).is_empty());
+        assert!(!get_stop_suppression_identity(&stop_inp).is_empty());
+        let lp = get_stop_ledger_path(&cwd).unwrap();
+        assert!(test_stop_ledger_writable(&lp));
+        let mut doc = new_stop_ledger_document();
+        let _ = remove_retired_stop_chains(&mut doc, "sl-w3b");
+        let keys = get_stop_ledger_keys(&stop_inp, "Demo-Stop");
+        assert!(!keys.chain_key.is_empty());
+        let _ = register_stop_block_ledger(&stop_inp, "Demo-Stop", false, "fp-1");
+        let _ = test_stop_stand_down_ledger(&stop_inp, "Demo-Stop", true);
+        let _ = get_stop_unresolved_history(&cwd, "sl-w3b");
+        let _ = get_stop_session_gate_history(&cwd, "sl-w3b");
+        let _ = get_stop_ledger_state(&lp);
+        let _ = read_stop_ledger(&lp);
+        // Corrupt ledger file detected cleanly.
+        let bad_lp = root.join("corrupt-ledger.json");
+        fs::write(&bad_lp, "{not-json").unwrap();
+        let _ = get_stop_ledger_state(&bad_lp);
+        return;
+    }
+    let dir = tempdir().unwrap();
+    run_isolated(
+        "task_identity_and_stop_ledger_cover_full_lifecycle_and_corruption",
+        CHILD,
+        dir.path(),
+    );
+}

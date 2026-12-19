@@ -317,4 +317,47 @@ fn handle_empty_runs_branch_distinguishes_no_ci_security_only_manual_and_unprove
     let out3 = handle_empty_runs_branch(&input(), &mut c3, &bctx, &empty).unwrap();
     assert_eq!(out3.kind, HookResultKind::Block);
     assert!(out3.reason.contains("UNPROVEN") || out3.reason.contains("dispatch"));
+
+    // Security-only workflow returns unproven block.
+    fs::write(
+        wf_dir.join("ci.yml"),
+        "name: CodeQL\non: [push]\njobs:\n  analyze:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: github/codeql-action/analyze@v3\n",
+    )
+    .unwrap();
+    let mut c4 = ctx(&dir, &cwd);
+    c4.git_cache.insert(
+        format!("{cwd}|{}", ["log", "-1", "--format=%B", SHA].join("\x1f")),
+        vec!["Regular commit".to_owned()],
+    );
+    let out4 = handle_empty_runs_branch(&input(), &mut c4, &bctx, &empty).unwrap();
+    assert_eq!(out4.kind, HookResultKind::Block);
+    assert!(out4.reason.contains("security-only") || out4.reason.contains("carryover"));
+
+    // Non-security workflow with no matching path changes -> Advisory once, then Silent.
+    fs::write(
+        wf_dir.join("ci.yml"),
+        "name: CI\non:\n  push:\n    paths:\n      - 'src/**'\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test\n",
+    )
+    .unwrap();
+    let mut c5 = ctx(&dir, &cwd);
+    c5.git_cache.insert(
+        format!(
+            "{cwd}|{}",
+            ["diff", "--name-only", "origin/main", SHA].join("\x1f")
+        ),
+        vec!["docs/notes.md".to_owned()],
+    );
+    c5.git_cache.insert(
+        format!(
+            "{cwd}|{}",
+            ["diff", "--name-only", "origin/main..HEAD"].join("\x1f")
+        ),
+        vec!["docs/notes.md".to_owned()],
+    );
+    c5.git_cache.insert(
+        format!("{cwd}|{}", ["log", "-1", "--format=%B", SHA].join("\x1f")),
+        vec!["docs update".to_owned()],
+    );
+    let out5 = handle_empty_runs_branch(&input(), &mut c5, &bctx, &empty);
+    assert!(out5.is_some());
 }

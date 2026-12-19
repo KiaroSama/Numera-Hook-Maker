@@ -194,3 +194,330 @@ fn retirement_advice_returns_empty_on_unproven_missing_or_empty_inventory() {
             .is_empty()
     );
 }
+
+#[test]
+fn wsl_inventory_retirement_and_live_runner_cross_platform() {
+    use std::env;
+    use std::process::Command;
+
+    const CHILD: &str = "NHM_COV_WSL_CROSS";
+    if let Some(sandbox) = env::var_os(CHILD) {
+        let s = Path::new(&sandbox);
+        let wsl = s.join("wsl-data");
+        let repo_dir = s.join("repo");
+        let proj = s.join("my-repo");
+        let state = s.join("state");
+        fs::create_dir_all(&wsl).unwrap();
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::create_dir_all(proj.join(".github/workflows")).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(
+            proj.join(".github/workflows/ci.yml"),
+            "name: CI\non: [workflow_dispatch]\njobs:\n  test:\n    runs-on: [self-hosted, linux]\n    steps:\n      - run: echo ok\n",
+        )
+        .unwrap();
+        let lroot = "/srv/ci/runners/fixture";
+        fs::write(wsl.join("distros"), "Ubuntu\n").unwrap();
+        fs::write(
+            wsl.join("runner_json"),
+            json!({
+                "agentName": "linux-01",
+                "agentId": 7,
+                "gitHubUrl": "https://github.com/Acme/Fixture",
+                "workFolder": "_work"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            wsl.join("service_txt"),
+            "actions.runner.Acme-Fixture.linux-01.service\n",
+        )
+        .unwrap();
+        fs::write(
+            wsl.join("systemctl_out"),
+            format!(
+                "LoadState=loaded\nActiveState=inactive\nMainPID=0\nWorkingDirectory={lroot}\nExecStart={{ path={lroot}/runsvc.sh ; argv[]={lroot}/runsvc.sh ; }}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(wsl.join("inv_pgrep_rc"), "1").unwrap();
+
+        let root = repo_dir.to_string_lossy().into_owned();
+        let inv = get_ci_local_runner_inventory(&root, REPO);
+        assert_eq!(inv.len(), 1);
+        assert_eq!(inv[0].os, "Linux");
+        assert!(inv[0].idle && inv[0].owned);
+
+        let prov = json!({"sha": SHA, "repository": REPO});
+        let tmp = TempDir::new().unwrap();
+        let mut c = make_ctx(&tmp);
+        c.api_cache.insert(
+            format!("repos/{REPO}/actions/runners?per_page=100"),
+            json!({
+                "total_count": 1,
+                "runners": [{
+                    "id": 7, "name": "linux-01", "os": "Linux", "status": "offline", "busy": false,
+                    "labels": [{"name": "self-hosted"}, {"name": "linux"}]
+                }]
+            }),
+        );
+        let advice =
+            get_ci_runner_retirement_advice(&mut c, &root, REPO, SHA, "main", Some(&prov), true);
+        assert!(
+            advice.contains("Retirement candidates: ID 7 WSL Ubuntu"),
+            "{advice}"
+        );
+
+        // Managed label & busy/online excluded.
+        c.api_cache.insert(
+            format!("repos/{REPO}/actions/runners?per_page=100"),
+            json!({
+                "total_count": 1,
+                "runners": [{
+                    "id": 7, "name": "linux-01", "os": "Linux", "status": "offline", "busy": false,
+                    "labels": [{"name": "self-hosted"}, {"name": "sengi-ubuntu"}]
+                }]
+            }),
+        );
+        assert!(
+            get_ci_runner_retirement_advice(&mut c, &root, REPO, SHA, "main", Some(&prov), true)
+                .is_empty()
+        );
+        c.api_cache.insert(
+            format!("repos/{REPO}/actions/runners?per_page=100"),
+            json!({
+                "total_count": 1,
+                "runners": [{
+                    "id": 7, "name": "linux-01", "os": "Linux", "status": "online", "busy": true,
+                    "labels": [{"name": "self-hosted"}]
+                }]
+            }),
+        );
+        assert!(
+            get_ci_runner_retirement_advice(&mut c, &root, REPO, SHA, "main", Some(&prov), true)
+                .is_empty()
+        );
+
+        // Negative inventory paths.
+        fs::write(wsl.join("inv_pgrep_rc"), "0").unwrap();
+        fs::write(wsl.join("inv_pgrep_out"), "123\n").unwrap();
+        assert!(get_ci_local_runner_inventory(&root, REPO).is_empty());
+        fs::write(wsl.join("inv_pgrep_rc"), "1").unwrap();
+        fs::write(wsl.join("inv_pgrep_out"), "").unwrap();
+        fs::write(
+            wsl.join("service_txt"),
+            "actions.runner.Acme-Fixture.linux-01\n",
+        )
+        .unwrap();
+        assert!(get_ci_local_runner_inventory(&root, REPO).is_empty());
+        fs::write(wsl.join("realpath_out"), "/wrong\n").unwrap();
+        assert!(get_ci_local_runner_inventory(&root, REPO).is_empty());
+        fs::write(wsl.join("distros"), "d1\nd2\nd3\nd4\nd5\nd6\nd7\nd8\nd9\n").unwrap();
+        assert!(get_ci_local_runner_inventory(&root, REPO).is_empty());
+
+        // Live project runner paths.
+        let proot = proj.to_string_lossy().into_owned();
+        fs::write(wsl.join("distros"), "").unwrap();
+        let none = get_live_project_runner(&proot);
+        assert!(none.checked && none.pids.is_empty());
+        fs::write(wsl.join("distros"), "Ubuntu\n").unwrap();
+        fs::write(wsl.join("busy_rc"), "0").unwrap();
+        fs::write(wsl.join("busy_out"), "555\n").unwrap();
+        let busy = get_live_project_runner(&proot);
+        assert!(busy.checked && busy.pids.is_empty());
+        fs::write(wsl.join("busy_rc"), "1").unwrap();
+        fs::write(wsl.join("busy_out"), "").unwrap();
+        fs::write(wsl.join("idle_rc"), "0").unwrap();
+        fs::write(wsl.join("idle_out"), "205\n102\n").unwrap();
+        let idle = get_live_project_runner(&proot);
+        assert!(idle.checked && idle.pids == vec![102, 205]);
+        assert!(get_runner_left_running_text(&proot).contains("pid 102, 205"));
+        let inp = HookInput::from_value(json!({"session_id": "sess-wsl-x"})).unwrap();
+        let gate1 = invoke_runner_left_running_gate(
+            &inp,
+            &proot,
+            SHA,
+            &state,
+            &HashMap::new(),
+            "Stop",
+            Some(ClientId::Claude),
+        )
+        .unwrap();
+        assert_eq!(gate1.kind, nhm_protocol::client::HookResultKind::Block);
+        assert!(
+            invoke_runner_left_running_gate(
+                &inp,
+                &proot,
+                SHA,
+                &state,
+                &HashMap::new(),
+                "Stop",
+                Some(ClientId::Claude),
+            )
+            .is_none()
+        );
+        fs::write(wsl.join("busy_rc"), "2").unwrap();
+        assert!(!get_live_project_runner(&proot).checked);
+        fs::write(wsl.join("list_rc"), "1").unwrap();
+        assert!(!get_live_project_runner(&proot).checked);
+        return;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    let wsl = dir.path().join("wsl-data");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&wsl).unwrap();
+
+    #[cfg(unix)]
+    let (wsl_bin, gh_ok) = {
+        use std::os::unix::fs::PermissionsExt;
+        let wp = bin.join("fake_wsl");
+        fs::write(
+            &wp,
+            r#"#!/bin/sh
+dir="$NHM_FAKE_WSL_DIR"
+if [ "$1" = "--list" ] && [ "$2" = "--running" ] && [ "$3" = "--quiet" ]; then
+  [ -f "$dir/list_rc" ] && rc=$(cat "$dir/list_rc") || rc=0
+  [ -f "$dir/distros" ] && cat "$dir/distros"
+  exit "$rc"
+fi
+if [ "$1" = "-d" ]; then
+  shift 2; [ "$1" = "-e" ] && shift; cmd="$1"; shift
+  case "$cmd" in
+    realpath)
+      [ -f "$dir/realpath_rc" ] && rc=$(cat "$dir/realpath_rc") || rc=0
+      if [ -f "$dir/realpath_out" ]; then cat "$dir/realpath_out"
+      else shift 2; for a in "$@"; do printf '%s\n' "$a"; done; fi
+      exit "$rc" ;;
+    head)
+      case "$4" in
+        */.runner) [ -f "$dir/runner_json" ] && cat "$dir/runner_json" && exit 0 ;;
+        */.service) [ -f "$dir/service_txt" ] && cat "$dir/service_txt" && exit 0 ;;
+      esac; exit 1 ;;
+    systemctl)
+      [ -f "$dir/systemctl_rc" ] && rc=$(cat "$dir/systemctl_rc") || rc=0
+      [ -f "$dir/systemctl_out" ] && cat "$dir/systemctl_out"; exit "$rc" ;;
+    pgrep)
+      case "$2" in
+        *Runner.Worker*) [ -f "$dir/busy_rc" ] && rc=$(cat "$dir/busy_rc") || rc=1; [ -f "$dir/busy_out" ] && cat "$dir/busy_out"; exit "$rc" ;;
+        *unsvc*) [ -f "$dir/inv_pgrep_rc" ] && rc=$(cat "$dir/inv_pgrep_rc") || rc=1; [ -f "$dir/inv_pgrep_out" ] && cat "$dir/inv_pgrep_out"; exit "$rc" ;;
+        *) [ -f "$dir/idle_rc" ] && rc=$(cat "$dir/idle_rc") || rc=1; [ -f "$dir/idle_out" ] && cat "$dir/idle_out"; exit "$rc" ;;
+      esac ;;
+  esac
+fi
+exit 1
+"#,
+        )
+        .unwrap();
+        let mut p = fs::metadata(&wp).unwrap().permissions();
+        p.set_mode(0o755);
+        fs::set_permissions(&wp, p).unwrap();
+        let gp = bin.join("gh");
+        fs::write(&gp, format!("#!/bin/sh\necho '{SHA}'\n")).unwrap();
+        let mut gp_p = fs::metadata(&gp).unwrap().permissions();
+        gp_p.set_mode(0o755);
+        fs::set_permissions(&gp, gp_p).unwrap();
+        (wp, true)
+    };
+
+    #[cfg(windows)]
+    let (wsl_bin, gh_ok) = {
+        let wsrc = bin.join("fake_wsl.rs");
+        let wexe = bin.join("fake_wsl.exe");
+        fs::write(
+            &wsrc,
+            r#"use std::{env, fs, path::Path, process::exit};
+fn opt(d: &Path, n: &str) -> Option<String> { fs::read_to_string(d.join(n)).ok() }
+fn rc(d: &Path, n: &str, def: i32) -> i32 { opt(d, n).and_then(|s| s.trim().parse().ok()).unwrap_or(def) }
+fn emit(d: &Path, n: &str) { if let Some(s) = opt(d, n) { print!("{s}"); } }
+fn main() {
+    let a: Vec<String> = env::args().skip(1).collect();
+    let ds = env::var("NHM_FAKE_WSL_DIR").unwrap_or_default();
+    let d = Path::new(&ds);
+    if a.len() >= 3 && a[0] == "--list" && a[1] == "--running" && a[2] == "--quiet" {
+        emit(d, "distros"); exit(rc(d, "list_rc", 0));
+    }
+    if a.len() >= 4 && a[0] == "-d" {
+        let i = if a.get(2).map(String::as_str) == Some("-e") { 3 } else { 2 };
+        let cmd = a.get(i).map(String::as_str).unwrap_or("");
+        let rest = &a[i + 1..];
+        match cmd {
+            "realpath" => {
+                if let Some(s) = opt(d, "realpath_out") { print!("{s}"); }
+                else if rest.len() > 2 { for x in &rest[2..] { println!("{x}"); } }
+                exit(rc(d, "realpath_rc", 0));
+            }
+            "head" => {
+                let t = rest.get(3).map(String::as_str).unwrap_or("");
+                if t.ends_with("/.runner") && opt(d, "runner_json").is_some() { emit(d, "runner_json"); exit(0); }
+                if t.ends_with("/.service") && opt(d, "service_txt").is_some() { emit(d, "service_txt"); exit(0); }
+                exit(1);
+            }
+            "systemctl" => { emit(d, "systemctl_out"); exit(rc(d, "systemctl_rc", 0)); }
+            "pgrep" => {
+                let p = rest.get(1).map(String::as_str).unwrap_or("");
+                if p.contains("Runner.Worker") { emit(d, "busy_out"); exit(rc(d, "busy_rc", 1)); }
+                if p.contains("unsvc") { emit(d, "inv_pgrep_out"); exit(rc(d, "inv_pgrep_rc", 1)); }
+                emit(d, "idle_out"); exit(rc(d, "idle_rc", 1));
+            }
+            _ => {}
+        }
+    }
+    exit(1);
+}
+"#,
+        )
+        .unwrap();
+        let st1 = Command::new("rustc")
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(&wexe)
+            .arg(&wsrc)
+            .status()
+            .unwrap();
+        assert!(st1.success(), "compile fake_wsl.exe failed");
+        let gsrc = bin.join("fake_gh.rs");
+        let gexe = bin.join("gh.exe");
+        fs::write(&gsrc, format!("fn main() {{ println!(\"{SHA}\"); }}\n")).unwrap();
+        let st2 = Command::new("rustc")
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(&gexe)
+            .arg(&gsrc)
+            .status()
+            .unwrap();
+        (wexe, st2.success())
+    };
+    assert!(gh_ok);
+
+    let old = env::var_os("PATH").unwrap_or_default();
+    let joined = env::join_paths(std::iter::once(bin).chain(env::split_paths(&old))).unwrap();
+    fs::create_dir_all(dir.path().join("tmp")).unwrap();
+    let out = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ci_status_check::runner_alive::coverage_ci_runner_alive::wsl_inventory_retirement_and_live_runner_cross_platform",
+            "--nocapture",
+        ])
+        .env(CHILD, dir.path())
+        .env("NHM_TEST_WSL_BIN", wsl_bin)
+        .env("NHM_FAKE_WSL_DIR", &wsl)
+        .env("PATH", joined)
+        .env("LOCALAPPDATA", dir.path().join("localdata"))
+        .env("APPDATA", dir.path().join("appdata"))
+        .env("XDG_DATA_HOME", dir.path().join("xdgdata"))
+        .env("HOME", dir.path().join("home"))
+        .env("USERPROFILE", dir.path().join("home"))
+        .env("TMPDIR", dir.path().join("tmp"))
+        .env("TEMP", dir.path().join("tmp"))
+        .env("TMP", dir.path().join("tmp"))
+        .env("HOOKMAKER_ROOT", dir.path().join("hmroot"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "wsl_cross failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

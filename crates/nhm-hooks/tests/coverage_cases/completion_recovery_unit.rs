@@ -291,3 +291,75 @@ fn set_verified_incident_recovery_validates_note_and_reason_and_active_markers()
     set_verified_incident_recovery(&mut ledger, &key, "rec", long_reason).unwrap();
     assert!(ledger.test_incident_resolved(&key));
 }
+
+#[test]
+fn recovery_rejects_live_died_active_markers_and_non_actionable_pending_notes() {
+    let dir = tempdir().unwrap();
+    let state = dir.path().join("state");
+    let proj = dir.path().join("proj");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(proj.join(".ai")).unwrap();
+    init_git_repo(&proj);
+    let root = proj.to_string_lossy().into_owned();
+    let pk = "pkrec2";
+    let key = short_hash("cmd|terminated|timeout|");
+    let long_reason = "Verified root cause, added regression test, cleaned leaked child process, and confirmed clean guarded rerun.";
+
+    fs::write(
+        proj.join(".ai/BUGS.md"),
+        format!("## Bug\nTest incident: {key}\nCause: timeout loop in helper.\nFix: bounded deadline and verified clean run.\nPrevention: added regression test covering deadline.\n"),
+    )
+    .unwrap();
+
+    let now = Utc::now();
+    let neg_doc = json!({
+        "runId": "neg2",
+        "commandFingerprint": "cmd",
+        "workingDirectory": root,
+        "overall": "terminated",
+        "terminated": true,
+        "terminateReason": "timeout",
+        "leakedProcessIds": ["not-a-pid"],
+        "startedUtc": (now - Duration::minutes(10)).to_rfc3339(),
+        "endedUtc": (now - Duration::minutes(5)).to_rfc3339(),
+    });
+    fs::write(
+        state.join(format!("TestRunGuard-result-{pk}-neg2.json")),
+        neg_doc.to_string(),
+    )
+    .unwrap();
+    let rec_early = json!({
+        "runId": "rec2",
+        "commandFingerprint": "cmd",
+        "workingDirectory": root,
+        "overall": "ok",
+        "terminated": false,
+        "leakedProcessIds": [],
+        "startedUtc": (now - Duration::minutes(8)).to_rfc3339(),
+        "endedUtc": (now - Duration::minutes(4)).to_rfc3339(),
+    });
+    fs::write(
+        state.join(format!("TestRunGuard-result-{pk}-rec2.json")),
+        rec_early.to_string(),
+    )
+    .unwrap();
+
+    let mut ledger = CompletionLedger::load(&state, &root, pk, 12);
+    assert!(set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).is_err());
+
+    // Died/ownerless active marker rejects recovery.
+    let dead_act = state.join(format!("TestRunGuard-active-{pk}-dead.json"));
+    fs::write(
+        &dead_act,
+        json!({"pid": 99999999, "runId": "dead1", "startedUtc": (now - Duration::minutes(2)).to_rfc3339()}).to_string(),
+    )
+    .unwrap();
+    assert!(set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).is_err());
+    let _ = fs::remove_file(&dead_act);
+
+    // Non-actionable pending note rejects recovery.
+    ledger
+        .pending_notes
+        .insert(key.clone(), json!({"reason": "", "baseline": 0}));
+    assert!(set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).is_err());
+}

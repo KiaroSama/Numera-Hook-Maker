@@ -48,6 +48,16 @@ pub struct LiveProjectRunner {
     pub stop: String,
 }
 
+fn wsl_program() -> String {
+    #[cfg(test)]
+    if let Ok(p) = std::env::var("NHM_TEST_WSL_BIN")
+        && !p.trim().is_empty()
+    {
+        return p;
+    }
+    "wsl.exe".to_owned()
+}
+
 /// V106 fix (`_ciretirement.ps1:28,42`): normalizes `\` -> `/` on Windows runner
 /// executable paths before comparing against service `ImagePath`.
 pub fn normalize_windows_runner_path(path: &str) -> String {
@@ -142,8 +152,9 @@ pub fn get_ci_local_runner_inventory(project_root: &str, repo_slug: &str) -> Vec
         return out;
     };
     let linux_root = format!("/srv/ci/runners/{}", repo_name.to_ascii_lowercase());
+    let wsl_bin = wsl_program();
     let (wok, wcode, wlines) = run_command_bounded(
-        "wsl.exe",
+        &wsl_bin,
         &["--list", "--running", "--quiet"],
         None,
         3,
@@ -166,7 +177,7 @@ pub fn get_ci_local_runner_inventory(project_root: &str, repo_slug: &str) -> Vec
         let p_run = format!("{linux_root}/runsvc.sh");
         let p_work = format!("{linux_root}/_work");
         let (rok, rcode, rlines) = run_command_bounded(
-            "wsl.exe",
+            &wsl_bin,
             &[
                 "-d",
                 &distro,
@@ -191,14 +202,14 @@ pub fn get_ci_local_runner_inventory(project_root: &str, repo_slug: &str) -> Vec
             continue;
         }
         let (cok, ccode, clines) = run_command_bounded(
-            "wsl.exe",
+            &wsl_bin,
             &["-d", &distro, "-e", "head", "-c", "4097", "--", &p_runner],
             None,
             3,
             &[("WSL_UTF8", "1")],
         );
         let (sok, scode, slines) = run_command_bounded(
-            "wsl.exe",
+            &wsl_bin,
             &["-d", &distro, "-e", "head", "-c", "513", "--", &p_svc],
             None,
             3,
@@ -220,7 +231,7 @@ pub fn get_ci_local_runner_inventory(project_root: &str, repo_slug: &str) -> Vec
             continue;
         }
         let (uok, ucode, ulines) = run_command_bounded(
-            "wsl.exe",
+            &wsl_bin,
             &[
                 "-d",
                 &distro,
@@ -257,7 +268,7 @@ pub fn get_ci_local_runner_inventory(project_root: &str, repo_slug: &str) -> Vec
             continue;
         }
         let (_, pcode, plines) = run_command_bounded(
-            "wsl.exe",
+            &wsl_bin,
             &[
                 "-d",
                 &distro,
@@ -471,8 +482,9 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
     if !test_manual_self_hosted_repo(project_root) {
         return unverified;
     }
+    let wsl_bin = wsl_program();
     let (wok, wcode, wlines) = run_command_bounded(
-        "wsl.exe",
+        &wsl_bin,
         &["--list", "--running", "--quiet"],
         None,
         5,
@@ -498,7 +510,7 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
     let mut stop_distro = String::new();
     for distro in running {
         let (_bok, bcode, blines) = run_command_bounded(
-            "wsl.exe",
+            &wsl_bin,
             &["-d", &distro, "-e", "pgrep", "-f", &busy_pat],
             None,
             5,
@@ -514,7 +526,7 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
             return idle_none;
         }
         let (_pok, pcode, plines) = run_command_bounded(
-            "wsl.exe",
+            &wsl_bin,
             &["-d", &distro, "-e", "pgrep", "-f", &path],
             None,
             5,

@@ -362,3 +362,42 @@ fn audit_marks_superseded_observation_when_newer_clean_pair_exists() {
     let new_row = obs.iter().find(|r| r["runId"] == "new-run").unwrap();
     assert_eq!(new_row["pairStatus"], "PAIRED");
 }
+
+#[test]
+fn deep_debug_seek_and_survivor_rows_cover_remaining_audit_branches() {
+    let dir = tempdir().unwrap();
+    let tx = dir.path().join("big-tx.jsonl");
+    let pad = "x".repeat(70_000);
+    let body = format!(
+        "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{pad}\"}}}}\n\
+         {{\"type\":\"user\",\"isMeta\":true,\"message\":{{\"role\":\"user\",\"content\":\"::deep-debug skip\"}}}}\n\
+         {{\"type\":\"user\",\"sourceToolAssistantUUID\":\"abc\",\"message\":{{\"role\":\"user\",\"content\":\"::deep-debug skip\"}}}}\n\
+         {{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"::deep-debug hit\"}}}}\n"
+    );
+    fs::write(&tx, body).unwrap();
+    assert!(test_deep_debug_transcript_command(tx.to_str().unwrap()));
+    assert!(!test_deep_debug_transcript_command("   "));
+    assert!(!test_deep_debug_transcript_command(
+        dir.path().join("missing.jsonl").to_str().unwrap()
+    ));
+
+    let state = dir.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    let since = Utc::now() - Duration::minutes(10);
+    let base_path = state.join("TestCompletionCheck-survbase-pk1-s1.json");
+    fs::write(
+        &base_path,
+        json!({"sessionId": "s1", "timestampUtc": since.to_rfc3339()}).to_string(),
+    )
+    .unwrap();
+    let mut warns = Vec::new();
+    let cfg = HashMap::new();
+    let _lines = build_survivor_advisory_lines(
+        dir.path().to_str().unwrap(),
+        "s1",
+        &state,
+        "pk1",
+        &cfg,
+        &mut warns,
+    );
+}

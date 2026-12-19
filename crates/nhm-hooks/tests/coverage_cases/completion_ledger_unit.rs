@@ -223,3 +223,66 @@ fn repair_legacy_obligations_retires_ordinary_failure_and_repairs_terminated_res
     assert!(ledger.test_result_incident_resolved(&term_doc, term_path.to_str().unwrap()));
     assert!(!ledger.test_result_incident_resolved(&term_doc, ""));
 }
+
+#[test]
+fn apply_disk_document_handles_legacy_fields_expired_markers_and_caps() {
+    let dir = tempdir().unwrap();
+    let state = dir.path().join("state");
+    let proj = dir.path().join("proj");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&proj).unwrap();
+    let root = proj.to_string_lossy().into_owned();
+    let pk = "pklg";
+    let mut resolved: Vec<String> = (0..(MAX_RESOLVED_INCIDENTS + 5))
+        .map(|i| format!("res-{i}"))
+        .collect();
+    resolved.push("res-dup".to_owned());
+    let mut pending: Vec<serde_json::Value> = (0..(MAX_PENDING_NOTES + 5))
+        .map(|i| json!({"key": format!("pk-{i}"), "reason": "r", "baseline": i}))
+        .collect();
+    pending.push(json!({"key": "res-dup", "reason": "skip", "baseline": 1}));
+    let doc = json!({
+        "retiredNotes": [{"key": "ret-1", "reason": "old"}],
+        "recoveryAssociations": [{"incidentKey": "inc-1", "negativeReceipts": []}],
+        "historicalDispositions": [{"runId": "hr-1", "reason": "disp"}],
+        "resolvedIncidents": resolved,
+        "pendingNotes": pending,
+        "expiredMarkers": [{"runId": "exp-1", "detail": "d"}, {"runId": "", "detail": "empty"}],
+    });
+    fs::write(
+        state.join(format!("TestCompletionCheck-{pk}.json")),
+        doc.to_string(),
+    )
+    .unwrap();
+    let mut ledger = CompletionLedger::load(&state, &root, pk, 12);
+    assert!(ledger.retired_notes.contains_key("ret-1"));
+    assert!(ledger.recovery_associations.contains_key("inc-1"));
+    assert!(ledger.historical_dispositions.contains_key("hr-1"));
+    assert!(ledger.resolved_incidents.len() <= MAX_RESOLVED_INCIDENTS);
+    assert!(ledger.pending_notes.len() <= MAX_PENDING_NOTES);
+
+    // Re-apply disk doc (non-initial) merges actionable entry over non-actionable.
+    let merge_doc = json!({
+        "pendingNotes": [
+            {"key": "merge-1", "reason": "new", "baseline": 2, "origin": {"kind": "result", "path": "a.json"}}
+        ],
+        "expiredMarkers": [{"runId": "exp-2", "detail": "d2"}]
+    });
+    ledger
+        .pending_notes
+        .insert("merge-1".to_owned(), json!({"reason": "", "baseline": 10}));
+    ledger.apply_disk_document(&merge_doc, false);
+    assert!(ledger.pending_notes.contains_key("merge-1"));
+
+    // Legacy single-field format when arrays are omitted.
+    let leg_doc = json!({
+        "resolvedIncident": "leg-res",
+        "pendingNoteKey": "leg-pend",
+        "pendingNoteReason": "why",
+        "pendingNoteBaseline": 4,
+    });
+    let mut leg_ledger = CompletionLedger::load(&state, &root, "pk-leg2", 12);
+    leg_ledger.apply_disk_document(&leg_doc, true);
+    assert!(leg_ledger.resolved_incidents.iter().any(|x| x == "leg-res"));
+    assert!(leg_ledger.pending_notes.contains_key("leg-pend"));
+}
