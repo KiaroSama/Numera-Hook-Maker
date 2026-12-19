@@ -113,7 +113,8 @@ fn utf8_classification_and_cross_project_sync_helpers_cover_branches() {
     let sp_s = sp.to_string_lossy().into_owned();
     assert!(get_scan_stamp_path(&sp_s).is_ok());
     assert!(set_route_scan_stamp(&sp_s).is_ok());
-    assert!(test_route_scan_fresh(&sp_s, "Stop", 60).unwrap());
+    assert!(!test_route_scan_fresh(&sp_s, "Stop", 60).unwrap());
+    assert!(test_route_scan_fresh(&sp_s, "UserPromptSubmit", 60).unwrap());
     let _ = test_sync_state_path(&root_s, &sp_s);
     let _elig = get_eligible_files(&root_s, &root_s, &[".txt".to_owned()], &[], 1024 * 1024);
 }
