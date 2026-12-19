@@ -553,11 +553,8 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
 
     // Manual compliant workflow -> pending Block ("final dispatch missing").
     let man_wf = sandbox_path.join("man-wf");
-    write(
-        &man_wf,
-        ".github/workflows/ci.yml",
-        "name: CI\non: [workflow_dispatch]\njobs:\n  build:\n    name: Build\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Test\n        run: echo ok\n",
-    );
+    let man_yaml = "name: CI\non: [workflow_dispatch]\njobs:\n  build:\n    name: Build\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Test\n        run: cargo test\n";
+    write(&man_wf, ".github/workflows/ci.yml", man_yaml);
     let man_str = man_wf.to_string_lossy().into_owned();
     ctx.git_cache.insert(
         format!("{man_str}|for-each-ref\x1f--format=%(refname:short)|%(upstream:remotename)|%(upstream:remoteref)|%(upstream:short)|%(objectname)\x1frefs/heads/main"),
@@ -579,10 +576,7 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
     );
     ctx.git_cache.insert(
         format!("{man_str}|show\x1f{sha}:.github/workflows/ci.yml"),
-        "name: CI\non: [workflow_dispatch]\njobs:\n  build:\n    name: Build\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Test\n        run: echo ok"
-            .lines()
-            .map(str::to_owned)
-            .collect(),
+        man_yaml.trim_end().lines().map(str::to_owned).collect(),
     );
     let bctx_man = CiBlockContext {
         cwd: &man_str,
