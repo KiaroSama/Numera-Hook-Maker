@@ -229,8 +229,9 @@ fn utf8_classification_and_git_quoted_path_cover_all_branches() {
         get_utf8_classification(b"\x00\x00\x00\x00\x00\x00\x00\x00", false),
         "binary"
     );
-    let mut opaque = vec![0x81u8, 0x8d, 0x8f, 0x90, 0x9d, 0x01, 0x02, 0x03];
-    opaque.resize(96, 0x04);
+    // Odd length (95) prevents accidental valid UTF-16LE/BE; >= 1/4 high bytes and >= 1/16 controls.
+    let mut opaque = vec![0x81u8; 32];
+    opaque.extend(std::iter::repeat_n(0x04u8, 63));
     assert!(binary_evidence_is_opaque(&opaque, true));
     assert_eq!(get_utf8_classification(&opaque, false), "binary");
 
