@@ -85,3 +85,12 @@ the unrelated root note first for the differently cased path. The native
 test uses a disposable Git index and checks all three exact output lines.
 Only ranking comparison keys are case-folded: tracked/displayed paths,
 review scopes, acknowledgment validation, and other decisions are unchanged.
+
+### Writing-Voice comments beginning with an exclamation
+
+The pinned PowerShell helper treats a separated `# ! Important note for
+readers.` as English prose but excludes an actual adjacent `#!` shebang.
+Rust previously stripped the leading space before classifying the marker,
+then discarded both lines as if they were shebangs. The regression checks
+the extracted prose, detected language, and standalone shebang exclusion
+using strings only; it does not execute either input.
