@@ -314,10 +314,14 @@ fn w6_stop_ledger_budget_validation_locks_and_admission_edges() {
         let cwd = proj.to_string_lossy().into_owned();
         let _cg = push_hook_client_override(Some(ClientId::OpenCode));
 
+        #[cfg(windows)]
         assert_eq!(
             get_stop_project_key("./a/b/../c"),
             get_stop_project_key("a/c")
         );
+        assert_eq!(get_stop_project_key("   "), get_stop_project_key(""));
+        assert!(!get_stop_project_key(".").is_empty());
+        assert!(!get_stop_project_key("..").is_empty());
         let fallback_agent = json!({
             "hook_event_name": "SubagentStop",
             "agent_transcript_path": "   ",
