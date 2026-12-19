@@ -58,6 +58,12 @@ fn w6b_ai_memory_stale_other_files_cooldown_and_fresh() {
             HookResultKind::Silent
         );
 
+        let git_ok = Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&proj)
+            .status()
+            .unwrap();
+        assert!(git_ok.success());
         let src = proj.join("work.rs");
         let mem = ai_dir.join("memory.md");
         fs::write(&src, "fn main() {}\n").unwrap();
@@ -161,13 +167,9 @@ fn w6b_install_location_cuda_python_pip_and_execute_edges() {
         let pip_empty = vec![s("python"), s("-m"), s("pip"), s("install")];
         assert!(get_install_findings(&pip_empty, &pip_empty, &cwd, &mut Vec::new()).is_empty());
 
-        let pip_ext = vec![
-            s(r"C:\ExternalPy\Scripts\python.exe"),
-            s("-m"),
-            s("pip"),
-            s("install"),
-            s("requests"),
-        ];
+        let ext_py = root.join("ExternalPy").join("Scripts").join("python.exe");
+        let ext_py_s = ext_py.to_string_lossy().into_owned();
+        let pip_ext = vec![ext_py_s, s("-m"), s("pip"), s("install"), s("requests")];
         let ext_f = get_install_findings(&pip_ext, &pip_ext, &cwd, &mut Vec::new());
         assert_eq!(ext_f.len(), 1);
 
