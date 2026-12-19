@@ -284,7 +284,7 @@ fn w6_mcp_usage_check_research_legacy_optout_block_and_advisory() {
                 json!({"type":"user","message":{"content":"Should we rewrite this to Rust?"}})
                     .to_string(),
                 json!({"type":"assistant","message":{"content":[
-                    {"type":"text","text":"No rewrite needed.\nMCP used: none - pure docs change"}
+                    {"type":"text","text":"No rewrite needed.\nMCP used: Context7 (rust-anything: none - pure docs change)"}
                 ]}})
                 .to_string(),
             ],

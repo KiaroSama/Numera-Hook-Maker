@@ -174,9 +174,9 @@ fn w6_git_sync_pretool_stop_advisory_dirty_and_extras() {
             .filter_map(Result::ok)
             .map(|e| e.path())
             .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("GitSyncCheck-baseline-"))
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("GitSyncCheck-baseline-") && n.ends_with(".json")
+                })
             })
             .unwrap();
         let mut baseline = read_json(&baseline_path);
