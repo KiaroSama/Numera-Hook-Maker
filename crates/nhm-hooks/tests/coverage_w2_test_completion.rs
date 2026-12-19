@@ -120,7 +120,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
         let dd_t = root_path.join("dd.jsonl");
         fs::write(
             &dd_t,
-            json!({"type":"user","message":{"role":"user","content":"Run ::deep-debug now"}})
+            json!({"type":"user","message":{"role":"user","content":"::deep-debug investigate failing parser"}})
                 .to_string()
                 + "\n",
         )
