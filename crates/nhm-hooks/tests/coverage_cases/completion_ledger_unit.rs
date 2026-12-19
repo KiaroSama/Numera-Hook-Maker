@@ -254,7 +254,7 @@ fn apply_disk_document_handles_legacy_fields_expired_markers_and_caps() {
         doc.to_string(),
     )
     .unwrap();
-    let mut ledger = CompletionLedger::load(&state, &root, pk, 12);
+    let ledger = CompletionLedger::load(&state, &root, pk, 12);
     assert!(ledger.retired_notes.contains_key("ret-1"));
     assert!(ledger.recovery_associations.contains_key("inc-1"));
     assert!(ledger.historical_dispositions.contains_key("hr-1"));

@@ -85,7 +85,7 @@ fn utf8_classification_and_cross_project_sync_helpers_cover_branches() {
     );
 
     // cross_project_sync route_state & sync_paths.
-    let obj = json!({"roots": ["a", "b"], "nested": {"k": "v"}});
+    let obj = json!({"root": "a", "aliases": ["b", "  "], "nested": {"k": "v"}});
     assert!(get_property_value(Some(&obj), None, None, "nested", json!(null)).is_object());
     assert!(!get_string_hash("abc").is_empty());
     assert!(!get_safe_id("Route / One!").is_empty());
