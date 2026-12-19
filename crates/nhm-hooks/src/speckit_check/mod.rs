@@ -562,3 +562,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/speckit_refresh.rs"]
+mod coverage_refresh;
