@@ -311,12 +311,13 @@ pub fn prompt_project_roots<R: BufRead, W: Write>(
             write_error_line("Enter a directory path, or 'done' to continue.");
             continue;
         }
-        let expanded = Path::new(&ans);
+        let cleaned = ans.trim().trim_matches('"').trim_matches('\'').trim();
+        let expanded = Path::new(cleaned);
         if !expanded.is_dir() {
             write_error_line(&format!("Directory does not exist: {ans}"));
             continue;
         }
-        let real = trim_trailing_dir_sep(&resolve_real_directory_path(&ans));
+        let real = trim_trailing_dir_sep(&resolve_real_directory_path(cleaned));
         if roots.iter().any(|r| r.eq_ignore_ascii_case(&real)) {
             write_note_line("Project already added.");
             continue;

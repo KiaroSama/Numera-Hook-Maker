@@ -505,10 +505,16 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
                     None,
                     false,
                 );
-                let project_input = read_answer(reader, writer, &prompt)?;
-                if project_input == "0" {
+                let project_input_raw = read_answer(reader, writer, &prompt)?;
+                if project_input_raw == "0" {
                     return Ok(StepOutcome::Back);
                 }
+                let project_input = project_input_raw
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim()
+                    .to_owned();
                 let reg = read_install_registry(tool_root);
                 let filter_canon = if project_input.is_empty() {
                     String::new()

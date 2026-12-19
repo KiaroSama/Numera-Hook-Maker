@@ -137,10 +137,25 @@ fn relocate_flow_accepts_single_guess_on_enter_and_batches_registry() {
 
     // Reset registry to test wizard Enter=accept on the single guess.
     let mut reg2 = InstallRegistry::default();
-    reg2.installs.push(RegistryRecord::Managed(old_rec));
+    reg2.installs.push(RegistryRecord::Managed(old_rec.clone()));
     save_install_registry(&tool, &reg2).unwrap();
     let mut input = std::io::Cursor::new(b"\n\n".as_slice());
     let mut output = Vec::new();
     let res = run_fix_relocated_projects(&mut input, &mut output, &tool, &cfg);
     assert!(res.is_ok(), "{res:?}");
+
+    // Reset registry to test double-quoted path input accepted cleanly.
+    let mut reg3 = InstallRegistry::default();
+    reg3.installs.push(RegistryRecord::Managed(old_rec));
+    save_install_registry(&tool, &reg3).unwrap();
+    let quoted_bytes = format!("\n\"{}\"\n", new_proj.display()).into_bytes();
+    let mut input_q = std::io::Cursor::new(quoted_bytes.as_slice());
+    let mut output_q = Vec::new();
+    let res_q = run_fix_relocated_projects(&mut input_q, &mut output_q, &tool, &cfg);
+    assert!(res_q.is_ok(), "{res_q:?}");
+    let text_q = String::from_utf8_lossy(&output_q);
+    assert!(
+        !text_q.contains("Directory does not exist"),
+        "quoted path rejected: {text_q}"
+    );
 }

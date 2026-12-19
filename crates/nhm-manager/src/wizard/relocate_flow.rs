@@ -99,11 +99,12 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
                 {
                     break Ok(Some(guesses[pick - 1].path.clone()));
                 }
-                if !Path::new(&input).is_dir() {
+                let cleaned = input.trim().trim_matches('"').trim_matches('\'').trim();
+                if !Path::new(cleaned).is_dir() {
                     write_error_line(&format!("Directory does not exist: {input}"));
                     continue;
                 }
-                break Ok(Some(input));
+                break Ok(Some(cleaned.to_owned()));
             };
             match new_root {
                 Err(()) => {

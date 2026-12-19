@@ -292,12 +292,13 @@ fn readme_badge_format_checks_live_endpoints_colours_ordering_and_self_links() {
             "# Demo\n<div align=\"center\">\n\n",
             "[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](https://github.com/o/r/actions/workflows/ci.yml)\n",
             "[![Codecov](https://codecov.io/gh/o/r/graph/badge.svg)](https://codecov.io/gh/o/r)\n",
+            "[![Gitleaks](https://github.com/o/r/actions/workflows/gitleaks.yml/badge.svg)](https://github.com/o/r/actions/workflows/gitleaks.yml)\n",
             "\n</div>\n",
         ),
     );
     let cc = get_readme_badge_state(root);
     assert!(cc.format.is_empty(), "{:?}", cc.format);
-    assert_eq!(cc.count, 2);
+    assert_eq!(cc.count, 3);
 }
 
 #[test]

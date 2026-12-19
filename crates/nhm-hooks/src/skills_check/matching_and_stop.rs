@@ -1,8 +1,13 @@
 //! Prompt matching and Stop/SubagentStop decision logic (`_promptmatch.ps1`, `_skillstop.ps1`).
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 
 use regex::Regex;
+
+static RE_REVERSE_SKILL_PROMPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:reverse[- ]?engineer\w*|decompile|disassembl\w*|ghidra|ida|radare2|rizin|frida|firmware|malware|binary[- ]diff|protocol[- ]reverse|mobile[- ]reverse)\b").ok()
+});
 
 use super::index_drift::test_skill_candidate;
 use super::{LocalSkillEntry, SkillIndex};
@@ -407,6 +412,10 @@ pub(super) fn match_prompt_skills(
         }
     }
 
+    let is_re_prompt = !is_android_apk
+        && RE_REVERSE_SKILL_PROMPT
+            .as_ref()
+            .is_some_and(|re| re.is_match(&stripped));
     for p in &index.plugin {
         if !test_skill_candidate(p) {
             continue;
@@ -424,10 +433,7 @@ pub(super) fn match_prompt_skills(
             && product_review_skills
                 .iter()
                 .any(|inv| p.invocation.eq_ignore_ascii_case(inv));
-        let is_reverse_skill_boost = !is_android_apk
-            && Regex::new(r"(?i)\b(?:reverse[- ]?engineer\w*|decompile|disassembl\w*|ghidra|ida|radare2|rizin|frida|firmware|malware|binary[- ]diff|protocol[- ]reverse|mobile[- ]reverse)\b")
-                .ok()
-                .is_some_and(|re| re.is_match(&stripped))
+        let is_reverse_skill_boost = is_re_prompt
             && matches!(
                 p.leaf.to_ascii_lowercase().as_str(),
                 "reverse-engineering"

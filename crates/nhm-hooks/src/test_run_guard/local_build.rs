@@ -101,9 +101,8 @@ fn is_targeted_cargo_test(options: &[String]) -> bool {
             || arg.starts_with("--example=")
             || (arg.starts_with("-p") && arg.len() > 2)
             || arg == "--lib"
+            || (!arg.starts_with('-') && !arg.trim().is_empty())
         {
-            has_target_scope = true;
-        } else if !arg.starts_with('-') && !arg.trim().is_empty() {
             has_target_scope = true;
         }
         i += 1;

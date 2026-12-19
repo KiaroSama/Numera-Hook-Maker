@@ -558,7 +558,7 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
         .unwrap_or("")
         .split(';')
         .map(str::trim)
-        .map(|p| p.trim_matches('"'))
+        .map(|p| p.trim_matches('"').trim_matches('\'').trim())
         .filter(|p| !p.is_empty())
     {
         let path = resolve_real_directory_path(target);

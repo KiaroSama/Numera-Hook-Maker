@@ -572,7 +572,7 @@ fn inspect_stop_deltas(
         ));
     }
     if !destination_branch.is_empty() {
-        let (mok, _, merged_out) = git_cmd(cwd, &["branch", "--merged", &destination_branch]);
+        let (mok, _, merged_out) = git_cmd(cwd, &["branch", "--merged", destination_branch]);
         if mok {
             let mut merged_side: Vec<String> = Vec::new();
             for line in merged_out {
