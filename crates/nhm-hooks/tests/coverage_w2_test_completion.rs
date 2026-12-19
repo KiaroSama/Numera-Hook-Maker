@@ -204,7 +204,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
             }),
         );
         let dead_out = test_completion_check::execute(&stop, Some(ClientId::Claude));
-        assert_eq!(dead_out.kind, HookResultKind::Block);
+        assert_eq!(dead_out.kind, HookResultKind::Advisory);
         assert!(dead_out.message.contains("OWNERLESS/DIED"));
         assert!(dead_out.message.contains("run-dead"));
         fs::remove_file(&dead_path).unwrap();
@@ -283,7 +283,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
         let coord_out = test_completion_check::execute(&stop, Some(ClientId::Claude));
         assert_eq!(coord_out.kind, HookResultKind::Silent);
 
-        // Historical disposition referencing missing runId blocks with clear message.
+        // Historical disposition referencing missing runId reports Advisory with clear message.
         let ledger_path = state_dir.join(format!("TestCompletionCheck-ledger-{key}.json"));
         write_json(
             &ledger_path,
@@ -294,16 +294,16 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
                 "pendingNotes": {},
                 "resolvedIncidents": [],
                 "expiredMarkers": [],
-                "historicalDispositions": {
-                    "missing-run": {
+                "historicalDispositions": [
+                    {
                         "runId": "missing-run",
                         "reason": "test fixture disposition"
                     }
-                }
+                ]
             }),
         );
         let hist_out = test_completion_check::execute(&stop, Some(ClientId::Claude));
-        assert_eq!(hist_out.kind, HookResultKind::Block);
+        assert_eq!(hist_out.kind, HookResultKind::Advisory);
         assert!(
             hist_out
                 .message
