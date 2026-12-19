@@ -206,8 +206,19 @@ pub fn run_cost_report(
         }
         vec![tp.clone()]
     } else {
-        let user_profile = dirs::home_dir()
-            .or_else(|| std::env::var("USERPROFILE").ok().map(PathBuf::from))
+        let user_profile = std::env::var("USERPROFILE")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(dirs::home_dir)
             .unwrap_or_else(std::env::temp_dir);
         let folder = user_profile
             .join(".claude")
