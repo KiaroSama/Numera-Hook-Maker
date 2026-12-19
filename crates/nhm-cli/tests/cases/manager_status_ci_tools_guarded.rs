@@ -525,3 +525,206 @@ fn report_cost_reports_missing_paths_and_empty_transcripts_distinctly() {
     assert_eq!(json["RecordCount"], 0);
     assert_eq!(json["Rows"], serde_json::json!([]));
 }
+
+fn scan_status_fixture(
+    env: &IsolatedEnv,
+    root: &std::path::Path,
+    options: &[&str],
+) -> serde_json::Value {
+    let report = env.root.join("reports/status.json");
+    let result_path = report.to_string_lossy();
+    let tool_root = env.tool_root.to_string_lossy();
+    let scan_root = root.to_string_lossy();
+    let mut args = vec![
+        "status",
+        "--scan-root",
+        &scan_root,
+        "--result-path",
+        &result_path,
+        "--tool-root",
+        &tool_root,
+    ];
+    args.extend_from_slice(options);
+    let output = env.run(&args, "", None);
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    serde_json::from_slice(&fs::read(report).unwrap()).unwrap()
+}
+
+fn write_status_settings(
+    project: &std::path::Path,
+    relative_path: &str,
+    settings: &serde_json::Value,
+) -> PathBuf {
+    let path = project.join(relative_path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, settings.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn status_groups_inert_client_registrations_and_prunes_dependency_directories() {
+    let env = IsolatedEnv::new();
+    let claude = json!({"hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": "external-note-helper.exe"}]}],
+        "SessionStart": [{"matcher": "startup", "hooks": [
+            {"type": "command", "commandWindows": "external-note-helper.exe"}
+        ]}]
+    }});
+    let codex = json!({"hooks": {
+        "SessionStart": [{"hooks": [
+            {"type": "command", "command": "external-catalog-helper.exe"}
+        ]}]
+    }});
+    let claude_path = write_status_settings(&env.project, ".claude/settings.local.json", &claude);
+    let codex_path = write_status_settings(&env.project, ".codex/hooks.json", &codex);
+    let excluded = env.project.join("node_modules/example");
+    write_status_settings(&excluded, ".claude/settings.local.json", &claude);
+    let before = [
+        fs::read(&claude_path).unwrap(),
+        fs::read(&codex_path).unwrap(),
+    ];
+    let report = scan_status_fixture(&env, &env.project, &["--no-persist"]);
+    assert_eq!(report["overall"], "ok", "{report}");
+    assert_eq!(report["coverage"]["complete"], true);
+    assert_eq!(report["coverage"]["prunedNames"], json!(["node_modules"]));
+    assert_eq!(report["counts"]["settingsFiles"], 2);
+    assert_eq!(report["counts"]["logicalHooks"], 2);
+    let findings = report["findings"].as_array().unwrap();
+    let summary = findings
+        .iter()
+        .find(|f| f["hookType"] == "ClaudeRegistration")
+        .unwrap();
+    assert_eq!(summary["managedBy"], "external");
+    assert_eq!(summary["removalPolicy"], "unavailable");
+    assert_eq!(
+        summary["clients"][0]["events"],
+        json!(["SessionStart", "Stop"])
+    );
+    assert_eq!(
+        summary["clients"][0]["commandFieldNames"],
+        json!(["command", "commandWindows"])
+    );
+    assert_eq!(
+        summary["clients"][0]["parsedTargets"],
+        json!(["external-note-helper.exe"])
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["hookType"] == "CodexRegistration")
+    );
+    assert!(!env.state_dir.join("install-registry.d").exists());
+    assert_eq!(
+        [
+            fs::read(claude_path).unwrap(),
+            fs::read(codex_path).unwrap()
+        ],
+        before
+    );
+}
+
+#[test]
+fn status_marks_absent_records_only_after_a_complete_scan_of_their_root() {
+    let env = IsolatedEnv::new();
+    let nested = env.project.join("src/nested");
+    let sibling = env.root.join("project-other");
+    let settings = json!({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "external-note-helper.exe"}
+    ]}]}});
+    let path = write_status_settings(&nested, ".claude/settings.local.json", &settings);
+    write_status_settings(&sibling, ".claude/settings.local.json", &settings);
+    let initial = scan_status_fixture(&env, &env.project, &[]);
+    let siblings = scan_status_fixture(&env, &sibling, &[]);
+    assert_eq!(initial["recordsAdded"], 1, "{initial}");
+    assert_eq!(siblings["recordsAdded"], 1, "{siblings}");
+    let record_path = |report: &serde_json::Value| {
+        let id = report["findings"][0]["id"].as_str().unwrap();
+        env.state_dir
+            .join("install-registry.d")
+            .join(format!("{id}.json"))
+    };
+    let record = |path: &std::path::Path| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    };
+    let nested_record = record_path(&initial);
+    let sibling_record = record_path(&siblings);
+    let first = record(&nested_record);
+    assert_eq!(first["status"], "active");
+    fs::remove_file(&path).unwrap();
+    let partial = scan_status_fixture(&env, &env.project, &["--max-depth", "1"]);
+    assert_eq!(partial["overall"], "partial", "{partial}");
+    assert_eq!(partial["coverage"]["complete"], false);
+    assert_eq!(partial["recordsUpdated"], 0);
+    assert_eq!(record(&nested_record)["status"], "active");
+    let complete = scan_status_fixture(&env, &env.project, &[]);
+    assert_eq!(complete["coverage"]["complete"], true);
+    assert_eq!(complete["recordsUpdated"], 1, "{complete}");
+    assert_eq!(record(&nested_record)["status"], "notSeen");
+    assert_eq!(record(&sibling_record)["status"], "active");
+    write_status_settings(&nested, ".claude/settings.local.json", &settings);
+    let reappeared = scan_status_fixture(&env, &env.project, &[]);
+    assert_eq!(reappeared["recordsUpdated"], 1, "{reappeared}");
+    assert_eq!(record(&nested_record)["status"], "active");
+    assert_eq!(
+        record(&nested_record)["firstSeenUtc"],
+        nhm_manager::registry::model::normalize_utc_timestamp(
+            first["firstSeenUtc"].as_str().unwrap()
+        )
+    );
+}
+
+#[test]
+fn status_reports_findings_without_overwriting_an_unreadable_registry() {
+    let env = IsolatedEnv::new();
+    let registry = env.state_dir.join("install-registry.json");
+    fs::write(&registry, b"not-json").unwrap();
+    write_status_settings(
+        &env.project,
+        ".claude/settings.local.json",
+        &json!({"hooks": {"Stop": [{"hooks": [{"command": "external-note-helper.exe"}]}]}}),
+    );
+    let report = scan_status_fixture(&env, &env.project, &[]);
+    assert_eq!(report["counts"]["logicalHooks"], 1, "{report}");
+    assert_eq!(report["recordsAdded"], 0);
+    assert!(
+        report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning
+                    .as_str()
+                    .unwrap()
+                    .contains("no scan results were persisted")
+            }),
+        "{report}"
+    );
+    assert_eq!(fs::read(registry).unwrap(), b"not-json");
+    assert!(!env.state_dir.join("install-registry.d").exists());
+}
+
+#[test]
+fn status_surfaces_malformed_settings_and_keeps_other_findings_visible() {
+    let env = IsolatedEnv::new();
+    let invalid = env.project.join(".claude/settings.local.json");
+    fs::create_dir_all(invalid.parent().unwrap()).unwrap();
+    fs::write(&invalid, b"{").unwrap();
+    write_status_settings(
+        &env.project,
+        ".codex/hooks.json",
+        &json!({"hooks": {"Stop": [{"hooks": [{"command": "external-note-helper.exe"}]}]}}),
+    );
+    let report = scan_status_fixture(&env, &env.project, &["--no-persist"]);
+    assert_eq!(report["overall"], "partial", "{report}");
+    assert_eq!(report["counts"]["settingsFiles"], 2);
+    assert_eq!(report["counts"]["logicalHooks"], 1);
+    assert_eq!(report["findings"][0]["hookType"], "CodexRegistration");
+    assert!(
+        report["warnings"].as_array().unwrap().iter().any(|entry| {
+            let text = entry.as_str().unwrap();
+            text.contains("Invalid JSON") && text.contains("settings.local.json")
+        }),
+        "{report}"
+    );
+    assert_eq!(fs::read(invalid).unwrap(), b"{");
+}
