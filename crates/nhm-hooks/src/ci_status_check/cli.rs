@@ -41,8 +41,15 @@ pub fn invoke_ci_wait_command(
         ));
     }
     let path = get_ci_wait_path(state_dir, &info.repo_slug, expected_sha);
-    let pid = i64::from(std::process::id());
-    let started = Utc::now();
+    let pid_u32 = std::process::id();
+    let pid = i64::from(pid_u32);
+    let started = nhm_core::process_tree::get_process_snapshot(5)
+        .and_then(|snap| {
+            snap.into_iter()
+                .find(|e| e.process_id == pid_u32)
+                .and_then(|e| e.creation_date)
+        })
+        .unwrap_or_else(Utc::now);
     let lease = update_ci_wait_receipt(
         &path,
         expected_sha,

@@ -497,6 +497,18 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
         "name: Gitleaks\non: [push]\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n",
     );
     let sec_str = sec_wf.to_string_lossy().into_owned();
+    ctx.git_cache.insert(
+        format!("{sec_str}|for-each-ref\x1f--format=%(refname:short)|%(upstream:remotename)|%(upstream:remoteref)|%(upstream:short)|%(objectname)\x1frefs/heads/main"),
+        vec![format!("main|origin|refs/heads/main|origin/main|{sha}")],
+    );
+    ctx.git_cache.insert(
+        format!("{sec_str}|remote\x1fget-url\x1forigin"),
+        vec![format!("https://github.com/{REPO}.git")],
+    );
+    ctx.git_cache.insert(
+        format!("{sec_str}|log\x1f-1\x1f--format=%B\x1f{sha}"),
+        vec!["feat: code change".to_owned()],
+    );
     let bctx_sec = CiBlockContext {
         cwd: &sec_str,
         ..bctx
@@ -517,6 +529,20 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
         "name: CI\non: [workflow_dispatch]\njobs:\n  build:\n    name: Build\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Test\n        run: echo ok\n",
     );
     let man_str = man_wf.to_string_lossy().into_owned();
+    ctx.git_cache.insert(
+        format!("{man_str}|for-each-ref\x1f--format=%(refname:short)|%(upstream:remotename)|%(upstream:remoteref)|%(upstream:short)|%(objectname)\x1frefs/heads/main"),
+        vec![format!("main|origin|refs/heads/main|origin/main|{sha}")],
+    );
+    ctx.git_cache.insert(
+        format!("{man_str}|remote\x1fget-url\x1forigin"),
+        vec![format!("https://github.com/{REPO}.git")],
+    );
+    ctx.git_cache.insert(
+        format!("{man_str}|log\x1f-1\x1f--format=%B\x1f{sha}"),
+        vec!["feat: code change".to_owned()],
+    );
+    ctx.api_cache
+        .insert(format!("repos/{REPO}"), json!({"private": false}));
     ctx.git_cache.insert(
         format!("{man_str}|ls-tree\x1f-r\x1f--name-only\x1f{sha}\x1f--\x1f.github/workflows"),
         vec![".github/workflows/ci.yml".to_owned()],

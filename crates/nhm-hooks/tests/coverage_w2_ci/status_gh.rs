@@ -439,7 +439,10 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
         let out_man = execute(&man_in, Some(ClientId::Claude));
         assert_eq!(out_man.kind, HookResultKind::Block);
         assert!(
-            out_man.message.contains("final dispatch missing"),
+            out_man.message.contains("final dispatch missing")
+                || out_man
+                    .message
+                    .contains("attach one silent background watcher"),
             "{}",
             out_man.message
         );

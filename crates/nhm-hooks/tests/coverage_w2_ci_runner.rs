@@ -271,7 +271,7 @@ if [ "$1" = "-d" ]; then
           [ -f "$dir/busy_out" ] && cat "$dir/busy_out"
           exit "$rc"
           ;;
-        *runsvc*)
+        *unsvc*)
           [ -f "$dir/inv_pgrep_rc" ] && rc=$(cat "$dir/inv_pgrep_rc") || rc=1
           [ -f "$dir/inv_pgrep_out" ] && cat "$dir/inv_pgrep_out"
           exit "$rc"
