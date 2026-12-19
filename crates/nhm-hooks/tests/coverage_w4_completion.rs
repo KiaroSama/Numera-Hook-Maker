@@ -48,7 +48,7 @@ fn completion_w4_covers_completed_failure_always_note_cleanup_and_cli() {
     if let Some(sb) = std::env::var_os(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
-        let state = root.join("state");
+        let state = root.join("localdata").join("HookMaker").join("state");
         fs::create_dir_all(proj.join(".ai")).unwrap();
         fs::create_dir_all(&state).unwrap();
         let cwd = normalize_path(&proj.to_string_lossy());
@@ -177,7 +177,7 @@ fn completion_w4_historical_disposition_with_unavailable_repo() {
     if let Some(sb) = std::env::var_os(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
-        let state = root.join("state");
+        let state = root.join("localdata").join("HookMaker").join("state");
         fs::create_dir_all(&proj).unwrap();
         fs::create_dir_all(&state).unwrap();
         let cwd = normalize_path(&proj.to_string_lossy());

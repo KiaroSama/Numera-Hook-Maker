@@ -381,7 +381,7 @@ fn github_about_gap_parses_fake_gh_response_cross_platform() {
         let exe = bin.join("gh.exe");
         fs::write(
             &src,
-            "fn main() { println!(\"{\\\"description\\\":\\\"\\\",\\\"homepageUrl\\\":\\\"https://wrong.example\\\"}\"); }\n",
+            "fn main() { println!(\"{}\", r#\"{\"description\":\"\",\"homepageUrl\":\"https://wrong.example\"}\"#); }\n",
         )
         .unwrap();
         let st = Command::new("rustc")
