@@ -54,7 +54,7 @@ fn manual_workflow_covers_triggers_jobs_security_and_self_hosted_matrix() {
     assert!(triggers.iter().any(|t| t == "workflow_dispatch"));
     assert!(triggers.iter().any(|t| t == "push"));
 
-    let sec_yaml = "name: CodeQL\non: [push]\njobs:\n  analyze:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: github/codeql-action/analyze@v3\n";
+    let sec_yaml = "name: CodeQL\non: push\npermissions: {}\njobs:\n  analyze:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    permissions:\n      contents: read\n      security-events: write\n    steps:\n      - uses: actions/checkout@v4\n      - uses: github/codeql-action/init@v3\n        with:\n          languages: python\n          build-mode: none\n      - uses: github/codeql-action/analyze@v3\n";
     assert!(test_dedicated_security_workflow(sec_yaml));
     assert!(!test_workflow_self_hosted(sec_yaml));
     assert!(!test_dedicated_security_workflow(ci_yaml));
@@ -121,8 +121,11 @@ fn paths_and_json_io_cover_edge_cases_and_carryover_roundtrip() {
             test_path_inside(nested_s.clone(), repo_s.clone()).unwrap(),
             json!(true)
         );
+        let marker_dir = root.join("venv_dir");
+        fs::create_dir_all(&marker_dir).unwrap();
+        fs::write(marker_dir.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         assert!(test_is_marker_pruned_directory(
-            &root.join("node_modules/pkg").to_string_lossy()
+            &marker_dir.to_string_lossy()
         ));
         assert!(!test_is_marker_pruned_directory(&nested_s));
         assert_eq!(normalize_path(&find_git_project_root(&nested_s)), repo_s);

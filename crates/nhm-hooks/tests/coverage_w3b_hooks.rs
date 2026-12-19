@@ -48,7 +48,7 @@ fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
 
 #[test]
 fn utf8_classification_and_cross_project_sync_helpers_cover_branches() {
-    assert!(test_path_excluded("assets/logo.png"));
+    assert!(test_path_excluded("target/debug/app"));
     assert!(!test_path_excluded("src/main.rs"));
     assert!(!binary_evidence_is_opaque(b"hello world", true));
     assert_eq!(get_utf8_classification(b"plain ascii\n", false), "utf8");
