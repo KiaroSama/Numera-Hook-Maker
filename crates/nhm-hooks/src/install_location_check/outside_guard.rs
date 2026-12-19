@@ -229,7 +229,7 @@ pub(super) fn collect_outside_and_apk_warnings(
         }
     }
 
-    // 3. Directory/file creation and copy/move commands.
+    // 3. Directory/file creation, copy/move, and V109 active project folder rename/move block.
     let create_cmd = matches!(
         prog,
         "mkdir"
@@ -249,6 +249,69 @@ pub(super) fn collect_outside_and_apk_warnings(
         prog,
         "cp" | "copy" | "copy-item" | "cpi" | "mv" | "move" | "move-item" | "mi"
     );
+    let rename_mv_cmd = matches!(
+        prog,
+        "mv" | "move" | "move-item" | "mi" | "ren" | "rename" | "rename-item" | "rni"
+    );
+    let mut rename_sources: Vec<String> = Vec::new();
+    if rename_mv_cmd {
+        let src_flags = flag_values(&all_args, &["-Path", "-LiteralPath"]);
+        if !src_flags.is_empty() {
+            rename_sources.extend(src_flags);
+        } else {
+            let pos = positional_targets(&all_args);
+            if let Some(first) = pos.first() {
+                rename_sources.push(first.clone());
+            }
+        }
+    } else if matches!(prog, "python" | "python3" | "py") && {
+        let joined = all_args.join(" ");
+        joined.contains("os.rename(")
+            || joined.contains(".rename(")
+            || joined.contains("shutil.move(")
+    } {
+        for tok in &all_args {
+            let cleaned = tok.trim_matches(['"', '\'', '(', ')', ',', ';']);
+            if !cleaned.is_empty()
+                && (cleaned.contains('/') || cleaned.contains('\\') || cleaned == ".")
+            {
+                rename_sources.push(cleaned.to_owned());
+                break;
+            }
+        }
+    }
+    let root_norm_raw = project_root
+        .trim()
+        .trim_matches(['"', '\''])
+        .replace('\\', "/");
+    let (root_canon, _) = canonical_lex_cross_platform(&root_norm_raw);
+    let root_norm = root_canon.trim_end_matches('/');
+    for src in &rename_sources {
+        let s_raw = src.trim().trim_matches(['"', '\'']).replace('\\', "/");
+        if s_raw.is_empty() || root_norm.is_empty() {
+            continue;
+        }
+        let combined = if is_win_abs(&s_raw) || is_posix_abs(&s_raw) {
+            s_raw
+        } else {
+            format!("{root_norm}/{s_raw}")
+        };
+        let (src_canon, _) = canonical_lex_cross_platform(&combined);
+        let src_norm = src_canon.trim_end_matches('/');
+        if !src_norm.is_empty()
+            && (src_norm.eq_ignore_ascii_case(root_norm)
+                || (root_norm.len() > src_norm.len()
+                    && root_norm
+                        .to_ascii_lowercase()
+                        .starts_with(&format!("{}/", src_norm.to_ascii_lowercase()))))
+        {
+            out.push(PolicyWarning {
+                key: "project-folder-rename".to_owned(),
+                message: "Blocked: never rename or move the active project folder without explicit user permission.".to_owned(),
+            });
+            break;
+        }
+    }
     if create_cmd {
         write_targets.extend(flag_values(
             &all_args,

@@ -11,6 +11,7 @@ pub mod installer;
 pub mod path_canonical;
 pub mod registry;
 pub mod relocate;
+pub mod relocate_guess;
 pub mod results;
 pub mod status;
 pub mod uninstaller;

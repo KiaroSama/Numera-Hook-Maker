@@ -571,6 +571,31 @@ fn inspect_stop_deltas(
             b.name
         ));
     }
+    if !destination_branch.is_empty() {
+        let (mok, _, merged_out) = git_cmd(cwd, &["branch", "--merged", &destination_branch]);
+        if mok {
+            let mut merged_side: Vec<String> = Vec::new();
+            for line in merged_out {
+                let is_current = line.starts_with('*');
+                let name = line.trim_start_matches(['*', '+', ' ']).trim();
+                if name.is_empty()
+                    || is_current
+                    || name == destination_branch
+                    || matches!(name, "main" | "master" | "badges" | "gh-pages")
+                    || name.starts_with("release/")
+                {
+                    continue;
+                }
+                merged_side.push(name.to_owned());
+            }
+            if !merged_side.is_empty() {
+                advisory_extra.push(format!(
+                    "Merged side branch(es) still present ({}): delete locally (`git branch -d <branch>`) and remotely (`git push origin --delete <branch>`) immediately after merge.",
+                    merged_side.join(", ")
+                ));
+            }
+        }
+    }
     if scan_incomplete {
         advisory_extra.push("Worktree/branch PARTIAL; unseen entries.".to_owned());
     }

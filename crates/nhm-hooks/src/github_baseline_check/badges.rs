@@ -7,7 +7,7 @@ use std::path::Path;
 
 use regex::Regex;
 
-pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified badges/Donate (Badge #1 live CI status, Badge #2 live CI coverage %, tag-linked section-synced; end: ## Author -> brief ## License -> ## Donate last). App logo/signing: global-project-lifecycle-rules.md FULL.";
+pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified badges/Donate (Badge #1 live CI status, Badge #2 live CI coverage %, Badge #3 live Gitleaks status, tag-linked section-synced; end: ## Author -> brief ## License -> ## Donate last). App logo/signing: global-project-lifecycle-rules.md FULL.";
 const BADGE_MINIMUM: usize = 12;
 const BADGE_MAXIMUM: usize = 16;
 const BADGE_SCAN_LINES: usize = 40;
@@ -165,6 +165,14 @@ fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
         return Vec::new();
     };
 
+    let Ok(re_live_gitleaks) = Regex::new(
+        r"(?i)(?:gitleaks[^)\s]*badge\.svg|img\.shields\.io/github/actions/workflow/status/[^)\s]+gitleaks|assets/badges/gitleaks\.svg)",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(re_gitleaks_target) = Regex::new(r"(?i)(?:gitleaks|actions|workflow)") else {
+        return Vec::new();
+    };
     let mut all_linked: Vec<(String, String, String)> = Vec::new();
     let mut badges: Vec<BadgeEntry> = Vec::new();
     for line in lines {
@@ -201,35 +209,58 @@ fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
         return Vec::new();
     }
     let mut issues = Vec::new();
-    if let Some((_, url1, target1)) = all_linked.first() {
-        let lower_t = target1.to_ascii_lowercase();
-        let self_link = target1.is_empty()
-            || lower_t.contains("img.shields.io")
-            || lower_t.ends_with("/badge.svg");
-        if !re_live_ci.is_match(url1) || self_link {
-            issues.push(
-                "Badge #1 must be live linked CI status (GitHub Actions badge.svg or shields.io /github/actions/workflow/status/)"
-                    .to_owned(),
-            );
+    let doc_only_gitleaks_first = all_linked.first().is_some_and(|(_, u1, t1)| {
+        re_live_gitleaks.is_match(u1) && re_gitleaks_target.is_match(t1)
+    });
+    if !doc_only_gitleaks_first {
+        if let Some((_, url1, target1)) = all_linked.first() {
+            let lower_t = target1.to_ascii_lowercase();
+            let self_link = target1.is_empty()
+                || lower_t.contains("img.shields.io")
+                || lower_t.ends_with("/badge.svg");
+            if !re_live_ci.is_match(url1) || self_link {
+                issues.push(
+                    "Badge #1 must be live linked CI status (GitHub Actions badge.svg or shields.io /github/actions/workflow/status/)"
+                        .to_owned(),
+                );
+            }
         }
-    }
-    if all_linked.len() >= 2 {
-        let (alt2, url2, target2) = &all_linked[1];
-        let lower_url2 = url2.to_ascii_lowercase();
-        let lower_alt2 = alt2.to_ascii_lowercase();
-        let is_local_svg = lower_url2.contains("assets/badges/") && lower_url2.ends_with(".svg");
-        let is_cov = re_live_cov.is_match(url2)
-            && (!is_local_svg || re_cov_target.is_match(target2) || lower_alt2.contains("cov"));
-        let self_link =
-            target2.is_empty() || target2.to_ascii_lowercase().contains("img.shields.io");
-        if !is_cov || self_link {
-            issues.push(
-                "Badge #2 must be live CI coverage % (shields.io /endpoint, Codecov/Coveralls, or automated assets/badges/ SVG linked to coverage workflow)"
-                    .to_owned(),
-            );
+        if all_linked.len() >= 2 {
+            let (alt2, url2, target2) = &all_linked[1];
+            let lower_url2 = url2.to_ascii_lowercase();
+            let lower_alt2 = alt2.to_ascii_lowercase();
+            let is_local_svg =
+                lower_url2.contains("assets/badges/") && lower_url2.ends_with(".svg");
+            let is_cov = re_live_cov.is_match(url2)
+                && (!is_local_svg || re_cov_target.is_match(target2) || lower_alt2.contains("cov"));
+            let self_link =
+                target2.is_empty() || target2.to_ascii_lowercase().contains("img.shields.io");
+            if !is_cov || self_link {
+                issues.push(
+                    "Badge #2 must be live CI coverage % (shields.io /endpoint, Codecov/Coveralls, or automated assets/badges/ SVG linked to coverage workflow)"
+                        .to_owned(),
+                );
+            }
+        } else if all_linked.len() == 1 {
+            issues.push("Badge #2 missing (live CI coverage %)".to_owned());
         }
-    } else if all_linked.len() == 1 {
-        issues.push("Badge #2 missing (live CI coverage %)".to_owned());
+        if all_linked.len() >= 3 {
+            let (_, url3, target3) = &all_linked[2];
+            let self_link = target3.is_empty()
+                || target3.to_ascii_lowercase().contains("img.shields.io")
+                || target3.to_ascii_lowercase().ends_with("/badge.svg");
+            if !re_live_gitleaks.is_match(url3)
+                || !re_gitleaks_target.is_match(target3)
+                || self_link
+            {
+                issues.push(
+                    "Badge #3 must be live Gitleaks status (gitleaks.yml/badge.svg or shields.io workflow status linked to Gitleaks workflow/runs)"
+                        .to_owned(),
+                );
+            }
+        } else if all_linked.len() == 2 {
+            issues.push("Badge #3 missing (live Gitleaks status)".to_owned());
+        }
     }
     if badges.is_empty() {
         return issues;
@@ -363,13 +394,28 @@ mod tests {
             "{joined}"
         );
 
+        assert!(
+            joined.contains("Badge #3 must be live Gitleaks status"),
+            "{joined}"
+        );
+
+        // Valid #1 CI -> #2 Coverage -> #3 Gitleaks order.
         fs::write(
             &readme,
-            "# Demo\n<div align=\"center\">\n\n[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](https://github.com/o/r/actions/workflows/ci.yml)\n[![Coverage](assets/badges/coverage.svg)](https://github.com/o/r/actions/workflows/coverage.yml)\n[![Lang](https://img.shields.io/badge/Rust-1.100-8b5cf6)](#top)\n[![OS](https://img.shields.io/badge/OS-Win%20%7C%20Linux-0891b2)](#top)\n[![Size](https://img.shields.io/badge/Size-1MB-ca8a04)](#top)\n[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n\n</div>\n## Donate\n",
+            "# Demo\n<div align=\"center\">\n\n[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](https://github.com/o/r/actions/workflows/ci.yml)\n[![Coverage](assets/badges/coverage.svg)](https://github.com/o/r/actions/workflows/coverage.yml)\n[![Gitleaks](https://github.com/o/r/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/o/r/actions/workflows/gitleaks.yml)\n[![Lang](https://img.shields.io/badge/Rust-stable-8b5cf6)](#top)\n[![OS](https://img.shields.io/badge/OS-Win%20%7C%20Linux-0891b2)](#top)\n[![Size](https://img.shields.io/badge/Size-1MB-ca8a04)](#top)\n[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n\n</div>\n## Donate\n",
         )
         .unwrap();
         let ok_state = get_readme_badge_state(dir.path());
         assert!(ok_state.format.is_empty(), "{:?}", ok_state.format);
-        assert_eq!(ok_state.count, 6);
+        assert_eq!(ok_state.count, 7);
+
+        // Doc-only archive fallback: Gitleaks directly at Badge #1 passes without CI/Coverage errors.
+        fs::write(
+            &readme,
+            "# Archive\n<div align=\"center\">\n\n[![Gitleaks](https://github.com/o/r/actions/workflows/gitleaks.yml/badge.svg)](https://github.com/o/r/actions/workflows/gitleaks.yml)\n[![Lang](https://img.shields.io/badge/Docs-md-8b5cf6)](#top)\n[![OS](https://img.shields.io/badge/OS-All-0891b2)](#top)\n[![Size](https://img.shields.io/badge/Size-1MB-ca8a04)](#top)\n[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n\n</div>\n## Donate\n",
+        )
+        .unwrap();
+        let doc_state = get_readme_badge_state(dir.path());
+        assert!(doc_state.format.is_empty(), "{:?}", doc_state.format);
     }
 }

@@ -424,6 +424,23 @@ pub(super) fn match_prompt_skills(
             && product_review_skills
                 .iter()
                 .any(|inv| p.invocation.eq_ignore_ascii_case(inv));
+        let is_reverse_skill_boost = !is_android_apk
+            && Regex::new(r"(?i)\b(?:reverse[- ]?engineer\w*|decompile|disassembl\w*|ghidra|ida|radare2|rizin|frida|firmware|malware|binary[- ]diff|protocol[- ]reverse|mobile[- ]reverse)\b")
+                .ok()
+                .is_some_and(|re| re.is_match(&stripped))
+            && matches!(
+                p.leaf.to_ascii_lowercase().as_str(),
+                "reverse-engineering"
+                    | "ghidra-reverse"
+                    | "ida-reverse"
+                    | "radare2"
+                    | "binary-diff"
+                    | "apk-reverse"
+                    | "mobile-reverse"
+                    | "protocol-reverse"
+                    | "firmware-pentest"
+                    | "malware-analysis"
+            );
         let s = if p.leaf.eq_ignore_ascii_case("rust-anything")
             || p.name.eq_ignore_ascii_case("rust-anything")
         {
@@ -438,6 +455,8 @@ pub(super) fn match_prompt_skills(
             12
         } else if is_apk_pair {
             14
+        } else if is_reverse_skill_boost {
+            12
         } else if is_android_apk && p.leaf.eq_ignore_ascii_case("mobile-reverse") {
             get_skill_match_score(&p.leaf, &p.name, &p.description, &tokens).min(1)
         } else if special_12 {

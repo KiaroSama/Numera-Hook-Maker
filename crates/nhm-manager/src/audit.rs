@@ -41,18 +41,23 @@ impl ManagementAuditIdentity {
             _ => "unknown".to_owned(),
         };
 
-        let entries = get_process_snapshot(1).unwrap_or_default();
-        let self_entry = entries.iter().find(|p| p.process_id == pid);
-        let parent_id = self_entry.map(|p| p.parent_process_id).unwrap_or(0);
-        let parent_entry = if parent_id > 0 && parent_id != pid {
-            entries.iter().find(|p| p.process_id == parent_id)
-        } else {
-            None
-        };
-        let (parent_state, parent_name) = match parent_entry {
-            Some(p) => ("observed".to_owned(), p.name.clone()),
-            None => ("unknown".to_owned(), "unknown".to_owned()),
-        };
+        static PARENT_CACHE: OnceLock<(String, u32, String)> = OnceLock::new();
+        let (parent_state, parent_id, parent_name) = PARENT_CACHE
+            .get_or_init(|| {
+                let entries = get_process_snapshot(1).unwrap_or_default();
+                let self_entry = entries.iter().find(|p| p.process_id == pid);
+                let p_id = self_entry.map(|p| p.parent_process_id).unwrap_or(0);
+                let parent_entry = if p_id > 0 && p_id != pid {
+                    entries.iter().find(|p| p.process_id == p_id)
+                } else {
+                    None
+                };
+                match parent_entry {
+                    Some(p) => ("observed".to_owned(), p_id, p.name.clone()),
+                    None => ("unknown".to_owned(), p_id, "unknown".to_owned()),
+                }
+            })
+            .clone();
 
         Self {
             run_id: Uuid::new_v4().simple().to_string(),

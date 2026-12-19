@@ -247,9 +247,8 @@ fn handle_pre_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
             blind_wait.reason, blind_wait.safe_pattern
         );
         if tokens.iter().any(|t| program_name(t) == "gh") {
-            blind_msg.push_str(
-                " For hosted CI: attach one silent -WaitForCi watcher (jq-1.8.2 + gh --jq).",
-            );
+            blind_msg
+                .push_str(" For hosted CI: attach one silent -WaitForCi watcher (jq + gh --jq).");
         }
         if cfg.advisory_only {
             return message_output(

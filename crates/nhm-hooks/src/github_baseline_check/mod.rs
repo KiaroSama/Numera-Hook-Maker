@@ -209,6 +209,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             r"(?ms)^ {2}push\s*:[^\n]*\n(?: {3,}[^\n]*\n|[ \t\r]*\n)*? {3,}paths(?:-ignore)?\s*:",
         )
         .ok();
+        let mut has_gitleaks_workflow = false;
         for wf in &wf_files {
             let Ok(meta) = fs::metadata(wf) else {
                 continue;
@@ -234,6 +235,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             }
             let is_gl = name.to_ascii_lowercase().contains("gitleaks")
                 || re_gl.as_ref().is_some_and(|r| r.is_match(&text));
+            if is_gl {
+                has_gitleaks_workflow = true;
+            }
             if is_gl
                 && (re_gl_if.as_ref().is_some_and(|r| r.is_match(&text))
                     || re_gl_paths.as_ref().is_some_and(|r| r.is_match(&text)))
@@ -242,6 +246,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     "{name} push-skip defect: Gitleaks secret scan (push) must run green, never skipped (remove push if:/paths:)"
                 ));
             }
+        }
+        if !has_gitleaks_workflow && (has_code || !wf_files.is_empty()) {
+            workflow_problems.push(
+                "missing .github/workflows/gitleaks.yml: configure Gitleaks secret scan (push) to run green on every push (never skipped), and place it at README Badge #3"
+                    .to_owned(),
+            );
         }
     }
     for p in manual_state.problems {

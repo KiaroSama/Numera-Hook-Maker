@@ -153,7 +153,7 @@ fn setup_git_repo(proj: &Path) -> (String, String, String) {
 fn w5_ci_review_preview_enroll_mismatch_and_identity_reject() {
     const CHILD: &str = "NHM_W5_CI_REVIEW";
     if let Some(sb) = env::var_os(CHILD) {
-        let root = PathBuf::from(sb);
+        let root = dunce::canonicalize(PathBuf::from(sb)).unwrap();
         let tool = root.join("tool");
         let proj = root.join("proj");
         setup_tool(&tool);
@@ -290,7 +290,7 @@ fn w5_ci_review_preview_enroll_mismatch_and_identity_reject() {
 fn w5_ci_review_rejects_mismatched_workflow_identity() {
     const CHILD: &str = "NHM_W5_CI_REVIEW_BAD_WF";
     if let Some(sb) = env::var_os(CHILD) {
-        let root = PathBuf::from(sb);
+        let root = dunce::canonicalize(PathBuf::from(sb)).unwrap();
         let tool = root.join("tool");
         let proj = root.join("proj");
         setup_tool(&tool);

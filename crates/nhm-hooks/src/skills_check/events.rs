@@ -225,7 +225,7 @@ pub(super) fn handle_prompt_submit(ctx: &PromptSubmitCtx<'_>) -> HookOutput {
             "- Large/unfamiliar/security: Codebase-Memory-mcp/Graphify + SOFA (sofa:sofa); brainstorming: ambiguity; writing-plans: complex repair.".to_owned(),
             "- Bug: systematic-debugging/test-driven-development/verification-before-completion; runtime: DAP/debug-live.".to_owned(),
             "- Plan: executing-plans, test-driven-development, requesting-code-review, verification-before-completion.".to_owned(),
-            "- Security: security-audit-skill:security-audit FIRST, then semgrep/codeql/sarif-parsing, rust-review, claude-bughunter:*, reverse-skill:* (Android APK: apk-reverse:apk-reverse + rea:reverse-engineer-anything). Active needs ownership/consent/scope.".to_owned(),
+            "- Security: security-audit-skill:security-audit FIRST, then Snyk + Semgrep (fix EVERY valid finding before push), codeql/sarif-parsing, rust-review, claude-bughunter:*, reverse-skill:* (43 RE/security skills paired with REA + apk-reverse:apk-reverse). Active needs ownership/consent/scope.".to_owned(),
             "- UI/product review: product-engineer:* (ux-review, happy-path-audit, unhappy-paths, accessibility-audit, flow-test); JS/TS lint: oxlint-config:migrate-oxlint-config; perf/ports: fast-anything:*.".to_owned(),
             format!("- {ponytail_ref} ONCE; then safe cuts/targeted tests/final proof only."),
         ];

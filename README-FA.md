@@ -8,6 +8,7 @@
 
 [![CI status](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml)
 [![CI coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/KiaroSama/Numera-Hook-Maker/badges/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
+[![اسکن اسرار Gitleaks در پوش‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
 [![مجوز اختصاصی نرم‌افزار](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![آخرین تگ Git](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![آخرین نسخه امضاشده](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
@@ -19,7 +20,6 @@
 [![کلاینت‌های پشتیبانی‌شده](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309)](docs/HOOKS-FA.md)
 [![۳۱ هوک آماده داخلی](https://img.shields.io/badge/hooks-31%20built--in-15803d)](docs/HOOKS-FA.md)
 [![امضای Authenticode و RSA SHA-256](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-475569)](docs/signing/publisher.json)
-[![اسکن اسرار Gitleaks در پوش‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 ‏⁧[English](README.md) · [مرجع هوک‌ها](docs/HOOKS-FA.md) · [راهنمای مدیریت](docs/OPERATIONS-FA.md) · [تغییرات](CHANGELOG.md)⁩

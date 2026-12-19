@@ -535,6 +535,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         "Keep tracked/staged/linked/diagnostic/ambiguous/protected/user data.",
         "Delete only independently proven disposable project residue.",
         "Agent tools only; hook never deletes.",
+        "After fast local checks, clean generated temp files and scoped caches (e.g. cargo clean -p <pkg> after --dry-run; never bare cargo clean).",
         "Uncertain: retain/report.",
     ] {
         lines.push(inst.to_owned());

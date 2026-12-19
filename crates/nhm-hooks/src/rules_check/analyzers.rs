@@ -18,7 +18,7 @@ use walkdir::WalkDir;
 use crate::common::get_suppression_identity;
 use crate::skills_check::matching_and_stop::is_android_apk_re;
 
-pub(super) const APK_REVERSE_NOTE: &str = "ANDROID APK RE: BEFORE work read global-apk-reverse-rules.md + global-rea-rules.md FULL. Pair apk-reverse:apk-reverse (R1-R4, G1-G4 gates) + REA (289 tools; Linux absolute paths for WSL REA). Preserve non-signature META-INF/; keep unpacked artifacts inside an ignored project subfolder (never tmp/Program/outside-project). Explicit consent before patch/repack/ADB/Frida.";
+pub(super) const APK_REVERSE_NOTE: &str = "ANDROID APK RE: BEFORE work read global-apk-reverse-rules.md + global-rea-rules.md FULL. Pair apk-reverse:apk-reverse (R1-R4, G1-G4 gates) + REA (289 tools; Linux absolute paths for WSL REA) alongside reverse-skill:* (43 RE/security skills). Preserve non-signature META-INF/; keep unpacked artifacts inside an ignored project subfolder (never tmp/Program/outside-project). Explicit consent before patch/repack/ADB/Frida.";
 pub(super) const TELEGRAM_BOT_NOTE: &str = "TELEGRAM BOT: every bot role (admin/user/sub-user/sibling) exposes /language, immediately localizes setMyCommands (BotCommandScopeChat) + menus, keeps identical menus across roles, and keeps Telegram log channels English-only.";
 const TYPESCRIPT_FIRST_ADVICE: &str = "TypeScript-First Development Policy: first-party JS apps/scripts/tests use TS with \"strict\": true; no any or @ts-ignore. Compile to optimized JS. Document tooling-required JS exceptions. Rust/Python/other languages are out of scope.";
 

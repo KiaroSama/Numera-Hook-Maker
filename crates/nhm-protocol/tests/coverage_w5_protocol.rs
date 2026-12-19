@@ -23,6 +23,7 @@ fn w5_task_identity_boundary_continuation_and_degraded_paths() {
         assert!(get_task_scope(Some(&json!({}))).is_none());
 
         let mut inp = json!({
+            "hook_event_name": "UserPromptSubmit",
             "cwd": proj.to_string_lossy(),
             "session_id": "w5-task-sess",
             "prompt": "Build the Wave 5 coverage suite"
@@ -33,6 +34,10 @@ fn w5_task_identity_boundary_continuation_and_degraded_paths() {
         let id = get_current_user_task_identity(&inp);
         assert!(!id.degraded);
         assert!(!id.task_id.is_empty());
+
+        let mut stop_inp = inp.clone();
+        stop_inp["hook_event_name"] = json!("Stop");
+        register_user_task_boundary(&mut stop_inp);
 
         let cont = register_task_continuation(&inp, "First block reason", true);
         assert!(cont.ok, "state={}", cont.state);

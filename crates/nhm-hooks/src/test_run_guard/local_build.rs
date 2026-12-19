@@ -73,6 +73,85 @@ fn is_ci_ps1(name: &str) -> bool {
     RE_CI_PS1.as_ref().is_some_and(|re| re.is_match(name))
 }
 
+fn is_targeted_cargo_test(options: &[String]) -> bool {
+    let mut has_workspace = false;
+    let mut has_target_scope = false;
+    let mut i = 0usize;
+    while i < options.len() {
+        let arg = options[i].as_str();
+        if arg == "--" {
+            // Explicit test filter after `--` (excluding bare flags like `--nocapture`).
+            for after in &options[i + 1..] {
+                if !after.starts_with('-') && !after.trim().is_empty() {
+                    return !has_workspace;
+                }
+            }
+            break;
+        }
+        if matches!(arg, "--workspace" | "--all") {
+            has_workspace = true;
+        } else if matches!(arg, "-p" | "--package" | "--test" | "--bin" | "--example") {
+            if i + 1 < options.len() && !options[i + 1].starts_with('-') {
+                has_target_scope = true;
+                i += 1;
+            }
+        } else if arg.starts_with("--package=")
+            || arg.starts_with("--test=")
+            || arg.starts_with("--bin=")
+            || arg.starts_with("--example=")
+            || (arg.starts_with("-p") && arg.len() > 2)
+            || arg == "--lib"
+        {
+            has_target_scope = true;
+        } else if !arg.starts_with('-') && !arg.trim().is_empty() {
+            has_target_scope = true;
+        }
+        i += 1;
+    }
+    has_target_scope && !has_workspace
+}
+
+fn is_fast_targeted_non_rust_check(program: &str, arguments: &[String]) -> bool {
+    let args_lower: Vec<String> = arguments.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let has_cov_or_full = args_lower.iter().any(|a| {
+        a.contains("--cov")
+            || a == "--coverage"
+            || a == "--all"
+            || a == "all"
+            || a.contains("coverage")
+    });
+    if has_cov_or_full {
+        return false;
+    }
+    match program {
+        "ruff" | "mypy" | "pyright" | "oxlint" | "shellcheck" => true,
+        "tsc" => args_lower.iter().any(|a| a == "--noemit"),
+        "go" => {
+            let sub = args_lower.first().map(String::as_str).unwrap_or("");
+            if sub == "vet" {
+                return true;
+            }
+            sub == "test"
+                && args_lower
+                    .iter()
+                    .skip(1)
+                    .any(|a| !a.starts_with('-') && a != "./...")
+        }
+        "pytest" => args_lower.iter().any(|a| {
+            !a.starts_with('-')
+                && (a.contains(".py") || a.contains("::") || a.contains('/') || a.contains('\\'))
+        }),
+        "vitest" | "jest" => args_lower.iter().any(|a| {
+            !a.starts_with('-')
+                && (a.contains(".test.")
+                    || a.contains(".spec.")
+                    || a.contains('/')
+                    || a.contains('\\'))
+        }),
+        _ => false,
+    }
+}
+
 /// Classifies a single command invocation as `"ci"`, `"test"`, `"build"`, or `""`.
 pub fn get_local_ci_operation(
     program: &str,
@@ -105,9 +184,13 @@ pub fn get_local_ci_operation(
         .filter(|s| !s.is_empty())
         .cloned()
         .collect();
-    if test_segment_is_guarded(tokens)
-        || get_recognized_test_command(tokens, &non_empty_extra).is_some()
-    {
+    if test_segment_is_guarded(tokens) {
+        return "test";
+    }
+    if is_fast_targeted_non_rust_check(program, arguments) {
+        return "";
+    }
+    if get_recognized_test_command(tokens, &non_empty_extra).is_some() {
         return "test";
     }
 
@@ -438,6 +521,15 @@ fn get_local_heavy_build_segment(
                 return Vec::new();
             }
             kind = "bare-cargo-clean";
+        } else if prog == "cargo" && sub == "clippy" {
+            // V109: allow fast targeted/workspace `cargo clippy` pre-push checks without consent.
+            return Vec::new();
+        } else if prog == "cargo"
+            && matches!(sub.as_str(), "test" | "t")
+            && is_targeted_cargo_test(options)
+        {
+            // V109: allow explicitly scoped single-package/target/test `cargo test` pre-push checks.
+            return Vec::new();
         } else if matches!(
             sub.as_str(),
             "build"
@@ -532,7 +624,7 @@ pub fn get_local_heavy_build_finding(
             if !hit.allow_bypass {
                 hit.reason = match hit.kind {
                     "desktop-headed" => "Use agent-desktop Cross-platform Headless (semantic_api). Never switch to --headed after POLICY_DENIED or ACTION_NOT_SUPPORTED. Headed mode needs explicit user approval.".to_owned(),
-                    "rust-stable-channel" => "Use plain cargo/rustc/rustfmt with one pinned toolchain: Windows 1.100.1-x86_64-pc-windows-msvc; WSL 1.100.1-x86_64-unknown-linux-gnu. Run rustup set auto-install disable. To upgrade: rustup toolchain install <ver>, rustup default <ver>, update rust-toolchain.toml, then rustup toolchain uninstall <old>.".to_owned(),
+                    "rust-stable-channel" => "Use plain cargo/rustc/rustfmt with one installed default Rust toolchain. Run rustup set auto-install disable. To upgrade: rustup toolchain install <ver>, rustup default <ver>, update rust-toolchain.toml, then rustup toolchain uninstall <old>.".to_owned(),
                     _ => "Bare cargo clean wipes the shared build-dir for every project. Use cargo clean --workspace or cargo clean -p <package>; preview with --dry-run first.".to_owned(),
                 };
                 return Some(hit);
@@ -556,7 +648,7 @@ pub fn get_local_heavy_build_finding(
         finding.operation
     );
     if finding.kind == "local-rust-compile" {
-        reason.push_str(" Debug cargo test + cargo clippy --all-targets left 24.16 GB in target/. Local checks: cargo fmt --check, git diff --check.");
+        reason.push_str(" Allowed local checks without consent: cargo clippy --workspace --all-targets -- -D warnings, targeted cargo test -p <pkg> --lib|--test <name>, cargo fmt --check, git diff --check (clean temp/scoped cache via cargo clean -p <pkg> after --dry-run, never bare cargo clean).");
     }
     finding.reason = reason;
     Some(finding)

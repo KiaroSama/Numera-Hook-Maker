@@ -182,16 +182,17 @@ pub fn get_git_workflow_reminder(input: &HookInput) -> String {
     }
     if kind == "push" {
         let cwd = input.cwd.as_deref().unwrap_or("").trim();
+        let scan_note = "Pre-push scan (V109): run BOTH Snyk (snyk_code_scan/snyk_sca_scan/snyk_secret_scan) AND Semgrep (semgrep_scan) on the current diff/commit and fix EVERY valid finding before push (respect disabled-MCP policy; never stage scan artifacts).";
         if cwd.is_empty() {
-            return String::new();
+            return format!("Git-Sync-Check: {scan_note}");
         }
         let (ok, _, out) = git_cmd(cwd, &["status", "--porcelain", "--untracked-files=no"]);
         let count = out.into_iter().filter(|l| !l.trim().is_empty()).count();
         if !ok || count == 0 {
-            return String::new();
+            return format!("Git-Sync-Check: {scan_note}");
         }
         return format!(
-            "Git-Sync-Check: task has {count} uncommitted change(s). Pushes ONCE; manual workflow_dispatch exact-SHA batch. Rule: global-repository-rules.md."
+            "Git-Sync-Check: task has {count} uncommitted change(s). Pushes ONCE; manual workflow_dispatch exact-SHA batch. {scan_note} Rule: global-repository-rules.md."
         );
     }
     String::new()

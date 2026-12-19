@@ -1,13 +1,18 @@
 //! Interactive relocated-project detection and multi-select repair (`relocate` flow).
 
+use crate::path_canonical::trim_trailing_dir_sep;
+use crate::registry::storage::read_install_registry;
 use crate::relocate::{
-    get_relocation_candidates, invoke_project_relocation, parse_relocation_selection,
+    get_relocation_candidates, guess_relocated_project_roots, invoke_project_relocation,
+    parse_relocation_selection,
 };
 use crate::wizard::flows::StepOutcome;
 use crate::wizard::presentation::{
     PhaseColor, format_question_prompt, read_answer, write_error_line, write_field,
     write_menu_line, write_note_line, write_ok_line, write_phase_header,
 };
+use rayon::prelude::*;
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -25,6 +30,13 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
         return Ok(StepOutcome::Done);
     }
 
+    let registered_existing: HashSet<String> = read_install_registry(tool_root)
+        .installs
+        .into_iter()
+        .filter_map(|r| r.into_managed())
+        .filter(|m| m.scope == "project" && Path::new(&m.target_project_root).is_dir())
+        .map(|m| trim_trailing_dir_sep(&m.target_project_root).to_ascii_lowercase())
+        .collect();
     let mut selected_indices: Vec<usize> = Vec::new();
     let mut targets: Vec<Option<String>> = Vec::new();
     let mut pos: Option<usize> = None;
@@ -39,19 +51,53 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
                 cand.old_root,
                 cand.records.len()
             ));
+            let guesses = guess_relocated_project_roots(cand, &registered_existing);
+            if guesses.len() == 1 {
+                write_note_line(&format!(
+                    "  Suggested new path: {} ({})",
+                    guesses[0].path, guesses[0].reason
+                ));
+            } else if guesses.len() > 1 {
+                write_note_line("  Suggested new paths:");
+                for (gi, g) in guesses.iter().enumerate() {
+                    write_menu_line(gi + 1, &g.path, &format!("({})", g.reason));
+                }
+            }
             let new_root = loop {
+                let (hint, default_opt) = if guesses.len() == 1 {
+                    (
+                        Some("Enter=accept, 'skip' to skip"),
+                        Some(guesses[0].path.as_str()),
+                    )
+                } else if guesses.len() > 1 {
+                    (Some("number, path, or 'skip'"), Some("1"))
+                } else {
+                    (Some("skip"), None)
+                };
                 let prompt = format_question_prompt(
                     &format!("New path for '{}'", cand.old_root),
-                    Some("skip"),
-                    None,
+                    hint,
+                    default_opt,
                     false,
                 );
                 let input = read_answer(reader, writer, &prompt)?;
                 if input == "0" {
                     break Err(());
                 }
-                if input.eq_ignore_ascii_case("skip") || input.is_empty() {
+                if input.eq_ignore_ascii_case("skip") {
                     break Ok(None);
+                }
+                if input.is_empty() {
+                    if let Some(first) = guesses.first() {
+                        break Ok(Some(first.path.clone()));
+                    }
+                    break Ok(None);
+                }
+                if guesses.len() > 1
+                    && let Ok(pick) = input.parse::<usize>()
+                    && (1..=guesses.len()).contains(&pick)
+                {
+                    break Ok(Some(guesses[pick - 1].path.clone()));
                 }
                 if !Path::new(&input).is_dir() {
                     write_error_line(&format!("Directory does not exist: {input}"));
@@ -109,22 +155,67 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
     let mut total_reinstalled = 0usize;
     let mut total_failed = 0usize;
     let mut processed = 0usize;
-
+    let mut jobs = Vec::new();
     for (idx, target_opt) in selected_indices.into_iter().zip(targets) {
         let cand = &candidates[idx - 1];
         let Some(target) = target_opt else {
             write_note_line(&format!("Skipped {}", cand.old_root));
             continue;
         };
+        jobs.push((cand, target));
+    }
 
-        let out = invoke_project_relocation(
-            &cand.old_root,
-            &target,
-            &cand.records,
-            tool_root,
-            config_path,
-            false,
-        );
+    // Run independent project hook relocations in parallel; avoid concurrent writes to sync-hooks.json.
+    let outcomes = if jobs.len() > 1 {
+        let empty_cfg = Path::new("");
+        let mut results: Vec<_> = jobs
+            .par_iter()
+            .map(|(cand, target)| {
+                let mut out = invoke_project_relocation(
+                    &cand.old_root,
+                    target,
+                    &cand.records,
+                    tool_root,
+                    empty_cfg,
+                    false,
+                );
+                if cand.records.is_empty() || out.installed > 0 {
+                    // Sync-config updates run serially right below.
+                    out.config_change = Default::default();
+                }
+                out
+            })
+            .collect();
+        for ((cand, target), out) in jobs.iter().zip(results.iter_mut()) {
+            if cand.records.is_empty() || out.installed > 0 {
+                match crate::relocate::update_sync_config_root(
+                    config_path,
+                    &cand.old_root,
+                    target,
+                    false,
+                ) {
+                    Ok(c) => out.config_change = c,
+                    Err(e) => out.failures.push(e),
+                }
+            }
+        }
+        results
+    } else {
+        jobs.iter()
+            .map(|(cand, target)| {
+                invoke_project_relocation(
+                    &cand.old_root,
+                    target,
+                    &cand.records,
+                    tool_root,
+                    config_path,
+                    false,
+                )
+            })
+            .collect()
+    };
+
+    for out in outcomes {
         processed += 1;
         total_reinstalled += out.installed;
         total_failed += out.install_failed;

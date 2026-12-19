@@ -29,14 +29,14 @@ pub(super) const TRIGGERS: &[ConnectorTrigger] = &[
     ConnectorTrigger {
         key: "android-apk",
         connector: "REA",
-        route: "Android APK RE -> global-apk-reverse-rules.md FULL: pair apk-reverse:apk-reverse + REA (rea:reverse-engineer-anything + REA MCP, 289 tools)",
+        route: "Android APK RE -> global-apk-reverse-rules.md FULL: pair apk-reverse:apk-reverse + REA (rea:reverse-engineer-anything + REA MCP, 289 tools) alongside reverse-skill:* (43 RE/security skills)",
         pattern: ANDROID_APK_RE_PATTERN,
         requires_file: None,
     },
     ConnectorTrigger {
         key: "rea",
         connector: "REA",
-        route: "binary/firmware/WASM/Electron RE -> global-rea-summary.md -> global-rea-rules.md FULL + rea:reverse-engineer-anything + REA MCP (289 tools)",
+        route: "binary/firmware/WASM/Electron RE -> global-rea-summary.md -> global-rea-rules.md FULL + rea:reverse-engineer-anything + REA MCP (289 tools) alongside reverse-skill:* (43 RE/security skills)",
         pattern: r"(?i)(?:\bREA\b|\breverse[- ]?engineer\w*\b|\b(?:decompile|disassembl\w*|firmware|uefi|wasm|elf|mach-?o|pe32|il2cpp|ghidra|ida|radare2|rizin|frida|binary[ \t]+analysis)\b|\.(?:wasm|elf|dylib|bin|rom)\b)",
         requires_file: None,
     },
@@ -120,7 +120,7 @@ pub(super) const TRIGGERS: &[ConnectorTrigger] = &[
     ConnectorTrigger {
         key: "dep",
         connector: "Snyk",
-        route: "dependency/package change -> Snyk (14 tools: snyk_package_health_check, SCA)",
+        route: "dependency/package change -> Snyk (14 tools: snyk_package_health_check, SCA) + Semgrep (7 tools); fix EVERY valid finding before push",
         pattern: r"(?i)\b(add|install|upgrade|bump|update|remove|pin)\b[^.\n]{0,40}\b(dependenc\w*|package|crate|npm|pip|nuget|library)\b",
         requires_file: None,
     },
@@ -134,8 +134,8 @@ pub(super) const TRIGGERS: &[ConnectorTrigger] = &[
     ConnectorTrigger {
         key: "security",
         connector: "Semgrep",
-        route: "security code -> Semgrep (7 tools)",
-        pattern: r"(?i)\b(vulnerab\w*|security|injection|xss|csrf|ssrf|authentication|authorization|sanitiz\w*)\b",
+        route: "security/code-review/pre-push -> run BOTH Snyk (snyk_code_scan/snyk_sca_scan/snyk_secret_scan) AND Semgrep (semgrep_scan); fix EVERY valid finding before push",
+        pattern: r"(?i)\b(vulnerab\w*|security|injection|xss|csrf|ssrf|authentication|authorization|sanitiz\w*|code[- ]review|git[ \t]+push|pre[- ]push)\b",
         requires_file: None,
     },
     ConnectorTrigger {

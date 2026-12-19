@@ -12,9 +12,13 @@ use crate::path_canonical::{
     is_path_alias_of, paths_equal_platform, resolve_real_directory_path, trim_trailing_dir_sep,
 };
 use crate::registry::model::InstallRecord;
-use crate::registry::storage::read_install_registry;
+use crate::registry::storage::{
+    read_install_registry, read_install_registry_state, save_install_registry_unlocked,
+    with_install_registry_lock,
+};
 use crate::results::OverallResult;
 use crate::uninstaller::{UninstallRequest, uninstall_hook};
+use chrono::Utc;
 use nhm_core::json_io::write_json_file_atomic;
 use nhm_core::selection::{MenuSelection, parse_menu_selection};
 use regex::Regex;
@@ -297,6 +301,10 @@ pub fn invoke_project_relocation(
     let mut failures = Vec::new();
     let mut has_codex = false;
 
+    let mut new_records: Vec<InstallRecord> = Vec::new();
+    let mut dropped_ids: HashSet<String> = HashSet::new();
+    let batch_stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
+
     for orig_rec in records {
         let mut rec = orig_rec.clone();
         rebase_legacy_paths(&mut rec, tool_root, config_path);
@@ -324,24 +332,28 @@ pub fn invoke_project_relocation(
             profile: rec.profile.clone(),
             config_path: rec.config_path.clone(),
             result_path: None,
-            batch_backup_stamp: String::new(),
-            skip_registry_write: false,
+            batch_backup_stamp: batch_stamp.clone(),
+            skip_registry_write: true,
         };
         let report = install_hook(&req);
         if report.overall != OverallResult::Failed {
             installed += clients.len();
             replaced += 1;
+            if let Some(new_rec) = report.record {
+                new_records.push(new_rec);
+            }
             let un = uninstall_hook(&UninstallRequest {
                 tool_root: tool_root.to_path_buf(),
                 record_id: rec.id.clone(),
                 clients: Vec::new(),
                 retire_sync_routes: false,
                 result_path: None,
-                batch_backup_stamp: String::new(),
-                skip_registry_write: false,
+                batch_backup_stamp: batch_stamp.clone(),
+                skip_registry_write: true,
             });
-            if un.record_removed {
+            if un.record_removed || un.error.is_none() {
                 dropped += 1;
+                dropped_ids.insert(rec.id.clone());
             } else {
                 drop_failed += 1;
                 if let Some(err) = un.error {
@@ -358,6 +370,27 @@ pub fn invoke_project_relocation(
                     .error
                     .unwrap_or_else(|| "see component logs".to_owned())
             ));
+        }
+    }
+
+    if !new_records.is_empty() || !dropped_ids.is_empty() {
+        let saved = with_install_registry_lock(tool_root, || {
+            let load = read_install_registry_state(tool_root);
+            let mut reg = load.registry;
+            if !dropped_ids.is_empty() {
+                reg.installs.retain(|entry| {
+                    entry
+                        .as_managed()
+                        .is_none_or(|m| !dropped_ids.contains(&m.id))
+                });
+            }
+            for rec in new_records {
+                reg.upsert_managed(rec);
+            }
+            save_install_registry_unlocked(tool_root, &reg)
+        });
+        if let Err(err) = saved {
+            failures.push(format!("Atomic registry save failed: {err}"));
         }
     }
 
@@ -387,6 +420,8 @@ pub fn invoke_project_relocation(
         has_codex,
     }
 }
+
+pub use crate::relocate_guess::{RelocationGuess, guess_relocated_project_roots};
 
 /// Multi-select parser wrapper for relocation prompts (`,` / `-` / `All` default / `0` cancel).
 pub fn parse_relocation_selection(raw: &str, max_index: usize) -> Result<MenuSelection, String> {

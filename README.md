@@ -8,6 +8,7 @@
 
 [![CI status](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml)
 [![CI coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/KiaroSama/Numera-Hook-Maker/badges/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
+[![Gitleaks secret scan status on pushes](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
 [![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![Latest signed release](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
@@ -19,7 +20,6 @@
 [![Supported AI coding clients](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309)](docs/HOOKS.md)
 [![31 built-in hooks](https://img.shields.io/badge/hooks-31%20built--in-15803d)](docs/HOOKS.md)
 [![Authenticode and RSA SHA-256 release signing](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-475569)](docs/signing/publisher.json)
-[![Gitleaks secret scan status on pushes](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 [Hook reference](docs/HOOKS.md) · [Operator guide](docs/OPERATIONS.md) · [Changelog](CHANGELOG.md) · [راهنمای فارسی](README-FA.md)
