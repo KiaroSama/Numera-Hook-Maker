@@ -211,6 +211,7 @@ fn w5_docs_carryover_helpers_and_semantic_consumer_paths() {
     assert!(test_docs_cargo_lock_data(
         "Cargo.lock",
         &[
+            "version = 4".to_owned(),
             "[[package]]".to_owned(),
             "name = \"demo\"".to_owned(),
             "version = \"1.0.0\"".to_owned(),
