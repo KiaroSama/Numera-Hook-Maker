@@ -7,7 +7,11 @@ import sys
 
 
 def main():
-    report = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    base_dir = pathlib.Path.cwd().resolve()
+    target_path = (base_dir / sys.argv[1]).resolve()
+    if not target_path.is_relative_to(base_dir):
+        raise SystemExit("Coverage report path must stay inside the workspace")
+    report = json.loads(target_path.read_text(encoding="utf-8"))
     mappings = report["data"]
     if len(mappings) != 1:
         raise SystemExit("Expected one aggregate workspace coverage mapping")

@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.1.0] - 2026-12-20
+
+### Added
+- Synchronized **V107**, **V108**, and **V109** steering rules across the hook suite: fast targeted local checks with post-check cleanup in `Test-Run-Guard`, active project-folder rename/move blocking in `Install-Location-Check`, merged side-branch cleanup reminders in `Git-Sync-Check`, mandatory `Snyk` and `Semgrep` pre-push/review reminders, paired `reverse-skill` + `REA` + `apk-reverse` coverage, and live Gitleaks Badge #3 enforcement in `GitHub-Baseline-Check`.
+- 3-tier automatic relocated-project target guessing (`relocate_guess.rs`: runtime `recordId`, settings reference to old root, and installed hook-name overlap) inside the interactive relocation wizard.
+- Strict cross-platform `> 90.00%` CI line-coverage gate across both `ubuntu-24.04` and `windows-2025` with a live Shields coverage badge published from CI artifacts.
+
+### Changed
+- Batched and parallelized renamed-project relocation (`rayon`) with atomic single-write registry updates and cached process-snapshot auditing (`OnceLock`).
+- Accepted surrounding single and double quotes (`"..."` / `'...'`) on user-entered paths across all interactive wizard prompts.
+- Enforced strict single-step `back=0` wizard navigation across interactive flows and restored pre-rewrite parity features.
+
+### Fixed
+- Omitted absent `last_assistant_message` in `HookInput::to_value` so closing-text resolution falls back to the transcript instead of returning unknown.
+
 ## [2.0.3] - 2026-12-18
 
 ### Added

@@ -8,7 +8,7 @@ on:
       require_target:
         description: Fail unless workspace line coverage is strictly above 90 percent
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -28,11 +28,11 @@ jobs:
         include:
           - os: ubuntu-24.04
             triple: x86_64-unknown-linux-gnu
-            floor_bps: 3422
+            floor_bps: 9001
             sha256: d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482
           - os: windows-2025
             triple: x86_64-pc-windows-msvc
-            floor_bps: 3432
+            floor_bps: 9001
             sha256: 143edde62449357235268790a7a30577636d977100e37e5177b91ded2c84389f
     env:
       CARGO_BUILD_JOBS: "2"
@@ -73,7 +73,7 @@ jobs:
       - name: Publish coverage and enforce the measured floor
         shell: bash
         env:
-          REQUIRE_COVERAGE_TARGET: ${{ inputs.require_target || false }}
+          REQUIRE_COVERAGE_TARGET: "true"
           COVERAGE_FLOOR_BPS: ${{ matrix.floor_bps }}
           COVERAGE_SUMMARY_PATH: coverage-summary.json
         run: python -I .github/scripts/check_line_coverage.py coverage.json

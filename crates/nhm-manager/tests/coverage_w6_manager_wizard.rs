@@ -227,10 +227,7 @@ fn relocate_flow_covers_empty_multi_guess_back_invalid_dir_skip_and_parallel() {
         Ok(StepOutcome::Done)
     );
     let text = String::from_utf8_lossy(&out);
-    assert!(
-        text.contains("6. New path for") && text.contains("9. New path for"),
-        "text={text}"
-    );
+    assert!(text.matches("New path for").count() >= 4, "text={text}");
     assert_eq!(read_install_registry(&tool).installs.len(), 2);
 
     let old_c = root.join("SubC/OldC");
