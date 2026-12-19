@@ -164,8 +164,8 @@ fn eval_commit_checks_handles_missing_docs_incomplete_and_defects() {
             "sha": SHA,
             "statuses": [
                 {"context": "ci/a", "state": "pending"},
-                {"context": "ci/a", "state": "failure"},
-                {"context": " ", "state": "success"}
+                {"context": "ci/b", "state": "failure"},
+                {"context": "ci/c", "state": "success"}
             ]
         }),
     );

@@ -261,7 +261,8 @@ fn tail_gates_cover_malformed_unknown_unresolved_notes_and_deep_debug() {
         &mut warnings,
     );
     assert!(owed.message.contains(".ai/ note owed"));
-    ledger.pending_notes.clear();
+    ledger.add_resolved_incident("k-owed");
+    let _ = fs::remove_file(&ledger.state_path);
 
     let complete = finish_note_dd_and_tail(
         &env,

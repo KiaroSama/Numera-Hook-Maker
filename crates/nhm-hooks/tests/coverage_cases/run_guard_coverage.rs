@@ -127,8 +127,8 @@ fn invocation_identity_covers_binary_style_argv_and_cwd_mismatch() {
         "run-tests-guarded".to_owned(),
         "--file-path".to_owned(),
         "pytest".to_owned(),
-        "--arguments".to_owned(),
-        "-q".to_owned(),
+        "--arguments-json".to_owned(),
+        "[\"-q\"]".to_owned(),
         "--working-directory".to_owned(),
         root.clone(),
     ];
