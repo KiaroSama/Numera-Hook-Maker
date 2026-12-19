@@ -21,17 +21,24 @@ const DEFAULT_MAX_TRANSCRIPT_BYTES: u64 = 20_000_000;
 const USER_PROMPT_TAIL_BYTES: usize = 262_144;
 
 fn is_synapse_configured(synapse_home: &str) -> bool {
-    if let Some(home) = dirs::home_dir()
-        && home.join(".synapse").join("synapse.db").is_file()
-    {
-        return true;
+    let mut saw_env_home = false;
+    for key in ["HOME", "USERPROFILE"] {
+        if let Ok(val) = std::env::var(key)
+            && !val.trim().is_empty()
+        {
+            saw_env_home = true;
+            if Path::new(&val)
+                .join(".synapse")
+                .join("synapse.db")
+                .is_file()
+            {
+                return true;
+            }
+        }
     }
-    if let Ok(profile) = std::env::var("USERPROFILE")
-        && !profile.trim().is_empty()
-        && Path::new(&profile)
-            .join(".synapse")
-            .join("synapse.db")
-            .is_file()
+    if !saw_env_home
+        && let Some(home) = dirs::home_dir()
+        && home.join(".synapse").join("synapse.db").is_file()
     {
         return true;
     }
