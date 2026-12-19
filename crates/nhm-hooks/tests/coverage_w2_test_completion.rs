@@ -210,7 +210,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
         fs::remove_file(&dead_path).unwrap();
 
         // Clean state for incident result check.
-        let _ = fs::remove_file(state_dir.join(format!("TestCompletionCheck-ledger-{key}.json")));
+        let _ = fs::remove_file(state_dir.join(format!("TestCompletionCheck-{key}.json")));
         let res_path = state_dir.join(format!("TestRunGuard-result-{key}-inc1.json"));
         write_json(
             &res_path,
@@ -236,7 +236,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
         fs::remove_file(&res_path).unwrap();
 
         // Current clean ok result with low coverage triggers coverage advisory.
-        let _ = fs::remove_file(state_dir.join(format!("TestCompletionCheck-ledger-{key}.json")));
+        let _ = fs::remove_file(state_dir.join(format!("TestCompletionCheck-{key}.json")));
         let ok_path = state_dir.join(format!("TestRunGuard-result-{key}-ok1.json"));
         write_json(
             &ok_path,
@@ -262,7 +262,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
         fs::remove_file(&ok_path).unwrap();
 
         // Cleanup coordination defers once when Test-Temp-Cleanup dir exists and no matching result.
-        let _ = fs::remove_file(state_dir.join(format!("TestCompletionCheck-ledger-{key}.json")));
+        let _ = fs::remove_file(state_dir.join(format!("TestCompletionCheck-{key}.json")));
         fs::create_dir_all(proj.join(".claude/hooks/Numera Hook Maker/Test-Temp-Cleanup")).unwrap();
         write_hook_env(
             root_path,
@@ -284,7 +284,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
         assert_eq!(coord_out.kind, HookResultKind::Silent);
 
         // Historical disposition referencing missing runId reports Advisory with clear message.
-        let ledger_path = state_dir.join(format!("TestCompletionCheck-ledger-{key}.json"));
+        let ledger_path = state_dir.join(format!("TestCompletionCheck-{key}.json"));
         write_json(
             &ledger_path,
             &json!({
