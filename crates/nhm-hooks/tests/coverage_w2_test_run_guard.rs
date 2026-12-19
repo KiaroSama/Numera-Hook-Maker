@@ -339,7 +339,15 @@ fn mod_execute_pre_tool_use_normal_and_input_variants() {
             "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath pytest -ProjectFingerprint {pk_g}"
         );
         assert_eq!(
-            run_pre(&root_g, &uuid_cmd, Some(ClientId::Claude)).kind,
+            run_pre_consented(
+                sandbox,
+                &root_g,
+                Some(root_g.clone()),
+                &uuid_cmd,
+                "pre-guuid",
+                Some(ClientId::Claude),
+            )
+            .kind,
             HookResultKind::Silent
         );
         return;
@@ -407,17 +415,25 @@ fn mod_execute_advisory_config_note_and_env_cwd_fallback() {
 
         let proj3 = sandbox.join("proj_adv3");
         write_file(&proj3, "scripts/Run-Tests-Guarded.ps1", RUNNER_MARKER);
-        let root3 = normalize_path(&proj3.to_string_lossy());
-        let pk3 = project_key(&root3);
-        let g_cmd = format!(
-            "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath pytest -ProjectFingerprint {pk3}"
+        let env_inp = ev_input("PreToolUse", None, Some(json!({"command": "echo hi"})));
+        let env_cfg = execute(&env_inp, Some(ClientId::Claude));
+        assert!(
+            env_cfg.kind == HookResultKind::Advisory && env_cfg.message.contains("Guard config:")
+        );
+
+        let proj4 = sandbox.join("proj_adv4");
+        write_file(&proj4, "scripts/Run-Tests-Guarded.ps1", RUNNER_MARKER);
+        let root4 = normalize_path(&proj4.to_string_lossy());
+        let pk4 = project_key(&root4);
+        let g_cmd4 = format!(
+            "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath pytest -ProjectFingerprint {pk4}"
         );
         let g_cfg = run_pre_consented(
             sandbox,
-            &root3,
-            None,
-            &g_cmd,
-            "adv-env",
+            &root4,
+            Some(root4.clone()),
+            &g_cmd4,
+            "adv-guarded",
             Some(ClientId::Claude),
         );
         assert!(g_cfg.kind == HookResultKind::Advisory && g_cfg.message.contains("Guard config:"));

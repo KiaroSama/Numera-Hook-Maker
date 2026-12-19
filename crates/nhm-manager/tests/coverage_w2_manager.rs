@@ -48,34 +48,44 @@ fn cost_report_covers_leaf_extraction_json_and_text_outputs() {
     );
     assert_eq!(
         extract_hook_leaf_name("node /tools/custom-lint.js --strict"),
-        "custom-lint.js"
+        "(other)"
     );
+    assert_eq!(
+        extract_hook_leaf_name("pwsh -File \"/tools/custom-lint.ps1\""),
+        "custom-lint"
+    );
+    assert_eq!(extract_hook_leaf_name("pwsh -File '/tools/foo.ps1'"), "foo");
+    assert_eq!(extract_hook_leaf_name("pwsh -File /tools/bar.ps1"), "bar");
 
     let dir = tempdir().unwrap();
     let tx = dir.path().join("session.jsonl");
     let lines = [
         json!({
-            "type": "hook_progress",
-            "command": "\"Numera Hook Maker\" hook Rules-Check",
-            "durationMs": 42.0
+            "subtype": "stop_hook_summary",
+            "hookInfos": [
+                {
+                    "command": "\"Numera Hook Maker\" hook Rules-Check",
+                    "durationMs": 42.0
+                },
+                {
+                    "command": "\"Numera Hook Maker\" hook Rules-Check",
+                    "durationMs": 120.0
+                },
+                {
+                    "command": "\"Numera Hook Maker\" hook Rules-Check"
+                }
+            ]
         })
         .to_string(),
+        "{\"subtype\":\"stop_hook_summary\",broken".to_owned(),
         json!({
-            "type": "hook_progress",
-            "command": "\"Numera Hook Maker\" hook Rules-Check",
-            "durationMs": 120.0
-        })
-        .to_string(),
-        json!({
-            "type": "hook_progress",
-            "command": "\"Numera Hook Maker\" hook Rules-Check"
-        })
-        .to_string(),
-        "{not-json".to_owned(),
-        json!({
-            "type": "hook_progress",
-            "command": "\"Numera Hook Maker\" hook Secrets-Check",
-            "durationMs": 65000.0
+            "subtype": "stop_hook_summary",
+            "hookInfos": [
+                {
+                    "command": "\"Numera Hook Maker\" hook Secrets-Check",
+                    "durationMs": 65000.0
+                }
+            ]
         })
         .to_string(),
     ];
