@@ -60,6 +60,39 @@ fn feature_request_check_detects_project_changing_prompt() {
 }
 
 #[test]
+fn feature_request_advises_once_across_event_casing() {
+    let env = IsolatedEnv::new();
+    let run = |event: &str| {
+        let input = json!({
+            "session_id": "feature-event-casing",
+            "cwd": env.project.to_string_lossy(),
+            "hook_event_name": event,
+            "prompt": "Add a new dashboard screen."
+        })
+        .to_string();
+        env.run(
+            &["hook", "Feature-Request-Check", "--client", "claude"],
+            &input,
+            None,
+        )
+    };
+
+    let first = run("userpromptsubmit");
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    let response: serde_json::Value = serde_json::from_str(&first.stdout)
+        .unwrap_or_else(|err| panic!("Expected an advisory, got {:?}: {err}", first.stdout));
+    let context = response["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(context.starts_with("Feature-Request-Check: advisory feature intake;"));
+    assert!(context.contains("grilling + domain-modeling first"));
+
+    let duplicate = run("UserPromptSubmit");
+    assert_eq!(duplicate.code, 0, "{}", duplicate.stderr);
+    assert!(duplicate.stdout.trim().is_empty(), "{}", duplicate.stdout);
+}
+
+#[test]
 fn dependency_version_dependabot_and_install_location_checks_succeed() {
     let env = IsolatedEnv::new();
     init_git_repo(&env.project);

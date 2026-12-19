@@ -43,7 +43,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     };
 
     let receipt = GateReceiptGuard::start(input, "Feature-Request-Check");
-    if !matches!(event_name, "UserPromptSubmit" | "Stop" | "SubagentStop") {
+    let is_prompt_submit = event_name.eq_ignore_ascii_case("UserPromptSubmit");
+    if !is_prompt_submit && !matches!(event_name, "Stop" | "SubagentStop") {
         return receipt.finish(silent_output(event_name, client));
     }
 
@@ -53,7 +54,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let state_dir = hookmaker_state_dir();
     let config = read_hook_env_for("Feature-Request-Check");
 
-    if event_name == "UserPromptSubmit" {
+    if is_prompt_submit {
         let prompt = input.prompt_str();
         if !test_feature_request_prompt(prompt) {
             return receipt.finish(silent_output(event_name, client));
