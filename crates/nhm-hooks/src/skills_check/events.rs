@@ -543,3 +543,7 @@ pub(super) fn handle_session_start(ctx: &SessionStartCtx<'_>) -> HookOutput {
         client,
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/skills_advice.rs"]
+mod skills_advice;
