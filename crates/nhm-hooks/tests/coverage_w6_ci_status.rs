@@ -167,8 +167,9 @@ fn w6_ci_wait_state_carryover_green_dual_proof_and_expired_watch() {
     );
 
     let expired_wait = state_dir.join("expired-wait.json");
-    let old_first = (Utc::now() - Duration::minutes(40)).to_rfc3339();
-    let old_due = (Utc::now() - Duration::minutes(5)).to_rfc3339();
+    let old_first_dt = Utc::now() - Duration::minutes(40);
+    let old_first = old_first_dt.to_rfc3339();
+    let old_due = (old_first_dt + Duration::minutes(30)).to_rfc3339();
     write_json(
         &expired_wait,
         &json!({
