@@ -87,6 +87,11 @@ fn run_child(test_name: &str, sentinel: &str, root: &Path, bin_dir: Option<&Path
 
 fn setup_tool(tool: &Path) {
     fs::create_dir_all(tool.join("hooks/Ci-Status-Check")).unwrap();
+    fs::create_dir_all(tool.join("bin")).unwrap();
+    #[cfg(windows)]
+    fs::write(tool.join("bin").join("Numera Hook Maker.exe"), b"").unwrap();
+    #[cfg(not(windows))]
+    fs::write(tool.join("bin").join("Numera Hook Maker"), b"").unwrap();
     fs::write(
         tool.join("hooks/manifest.json"),
         json!({
@@ -171,6 +176,16 @@ fn w5_ci_review_preview_enroll_mismatch_and_identity_reject() {
         });
         assert!(inst.error.is_none(), "install err: {:?}", inst.error);
         let rec = inst.record.unwrap();
+        fs::write(
+            tool.join("bin").join(".hookmaker-runtime.json"),
+            json!({
+                "recordId": rec.id,
+                "client": "claude",
+                "friendlyName": "Ci-Status-Check"
+            })
+            .to_string(),
+        )
+        .unwrap();
 
         let policy_path = root.join("policy.json");
         fs::write(
@@ -296,6 +311,16 @@ fn w5_ci_review_rejects_mismatched_workflow_identity() {
             skip_registry_write: false,
         });
         let rec = inst.record.unwrap();
+        fs::write(
+            tool.join("bin").join(".hookmaker-runtime.json"),
+            json!({
+                "recordId": rec.id,
+                "client": "claude",
+                "friendlyName": "Ci-Status-Check"
+            })
+            .to_string(),
+        )
+        .unwrap();
         let policy_path = root.join("policy.json");
         fs::write(
             &policy_path,
