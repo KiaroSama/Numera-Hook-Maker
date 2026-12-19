@@ -277,7 +277,7 @@ fn ai_memory_load_check_and_feature_request_work_end_to_end() {
             ..HookInput::default()
         };
         let fs_out = feature_request_check::execute(&feat_stop, Some(ClientId::Claude));
-        assert_eq!(fs_out.kind, HookResultKind::Block);
+        assert_eq!(fs_out.kind, HookResultKind::Advisory);
         assert!(fs_out.message.contains("\"domain-modeling\""));
 
         let t_ok = root_path.join("fr-ok.jsonl");
