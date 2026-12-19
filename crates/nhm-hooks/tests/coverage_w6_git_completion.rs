@@ -210,6 +210,9 @@ fn w6_git_sync_pretool_stop_advisory_dirty_and_extras() {
             );
         }
 
+        let env_dir = root.join("hmroot").join("hooks").join("Git-Sync-Check");
+        fs::create_dir_all(&env_dir).unwrap();
+        fs::write(env_dir.join(".env"), "HOOK_ENFORCEMENT=block\n").unwrap();
         let _ = git_run(hook_input("SessionStart", &cwd, "w6-git-dirty"));
         fs::write(wt1.join("changed.txt"), "dirty\n").unwrap();
         let blk = git_run(hook_input("Stop", &cwd, "w6-git-dirty"));
