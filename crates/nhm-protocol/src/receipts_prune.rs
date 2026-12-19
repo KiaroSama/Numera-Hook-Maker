@@ -3,9 +3,9 @@
 use super::{
     RECEIPT_LOCK_TIMEOUT_MS, RECEIPT_PRUNE_LIMIT, RECEIPT_STALE_DAYS, read_stop_gate_receipt,
 };
+use crate::delivery::write_utf8_no_bom;
 use chrono::{DateTime, Utc};
-use nhm_core::fs_util::write_utf8_no_bom;
-use nhm_core::state_lock::acquire_file_lock;
+use nhm_core::json_io::acquire_file_lock;
 use regex::Regex;
 use std::fs;
 use std::path::Path;
