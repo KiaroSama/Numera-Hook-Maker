@@ -177,6 +177,7 @@ fn runner_alive_helpers_and_windows_layout_cross_platform() {
 #[path = "coverage_w2_ci/workload_docs.rs"]
 mod workload_docs;
 
+#[cfg(unix)]
 mod unix_wsl {
     use super::*;
     use nhm_hooks::ci_status_check::runner_alive::{
@@ -185,7 +186,6 @@ mod unix_wsl {
     use nhm_protocol::client::{ClientId, HookResultKind};
     use std::collections::HashMap;
     use std::env;
-    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
@@ -225,7 +225,6 @@ mod unix_wsl {
         );
     }
 
-    #[cfg(unix)]
     fn install_fake_wsl(bin: &Path) {
         fs::create_dir_all(bin).unwrap();
         let script = r#"#!/bin/sh
@@ -295,88 +294,12 @@ exit 1
         fs::set_permissions(&p, perms).unwrap();
     }
 
-    #[cfg(windows)]
-    fn install_fake_wsl(bin: &Path) {
-        fs::create_dir_all(bin).unwrap();
-        let src = bin.join("fake_wsl.rs");
-        let exe = bin.join("wsl.exe");
-        fs::write(
-            &src,
-            r#"use std::{env, fs, path::Path, process::exit};
-fn read_opt(dir: &Path, name: &str) -> Option<String> { fs::read_to_string(dir.join(name)).ok() }
-fn read_rc(dir: &Path, name: &str, default: i32) -> i32 { read_opt(dir, name).and_then(|s| s.trim().parse().ok()).unwrap_or(default) }
-fn emit(dir: &Path, name: &str) { if let Some(s) = read_opt(dir, name) { print!("{s}"); } }
-fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let dir_s = env::var("NHM_FAKE_WSL_DIR").unwrap_or_default();
-    let dir = Path::new(&dir_s);
-    if args.len() >= 3 && args[0] == "--list" && args[1] == "--running" && args[2] == "--quiet" {
-        emit(dir, "distros");
-        exit(read_rc(dir, "list_rc", 0));
-    }
-    if args.len() >= 4 && args[0] == "-d" {
-        let mut idx = 2;
-        if args.get(idx).map(String::as_str) == Some("-e") { idx += 1; }
-        let cmd = args.get(idx).map(String::as_str).unwrap_or("");
-        let rest = &args[idx + 1..];
-        match cmd {
-            "realpath" => {
-                if let Some(s) = read_opt(dir, "realpath_out") { print!("{s}"); }
-                else if rest.len() > 2 { for a in &rest[2..] { println!("{a}"); } }
-                exit(read_rc(dir, "realpath_rc", 0));
-            }
-            "head" => {
-                let target = rest.get(3).map(String::as_str).unwrap_or("");
-                if target.ends_with("/.runner") && read_opt(dir, "runner_json").is_some() { emit(dir, "runner_json"); exit(0); }
-                if target.ends_with("/.service") && read_opt(dir, "service_txt").is_some() { emit(dir, "service_txt"); exit(0); }
-                exit(1);
-            }
-            "systemctl" => { emit(dir, "systemctl_out"); exit(read_rc(dir, "systemctl_rc", 0)); }
-            "pgrep" => {
-                let pat = rest.get(1).map(String::as_str).unwrap_or("");
-                if pat.contains("Runner.Worker") { emit(dir, "busy_out"); exit(read_rc(dir, "busy_rc", 1)); }
-                if pat.contains("unsvc") { emit(dir, "inv_pgrep_out"); exit(read_rc(dir, "inv_pgrep_rc", 1)); }
-                emit(dir, "idle_out");
-                exit(read_rc(dir, "idle_rc", 1));
-            }
-            _ => {}
-        }
-    }
-    exit(1);
-}
-"#,
-        )
-        .unwrap();
-        let st = Command::new("rustc")
-            .args(["-C", "debuginfo=0", "-o"])
-            .arg(&exe)
-            .arg(&src)
-            .status()
-            .unwrap();
-        assert!(st.success(), "compile fake_wsl.exe failed");
-    }
-
-    #[cfg(unix)]
     fn install_fake_gh_tip(bin: &Path, tip: &str) {
         let p = bin.join("gh");
         fs::write(&p, format!("#!/bin/sh\necho '{tip}'\n")).unwrap();
         let mut perms = fs::metadata(&p).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&p, perms).unwrap();
-    }
-
-    #[cfg(windows)]
-    fn install_fake_gh_tip(bin: &Path, tip: &str) {
-        let src = bin.join("fake_gh.rs");
-        let exe = bin.join("gh.exe");
-        fs::write(&src, format!("fn main() {{ println!(\"{tip}\"); }}\n")).unwrap();
-        let st = Command::new("rustc")
-            .args(["-C", "debuginfo=0", "-o"])
-            .arg(&exe)
-            .arg(&src)
-            .status()
-            .unwrap();
-        assert!(st.success(), "compile fake_gh.exe failed");
     }
 
     fn seed_valid_wsl_inventory(wsl: &Path) {

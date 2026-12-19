@@ -66,12 +66,17 @@ fn mcp_disable_covers_all_parsers_env_fallbacks_and_edge_cases() {
         let proj_str = proj.to_string_lossy().into_owned();
         let proj_fwd = proj_str.replace('\\', "/");
 
-        // User home defaults across all 5 harnesses.
+        // User home defaults across all 5 harnesses (include distinct Windows-style dual keys).
+        let dual_fwd = if proj_fwd == proj_str {
+            format!("{proj_fwd}/")
+        } else {
+            proj_fwd.clone()
+        };
         fs::write(
             home.join(".claude.json"),
             json!({
                 "projects": {
-                    &proj_fwd: { "disabledMcpServers": ["Alpha", "  ", 42] },
+                    &dual_fwd: { "disabledMcpServers": ["Alpha", "  ", 42] },
                     &proj_str: { "disabledMcpServers": ["Beta"] }
                 }
             })
