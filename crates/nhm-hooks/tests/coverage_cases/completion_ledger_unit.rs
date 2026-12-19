@@ -268,11 +268,12 @@ fn apply_disk_document_handles_legacy_fields_expired_markers_and_caps() {
         ],
         "expiredMarkers": [{"runId": "exp-2", "detail": "d2"}]
     });
-    ledger
+    let mut merge_ledger = CompletionLedger::load(&state, &root, "pk-merge1", 12);
+    merge_ledger
         .pending_notes
         .insert("merge-1".to_owned(), json!({"reason": "", "baseline": 10}));
-    ledger.apply_disk_document(&merge_doc, false);
-    assert!(ledger.pending_notes.contains_key("merge-1"));
+    merge_ledger.apply_disk_document(&merge_doc, false);
+    assert!(merge_ledger.pending_notes.contains_key("merge-1"));
 
     // Legacy single-field format when arrays are omitted.
     let leg_doc = json!({
