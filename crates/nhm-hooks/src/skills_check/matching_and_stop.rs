@@ -242,7 +242,7 @@ pub fn is_android_apk_re(prompt: &str) -> bool {
     Regex::new(&fa_pattern).is_ok_and(|r| r.is_match(&cleaned))
 }
 
-fn is_sofa_prompt(text: &str) -> bool {
+pub(super) fn is_sofa_prompt(text: &str) -> bool {
     let fa_cue = "(?:\u{06AF}\u{06CC}\u{0631}|\u{062E}\u{0637}\u{0627}|\u{0628}\u{0627}\u{06AF}|\u{0646}\u{0645}\u{06CC}\u{200C}?\u{062F}\u{0627}\u{0646}\u{0645})";
     Regex::new(&format!(
         r"(?i)\b(?:sofa|stuck|unexplained|baffled|mystery[ \t]+(?:bug|error|crash|failure)|unknown[ \t]+error|uncertain\w*|error[ \t]+code|stack[ \t]*trace|traceback|panic(?:ked|king)?|segfault|exception|crash(?:ed|ing|es)?|debug(?:ging)?|root[ \t]+cause|why[ \t]+(?:is|does|did|won't|isn't|doesn't|can't|fails?)|fails?[ \t]+to|failing|broken)\b|{fa_cue}"
@@ -250,14 +250,14 @@ fn is_sofa_prompt(text: &str) -> bool {
     .is_ok_and(|r| r.is_match(text))
 }
 
-fn is_oxlint_prompt(text: &str) -> bool {
+pub(super) fn is_oxlint_prompt(text: &str) -> bool {
     Regex::new(
         r"(?i)\b(?:oxlint|oxc|eslint|lint(?:er|ing)?|tsconfig|biome)\b|\b(?:typescript|javascript|ts|js)\b[^\r\n]{0,60}\b(?:lint\w*|review\w*|config\w*|strict|migrat\w*|audit\w*|check\w*)\b|\b(?:lint\w*|review\w*|audit\w*)\b[^\r\n]{0,60}\b(?:typescript|javascript|ts|js)\b",
     )
     .is_ok_and(|r| r.is_match(text))
 }
 
-fn is_product_review_prompt(text: &str) -> bool {
+pub(super) fn is_product_review_prompt(text: &str) -> bool {
     Regex::new(
         r"(?i)\b(?:ui|ux|product|frontend|web[ \t]+app|screen|page|form|checkout|onboarding|dashboard|interface|flow|journey)\b[^\r\n]{0,60}\b(?:review\w*|audit\w*|critique\w*|test\w*|inspect\w*|qa|walkthrough|accessibility|a11y|wcag|usability|happy[ -]?path|unhappy[ -]?path|edge[ -]?cases?)\b|\b(?:ux-review|happy-path-audit|unhappy-paths|accessibility-audit|flow-test|product-engineer)\b|\b(?:review\w*|audit\w*|qa)\b[^\r\n]{0,60}\b(?:ui|ux|product|frontend|interface|flow|accessibility|a11y)\b",
     )

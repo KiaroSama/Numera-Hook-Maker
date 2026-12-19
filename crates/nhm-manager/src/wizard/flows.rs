@@ -322,8 +322,8 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
         } else {
             None
         };
-        if !selected_hooks.is_empty() {
-            if install_selected_hooks(
+        if !selected_hooks.is_empty()
+            && install_selected_hooks(
                 reader,
                 writer,
                 tool_root,
@@ -336,9 +336,8 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
                 },
                 backup_stamp,
             )? == StepOutcome::Back
-            {
-                continue;
-            }
+        {
+            continue;
         }
         return Ok(StepOutcome::Done);
     }

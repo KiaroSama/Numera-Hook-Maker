@@ -1,8 +1,9 @@
 use std::{collections::HashSet, fs, path::Path};
 
 use super::{
-    badges::get_readme_badge_state, find_dependabot_path, inspect_structure,
-    parse_dependabot_coverage, release_matrix::get_release_matrix_note,
+    badges::get_readme_badge_state, collect_workflow_files, find_dependabot_path,
+    get_github_about_gap, inspect_structure, is_git_work_tree, parse_dependabot_coverage,
+    release_matrix::get_release_matrix_note,
 };
 
 fn put(root: &Path, file: &str, data: impl AsRef<[u8]>) {

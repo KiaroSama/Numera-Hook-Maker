@@ -31,6 +31,7 @@ pub struct ActiveMarkerState {
     pub detail: String,
 }
 
+#[derive(Debug)]
 pub struct RecoveryReceipt {
     pub doc: Value,
     pub path: String,
