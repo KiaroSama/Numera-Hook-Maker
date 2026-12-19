@@ -64,7 +64,7 @@ fn w6b_registry_model_serde_defaults_and_history_cap() {
     let mut store = InstallRegistry::default();
     store.installs.push(RegistryRecord::Managed(existing));
 
-    let incoming = InstallRecord {
+    let mut incoming = InstallRecord {
         id: "cap1".to_owned(),
         friendly_name: "Rules-Check".to_owned(),
         internal_name: "Rules-Check".to_owned(),
@@ -73,7 +73,10 @@ fn w6b_registry_model_serde_defaults_and_history_cap() {
         last_reason: "refresh".to_owned(),
         ..InstallRecord::default()
     };
-    store.upsert_managed(incoming, &["claude".to_owned()]);
+    incoming
+        .clients
+        .insert("claude".to_owned(), Some(ClientSubrecord::default()));
+    store.upsert_managed(incoming);
     let updated = store.installs[0].as_managed().unwrap();
     assert!(!updated.created_utc.is_empty());
     assert_eq!(updated.history.len(), 10);
