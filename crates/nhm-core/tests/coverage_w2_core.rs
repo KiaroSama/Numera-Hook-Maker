@@ -136,11 +136,11 @@ fn json_io_lock_atomic_carryover_timing_and_median_paths() {
         assert!(th.as_str().unwrap().contains("proj1"));
         let hist = json!({
             "samples": [
-                {"runId": "r1", "overall": "ok", "workerCeiling": 4, "elapsedSeconds": 10.0},
-                {"runId": "r2", "overall": "ok", "workerCeiling": 4, "elapsedSeconds": "20.5"},
-                {"runId": "r3", "overall": "failed", "workerCeiling": 4, "elapsedSeconds": 99.0},
-                {"runId": "skip", "overall": "ok", "workerCeiling": 4, "elapsedSeconds": 5.0},
-                {"runId": "r4", "overall": "ok", "workerCeiling": 8, "elapsedSeconds": 3.0}
+                {"runId": "r1", "outcome": "ok", "workerCeiling": 4, "elapsedSeconds": 10.0},
+                {"runId": "r2", "outcome": "ok", "workerCeiling": 4, "elapsedSeconds": "20.5"},
+                {"runId": "r3", "outcome": "failed", "workerCeiling": 4, "elapsedSeconds": 99.0},
+                {"runId": "skip", "outcome": "ok", "workerCeiling": 4, "elapsedSeconds": 5.0},
+                {"runId": "r4", "outcome": "ok", "workerCeiling": 8, "elapsedSeconds": 3.0}
             ]
         });
         let comp = get_comparable_ok_seconds(Some(hist), 4, "skip".into()).unwrap();
