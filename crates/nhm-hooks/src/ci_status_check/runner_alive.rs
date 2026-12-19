@@ -619,12 +619,23 @@ pub fn invoke_runner_left_running_gate(
     ))
 }
 
+fn sc_program() -> String {
+    #[cfg(test)]
+    if let Ok(p) = std::env::var("NHM_TEST_SC_BIN")
+        && !p.trim().is_empty()
+    {
+        return p;
+    }
+    "sc.exe".to_owned()
+}
+
 fn is_windows_runner_service_stopped_and_clear(
     service: &str,
     win_root: &Path,
     exe_path: &Path,
 ) -> bool {
-    let (qok, qcode, qlines) = run_command_bounded("sc.exe", &["query", service], None, 3, &[]);
+    let sc = sc_program();
+    let (qok, qcode, qlines) = run_command_bounded(&sc, &["query", service], None, 3, &[]);
     if !qok || qcode != 0 {
         return false;
     }
@@ -647,7 +658,7 @@ fn is_windows_runner_service_stopped_and_clear(
         return false;
     }
 
-    let (cok, ccode, clines) = run_command_bounded("sc.exe", &["qc", service], None, 3, &[]);
+    let (cok, ccode, clines) = run_command_bounded(&sc, &["qc", service], None, 3, &[]);
     if !cok || ccode != 0 {
         return false;
     }

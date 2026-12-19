@@ -212,5 +212,22 @@ mod tests {
         fs::write(&fake_elf, &elf_x64).expect("write fake elf");
         assert!(verify_release_binary(&fake_elf, "linux-x64", &logo).is_ok());
         assert!(verify_release_binary(&fake_elf, "linux-arm64", &logo).is_err());
+
+        // Reject non-ELF, 32-bit ELF, big-endian ELF.
+        let mut not_elf = vec![0u8; 64];
+        not_elf.extend_from_slice(&logo_bytes);
+        let bad_elf = dir.path().join("bad-elf");
+        fs::write(&bad_elf, &not_elf).expect("write bad elf");
+        assert!(verify_release_binary(&bad_elf, "linux-x64", &logo).is_err());
+
+        let mut elf32 = elf_x64.clone();
+        elf32[4] = 1;
+        fs::write(&bad_elf, &elf32).expect("write elf32");
+        assert!(verify_release_binary(&bad_elf, "linux-x64", &logo).is_err());
+
+        let mut elf_be = elf_x64;
+        elf_be[5] = 2;
+        fs::write(&bad_elf, &elf_be).expect("write elf_be");
+        assert!(verify_release_binary(&bad_elf, "linux-x64", &logo).is_err());
     }
 }

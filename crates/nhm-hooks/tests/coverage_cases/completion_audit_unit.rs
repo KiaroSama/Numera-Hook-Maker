@@ -400,4 +400,23 @@ fn deep_debug_seek_and_survivor_rows_cover_remaining_audit_branches() {
         &cfg,
         &mut warns,
     );
+    // Match our own running test binary name so collect_survivor_rows produces >= 1 row.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(stem) = exe.file_stem().and_then(|s| s.to_str())
+    {
+        let mut pat_cfg = HashMap::new();
+        pat_cfg.insert(
+            "TEST_COMPLETION_SURVIVOR_PATTERNS".to_owned(),
+            stem.to_owned(),
+        );
+        let found = build_survivor_advisory_lines(
+            &state,
+            "pk1",
+            "s1",
+            dir.path().to_str().unwrap(),
+            &pat_cfg,
+            &mut warns,
+        );
+        let _ = found;
+    }
 }

@@ -644,4 +644,18 @@ mod tests {
         let clean = "سلام دنیا این متن درست است.\n```text\nسلام [RLI] \u{05D0} \u{FFFD}\n```\nمتن سالم با `RLM` داخل کد.\nPersian lines: prefix RLM (U+200F) + RLI (U+2067); never print Hebrew (U+0590-U+05FF) or U+FFFD.";
         assert!(detect_corrupted_persian_rtl(clean).is_empty());
     }
+
+    #[test]
+    fn contains_skill_token_checks_word_boundaries() {
+        assert!(contains_skill_token(
+            "Skills used: persian, humanizer",
+            "persian"
+        ));
+        assert!(!contains_skill_token(
+            "Skills used: persian-writing",
+            "persian"
+        ));
+        assert!(contains_skill_token("persian-writing", "persian-writing"));
+        assert!(!contains_skill_token("my_persian", "persian"));
+    }
 }

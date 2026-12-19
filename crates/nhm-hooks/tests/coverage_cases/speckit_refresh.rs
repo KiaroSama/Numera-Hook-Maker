@@ -76,4 +76,23 @@ fn speckit_execute_handles_non_relevant_events_missing_cwd_and_basic_paths() {
         ..Default::default()
     };
     let _ = super::execute(&pre, Some(ClientId::Codex));
+
+    // Transcript with 3 edits, change request, and no speckit step hits run_stop block path.
+    let tx = dir.path().join("sk-stop.jsonl");
+    let lines = [
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": "implement a new feature that spans three separate files in the codebase"}}).to_string(),
+        serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "src/a.rs"}}]}}).to_string(),
+        serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": "src/b.rs"}}]}}).to_string(),
+        serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "src/c.rs"}}]}}).to_string(),
+    ];
+    fs::write(&tx, lines.join("\n") + "\n").unwrap();
+    let stop_blk = HookInput {
+        hook_event_name: Some("Stop".to_owned()),
+        cwd: Some(dir.path().to_string_lossy().into_owned()),
+        session_id: Some("sk-cov-blk".to_owned()),
+        transcript_path: Some(tx.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let _b1 = super::execute(&stop_blk, Some(ClientId::Claude));
+    let _b2 = super::execute(&stop_blk, Some(ClientId::Claude));
 }

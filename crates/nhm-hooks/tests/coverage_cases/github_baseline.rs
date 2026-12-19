@@ -345,3 +345,70 @@ fn dependabot_parser_handles_missing_directory_and_non_v2_and_bad_repo_slug() {
     assert!(!is_git_work_tree(repo.path().to_str().unwrap()));
     assert!(collect_workflow_files(&repo.path().join("missing")).is_empty());
 }
+
+#[test]
+fn github_about_gap_parses_fake_gh_response_cross_platform() {
+    use std::env;
+    use std::process::Command;
+
+    const CHILD: &str = "NHM_COV_GH_ABOUT";
+    if env::var_os(CHILD).is_some() {
+        let gap = get_github_about_gap("Acme/Demo").unwrap();
+        assert!(gap.contains("empty description"));
+        assert!(gap.contains("Website must match the repo URL"));
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let gp = bin.join("gh");
+        fs::write(
+            &gp,
+            "#!/bin/sh\necho '{\"description\":\"\",\"homepageUrl\":\"https://wrong.example\"}'\n",
+        )
+        .unwrap();
+        let mut p = fs::metadata(&gp).unwrap().permissions();
+        p.set_mode(0o755);
+        fs::set_permissions(&gp, p).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let src = bin.join("gh_about.rs");
+        let exe = bin.join("gh.exe");
+        fs::write(
+            &src,
+            "fn main() { println!(\"{\\\"description\\\":\\\"\\\",\\\"homepageUrl\\\":\\\"https://wrong.example\\\"}\"); }\n",
+        )
+        .unwrap();
+        let st = Command::new("rustc")
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+    let old = env::var_os("PATH").unwrap_or_default();
+    let joined = env::join_paths(std::iter::once(bin).chain(env::split_paths(&old))).unwrap();
+    let out = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "github_baseline_check::coverage_github_baseline::github_about_gap_parses_fake_gh_response_cross_platform",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env_remove("GITHUB_BASELINE_SKIP_GH")
+        .env("PATH", joined)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "gh_about failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -521,3 +521,137 @@ fn main() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn windows_runner_service_stopped_and_clear_covers_all_sc_branches() {
+    use std::env;
+    use std::process::Command;
+
+    const CHILD: &str = "NHM_COV_SC_CROSS";
+    if let Some(sandbox) = env::var_os(CHILD) {
+        let s = Path::new(&sandbox);
+        let sc_dir = s.join("sc-data");
+        fs::create_dir_all(&sc_dir).unwrap();
+        let win_root = s.join("win-runner");
+        let exe_path = win_root.join("bin").join("RunnerService.exe");
+        let svc = "actions.runner.Acme-Fixture.win-01";
+
+        // query fails -> false
+        fs::write(sc_dir.join("query_rc"), "1").unwrap();
+        assert!(!super::is_windows_runner_service_stopped_and_clear(
+            svc, &win_root, &exe_path
+        ));
+
+        // query succeeds, running (not STOPPED) -> false
+        fs::write(sc_dir.join("query_rc"), "0").unwrap();
+        fs::write(
+            sc_dir.join("query_out"),
+            format!("SERVICE_NAME: {svc}\nSTATE : 4 RUNNING\n"),
+        )
+        .unwrap();
+        assert!(!super::is_windows_runner_service_stopped_and_clear(
+            svc, &win_root, &exe_path
+        ));
+
+        // query stopped, qc fails -> false
+        fs::write(
+            sc_dir.join("query_out"),
+            format!("SERVICE_NAME: {svc}\nSTATE : 1 STOPPED\n"),
+        )
+        .unwrap();
+        fs::write(sc_dir.join("qc_rc"), "1").unwrap();
+        assert!(!super::is_windows_runner_service_stopped_and_clear(
+            svc, &win_root, &exe_path
+        ));
+
+        // qc succeeds, mismatched path -> false
+        fs::write(sc_dir.join("qc_rc"), "0").unwrap();
+        fs::write(
+            sc_dir.join("qc_out"),
+            "BINARY_PATH_NAME : \"C:\\other\\RunnerService.exe\"\n",
+        )
+        .unwrap();
+        assert!(!super::is_windows_runner_service_stopped_and_clear(
+            svc, &win_root, &exe_path
+        ));
+
+        // qc succeeds, matching path -> checks process snapshot (returns bool cleanly)
+        fs::write(
+            sc_dir.join("qc_out"),
+            format!("BINARY_PATH_NAME : \"{}\"\n", exe_path.to_string_lossy()),
+        )
+        .unwrap();
+        let _ok = super::is_windows_runner_service_stopped_and_clear(svc, &win_root, &exe_path);
+        return;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let bin = dir.path().join("bin");
+    let sc_dir = dir.path().join("sc-data");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&sc_dir).unwrap();
+
+    #[cfg(unix)]
+    let sc_bin = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = bin.join("fake_sc");
+        fs::write(
+            &p,
+            "#!/bin/sh\nd=\"$NHM_FAKE_SC_DIR\"\nif [ \"$1\" = \"query\" ]; then [ -f \"$d/query_out\" ] && cat \"$d/query_out\"; [ -f \"$d/query_rc\" ] && exit $(cat \"$d/query_rc\"); exit 0; fi\nif [ \"$1\" = \"qc\" ]; then [ -f \"$d/qc_out\" ] && cat \"$d/qc_out\"; [ -f \"$d/qc_rc\" ] && exit $(cat \"$d/qc_rc\"); exit 0; fi\nexit 1\n",
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&p, perms).unwrap();
+        p
+    };
+    #[cfg(windows)]
+    let sc_bin = {
+        let src = bin.join("fake_sc.rs");
+        let exe = bin.join("fake_sc.exe");
+        fs::write(
+            &src,
+            r#"use std::{env, fs, path::Path, process::exit};
+fn main() {
+    let a: Vec<String> = env::args().skip(1).collect();
+    let ds = env::var("NHM_FAKE_SC_DIR").unwrap_or_default();
+    let d = Path::new(&ds);
+    let key = a.first().map(String::as_str).unwrap_or("");
+    if key == "query" || key == "qc" {
+        if let Ok(s) = fs::read_to_string(d.join(format!("{key}_out"))) { print!("{s}"); }
+        let rc = fs::read_to_string(d.join(format!("{key}_rc"))).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        exit(rc);
+    }
+    exit(1);
+}
+"#,
+        )
+        .unwrap();
+        let st = Command::new("rustc")
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success(), "compile fake_sc.exe failed");
+        exe
+    };
+
+    let out = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ci_status_check::runner_alive::coverage_ci_runner_alive::windows_runner_service_stopped_and_clear_covers_all_sc_branches",
+            "--nocapture",
+        ])
+        .env(CHILD, dir.path())
+        .env("NHM_TEST_SC_BIN", sc_bin)
+        .env("NHM_FAKE_SC_DIR", &sc_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "sc_cross failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

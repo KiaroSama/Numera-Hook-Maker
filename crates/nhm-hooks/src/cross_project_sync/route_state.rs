@@ -682,3 +682,17 @@ pub fn test_sync_route_current(config_path: &Path, ctx: &RouteContext) -> bool {
     );
     resolved.len() == 1 && resolved[0].route == ctx.route
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_encode_handles_all_padding_lengths() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+}

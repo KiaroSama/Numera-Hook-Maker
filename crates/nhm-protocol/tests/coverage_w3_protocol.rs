@@ -106,6 +106,50 @@ fn client_prose_verdicts_formatting_and_dedup_claims() {
         assert!(fmt_ctx.emitted);
         let silent = HookOutput::new("Stop", HookResultKind::Silent);
         assert!(!format_hook_result(&silent, Some(&inp)).emitted);
+
+        // Cover every HookInput::field_str and has_field arm.
+        let full_inp = HookInput::from_value(json!({
+            "session_id": "s",
+            "transcript_path": "/t",
+            "agent_transcript_path": "/at",
+            "agent_id": "aid",
+            "cwd": "/c",
+            "permission_mode": "auto",
+            "hook_event_name": "Stop",
+            "source": "src",
+            "prompt": "p",
+            "tool_name": "Bash",
+            "tool_use_id": "tu",
+            "tool_input": {"command": "ls"},
+            "tool_response": {"ok": true},
+            "stop_hook_active": true,
+            "last_assistant_message": "done",
+            "custom_extra": "ex"
+        }))
+        .unwrap();
+        for f in [
+            "session_id",
+            "transcript_path",
+            "agent_transcript_path",
+            "agent_id",
+            "cwd",
+            "permission_mode",
+            "hook_event_name",
+            "source",
+            "prompt",
+            "tool_name",
+            "tool_use_id",
+            "last_assistant_message",
+            "custom_extra",
+        ] {
+            assert!(full_inp.field_str(f).is_some(), "{f}");
+            assert!(full_inp.has_field(f), "{f}");
+        }
+        for f in ["tool_input", "tool_response", "stop_hook_active"] {
+            assert!(full_inp.has_field(f), "{f}");
+        }
+        assert!(full_inp.field_str("absent").is_none());
+        assert!(!full_inp.has_field("absent"));
         return;
     }
     let dir = tempdir().unwrap();

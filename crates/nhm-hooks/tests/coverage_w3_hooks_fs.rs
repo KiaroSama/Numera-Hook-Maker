@@ -85,7 +85,14 @@ fn docs_freshness_git_ro_covers_worktrees_detached_head_and_diffs() {
     assert_eq!(parse_oid_hex(&oid_hex(&sha)), Some(sha));
     assert!(parse_oid_hex("short").is_none());
 
-    // Worktree modification + untracked file.
+    // Worktree modification + untracked file + .gitignore patterns (rooted, nested, bare).
+    fs::write(
+        repo.join(".gitignore"),
+        "\n# comment\n!keep.txt\n/\n/root_only.log\nbuild/out/\n*.tmp\n",
+    )
+    .unwrap();
+    fs::write(repo.join("root_only.log"), "skip\n").unwrap();
+    fs::write(repo.join("noise.tmp"), "skip\n").unwrap();
     fs::write(repo.join("extra.txt"), "changed\n").unwrap();
     fs::write(repo.join("untracked.md"), "new\n").unwrap();
     let wt_diff = diff_commit_vs_worktree(&dirs, &c2, true).unwrap();
