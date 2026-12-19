@@ -225,11 +225,8 @@ fn sync_notice_native_acknowledgment_persists_review_and_advances_pages() {
     };
     fs::write(&cfg, config("review").to_string()).unwrap();
     let root = env.tool_root.to_str().unwrap();
-    let bin = env.tool_root.join("bin").join(if cfg!(windows) {
-        "Numera Hook Maker.exe"
-    } else {
-        "Numera Hook Maker"
-    });
+    // Cargo's finished binary is never opened for writing by test setup.
+    let bin = std::path::Path::new(IsolatedEnv::bin_path());
     let isolated = |cmd: &mut std::process::Command| {
         cmd.current_dir(&dst)
             .env("HOOKMAKER_ROOT", root)
@@ -241,7 +238,7 @@ fn sync_notice_native_acknowledgment_persists_review_and_advances_pages() {
     let review = |session: &str| {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        let mut cmd = Command::new(&bin);
+        let mut cmd = Command::new(bin);
         isolated(&mut cmd);
         let mut child = cmd
             .args([
@@ -288,42 +285,41 @@ fn sync_notice_native_acknowledgment_persists_review_and_advances_pages() {
     let command = first.split("~~~").nth(1).unwrap().trim();
     assert!(command.contains("--acknowledge"));
     let ack = |command: &str| {
-        let mut process = if cfg!(windows) {
-            // Validate the human-facing command without launching a shell on Windows.
-            let state = read();
-            let fingerprint = state["pending"]["reviewFingerprint"].as_str().unwrap();
-            let quote = |value: &std::path::Path| {
-                format!("'{}'", value.to_str().unwrap().replace('\'', "''"))
+        let state = read();
+        let fingerprint = state["pending"]["reviewFingerprint"].as_str().unwrap();
+        let quote = |value: &std::path::Path| {
+            let value = value.to_str().unwrap();
+            let escaped = if cfg!(windows) {
+                value.replace('\'', "''")
+            } else {
+                value.replace('\'', "'\\''")
             };
-            assert_eq!(
-                command,
-                format!(
-                    "& {} hook Cross-Project-.ai-Knowledge-Sync --acknowledge --project-root {} --profile 'pair' --route 'route' --config-path {} --content-fingerprint '{fingerprint}'",
-                    quote(&bin),
-                    quote(std::path::Path::new(&nhm_core::paths::normalize_path(
-                        dst.to_str().unwrap()
-                    ))),
-                    quote(&cfg)
-                )
-            );
-            let mut native = std::process::Command::new(&bin);
-            native
-                .args([
-                    "hook",
-                    "Cross-Project-.ai-Knowledge-Sync",
-                    "--acknowledge",
-                    "--project-root",
-                ])
-                .arg(&dst)
-                .args(["--profile", "pair", "--route", "route", "--config-path"])
-                .arg(&cfg)
-                .args(["--content-fingerprint", fingerprint]);
-            native
-        } else {
-            let mut shell = std::process::Command::new("sh");
-            shell.args(["-c", command]);
-            shell
+            format!("'{escaped}'")
         };
+        let invoke = if cfg!(windows) { "& " } else { "" };
+        assert_eq!(
+            command,
+            format!(
+                "{invoke}{} hook Cross-Project-.ai-Knowledge-Sync --acknowledge --project-root {} --profile 'pair' --route 'route' --config-path {} --content-fingerprint '{fingerprint}'",
+                quote(bin),
+                quote(std::path::Path::new(&nhm_core::paths::normalize_path(
+                    dst.to_str().unwrap()
+                ))),
+                quote(&cfg)
+            )
+        );
+        let mut process = std::process::Command::new(bin);
+        process
+            .args([
+                "hook",
+                "Cross-Project-.ai-Knowledge-Sync",
+                "--acknowledge",
+                "--project-root",
+            ])
+            .arg(&dst)
+            .args(["--profile", "pair", "--route", "route", "--config-path"])
+            .arg(&cfg)
+            .args(["--content-fingerprint", fingerprint]);
         isolated(&mut process);
         let out = process.output().unwrap();
         assert!(
