@@ -60,7 +60,7 @@ fn closing_declaration_line_handles_summary_bidi_fences_and_escaped_newlines() {
             r"MCP[ \t]+used",
             false
         ),
-        Some(" Context7".into())
+        Some("** Context7".into())
     );
     // Closing fence with trailing non-whitespace does not close the fence.
     let unclosed = "```\nSkills used: a\n```js\nSkills used: b";
