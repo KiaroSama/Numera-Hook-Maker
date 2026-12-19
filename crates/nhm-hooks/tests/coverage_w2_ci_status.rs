@@ -26,7 +26,7 @@ use nhm_hooks::ci_status_check::{
     workload_eval::CiRunSnapshot,
 };
 use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const REPO: &str = "Acme/Fixture";
 

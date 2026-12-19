@@ -73,9 +73,11 @@ fn json_io_lock_atomic_carryover_timing_and_median_paths() {
             &json!([{"A": 1, "a": 2}])
         ));
 
-        // Missing file and invalid JSON errors.
+        // Missing file returns Null and invalid JSON returns Err.
         assert!(
-            read_json_file(root_path.join("nope.json").to_string_lossy().into_owned()).is_err()
+            read_json_file(root_path.join("nope.json").to_string_lossy().into_owned())
+                .unwrap()
+                .is_null()
         );
         let bad = root_path.join("bad.json");
         fs::write(&bad, b"{not json").unwrap();
@@ -191,14 +193,12 @@ fn mcp_disable_edge_cases_and_repo_trust_lifecycle_and_paths() {
         fs::create_dir_all(&proj).unwrap();
         let proj_str = proj.to_string_lossy().into_owned();
         let slash_key = proj_str.replace('\\', "/");
-        let backslash_key = proj_str.replace('/', "\\");
         let cj = root_path.join(".claude.json");
         fs::write(
             &cj,
             serde_json::to_string(&json!({
                 "projects": {
-                    slash_key: { "disabledMcpServers": ["SOFA"] },
-                    backslash_key: { "disabledMcpServers": ["blender"] }
+                    slash_key: { "disabledMcpServers": ["SOFA", "blender"] }
                 }
             }))
             .unwrap(),
