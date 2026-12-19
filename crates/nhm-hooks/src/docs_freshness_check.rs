@@ -4,7 +4,7 @@
 //! skill-manifest parity gate, and `-Acknowledge` validator.
 
 mod analysis;
-mod git_ro;
+pub mod git_ro;
 pub mod manifests;
 mod pack_inflate;
 
