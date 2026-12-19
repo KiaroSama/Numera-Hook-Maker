@@ -7,9 +7,10 @@ use nhm_core::hash::short_hash;
 use nhm_hooks::session_summary_check::{
     self,
     generation::{
-        get_generation_identity, get_generation_path, get_generation_record, get_generation_scope,
+        get_generation_path, get_generation_record, get_generation_scope,
         publish_generation_summary, read_generation_failure_once, test_generation_summary_text,
     },
+    generation_schema::get_generation_identity,
 };
 use nhm_hooks::writing_voice_check::{
     self, detect_corrupted_persian_rtl, format_voice_keys, get_voice_command_prose,

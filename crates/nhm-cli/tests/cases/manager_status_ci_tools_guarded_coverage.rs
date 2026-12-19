@@ -1,8 +1,6 @@
 use crate::common::{IsolatedEnv, git_commit_all, init_git_repo};
-use nhm_manager::wizard::{WizardOptions, run_wizard_with_io};
 use serde_json::json;
 use std::fs;
-use std::io::Cursor;
 use std::path::PathBuf;
 
 #[test]

@@ -387,9 +387,9 @@ pub(super) fn match_prompt_skills(
             14
         } else if is_android_apk && entry.name.eq_ignore_ascii_case("mobile-reverse") {
             get_prompt_match_score(&entry.name, &tokens).min(1)
-        } else if is_sofa && entry.name.eq_ignore_ascii_case("sofa") {
-            11
-        } else if is_oxlint && entry.name.eq_ignore_ascii_case("migrate-oxlint-config") {
+        } else if (is_sofa && entry.name.eq_ignore_ascii_case("sofa"))
+            || (is_oxlint && entry.name.eq_ignore_ascii_case("migrate-oxlint-config"))
+        {
             11
         } else {
             get_prompt_match_score(&entry.name, &tokens)
@@ -442,19 +442,16 @@ pub(super) fn match_prompt_skills(
             get_skill_match_score(&p.leaf, &p.name, &p.description, &tokens).min(1)
         } else if special_12 {
             12
-        } else if is_sofa
+        } else if (is_sofa
             && (p.invocation.eq_ignore_ascii_case("sofa:sofa")
-                || p.leaf.eq_ignore_ascii_case("sofa"))
+                || p.leaf.eq_ignore_ascii_case("sofa")))
+            || (is_oxlint
+                && (p
+                    .invocation
+                    .eq_ignore_ascii_case("oxlint-config:migrate-oxlint-config")
+                    || p.leaf.eq_ignore_ascii_case("migrate-oxlint-config")))
+            || is_pe_review
         {
-            11
-        } else if is_oxlint
-            && (p
-                .invocation
-                .eq_ignore_ascii_case("oxlint-config:migrate-oxlint-config")
-                || p.leaf.eq_ignore_ascii_case("migrate-oxlint-config"))
-        {
-            11
-        } else if is_pe_review {
             11
         } else {
             let id_sig = get_prompt_match_score(&p.leaf, &tokens)
