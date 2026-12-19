@@ -682,3 +682,7 @@ pub(super) fn get_skill_drift_lines(drift: Option<&DriftResult>, rules_dir: &Pat
     }
     lines
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/skills_catalog.rs"]
+mod skills_catalog;
