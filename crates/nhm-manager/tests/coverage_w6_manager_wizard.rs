@@ -6,12 +6,14 @@ use std::process::Command;
 use nhm_manager::catalog::HOOK_CATALOG;
 use nhm_manager::installer::install::{InstallRequest, install_hook};
 use nhm_manager::registry::model::{
-    DISCOVERED_RECORD_SCHEMA_VERSION, DiscoveredClientEvidence, DiscoveredRecord, RegistryRecord,
+    DISCOVERED_RECORD_SCHEMA_VERSION, DiscoveredClientEvidence, DiscoveredRecord, InstallRecord,
+    InstallRegistry, MANAGED_RECORD_SCHEMA_VERSION, RegistryRecord,
 };
 use nhm_manager::registry::storage::{read_install_registry, save_install_registry};
 use nhm_manager::wizard::flows::{StepOutcome, run_custom_hook_menu, run_uninstall_flow};
 use nhm_manager::wizard::relocate_flow::run_fix_relocated_projects;
 use nhm_manager::wizard::{WizardOptions, run_wizard_with_io};
+use serde_json::json;
 use tempfile::tempdir;
 
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
@@ -34,6 +36,19 @@ fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+fn base_managed_record(root: &str) -> InstallRecord {
+    InstallRecord {
+        id: "abcdef1234".to_owned(),
+        schema: MANAGED_RECORD_SCHEMA_VERSION,
+        friendly_name: "Rules-Check".to_owned(),
+        internal_name: "Rules-Check".to_owned(),
+        scope: "project".to_owned(),
+        target_project_root: root.to_owned(),
+        record_type: "managed".to_owned(),
+        ..InstallRecord::default()
+    }
 }
 
 fn write_fake_bin(tool_root: &Path) {
