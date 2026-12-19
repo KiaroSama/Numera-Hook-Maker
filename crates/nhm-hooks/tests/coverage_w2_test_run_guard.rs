@@ -16,6 +16,8 @@ use nhm_hooks::test_run_guard::{
     test_runner_image_token, test_runner_service_wildcard, test_token_in, write_observed_record,
 };
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
+use nhm_protocol::client_override::push_hook_client_override;
+use nhm_protocol::task_identity::{get_task_prompt_fingerprint, get_task_scope};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -102,6 +104,60 @@ fn run_post(cwd: &str, cmd: &str) -> HookOutput {
     execute(&inp, Some(ClientId::Claude))
 }
 
+fn run_pre_consented(
+    sandbox: &Path,
+    scope_root: &str,
+    input_cwd: Option<String>,
+    cmd: &str,
+    session_id: &str,
+    client: Option<ClientId>,
+) -> HookOutput {
+    let _cg = push_hook_client_override(Some(ClientId::Claude));
+    let prompt = format!("::allow-local-ci \"{scope_root}\" all");
+    let tx = sandbox.join(format!("tx-{session_id}.jsonl"));
+    let rec = json!({
+        "type": "user",
+        "sessionId": session_id,
+        "cwd": scope_root,
+        "message": {"role": "user", "content": prompt},
+    });
+    fs::write(&tx, format!("{rec}\n")).unwrap();
+    let scope_inp = HookInput {
+        hook_event_name: Some("PreToolUse".into()),
+        session_id: Some(session_id.into()),
+        cwd: Some(scope_root.into()),
+        transcript_path: Some(tx.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let scope_val = scope_inp.to_value();
+    let scope = get_task_scope(Some(&scope_val)).expect("task scope available");
+    let task_path = PathBuf::from(&scope.path);
+    fs::create_dir_all(task_path.parent().unwrap()).unwrap();
+    let task_doc = json!({
+        "schema": 2,
+        "sessionId": session_id,
+        "client": "claude",
+        "taskId": format!("task-{session_id}"),
+        "dispatchId": "",
+        "promptFingerprint": get_task_prompt_fingerprint(&prompt),
+        "phase": "working",
+        "blockFingerprints": [],
+        "turnIds": [],
+    });
+    fs::write(&task_path, task_doc.to_string()).unwrap();
+    let inp = HookInput {
+        hook_event_name: Some("PreToolUse".into()),
+        session_id: Some(session_id.into()),
+        cwd: input_cwd,
+        transcript_path: Some(tx.to_string_lossy().into_owned()),
+        tool_input: Some(json!({"command": cmd})),
+        ..Default::default()
+    };
+    let out = execute(&inp, client);
+    let _ = fs::remove_file(&task_path);
+    out
+}
+
 #[test]
 fn mod_execute_pre_tool_use_normal_and_input_variants() {
     const CHILD: &str = "NHM_W2_TRG_PRE";
@@ -167,7 +223,14 @@ fn mod_execute_pre_tool_use_normal_and_input_variants() {
             run_pre(&root, "wt echo hi", Some(ClientId::Claude)).kind,
             HookResultKind::Silent
         );
-        let missing = run_pre(&root, "pytest -q", None);
+        let missing = run_pre_consented(
+            sandbox,
+            &root,
+            Some(root.clone()),
+            "pytest -q",
+            "pre-miss",
+            None,
+        );
         assert!(
             missing.kind == HookResultKind::Advisory
                 && missing.message.contains("guarded runner absent")
@@ -198,29 +261,56 @@ fn mod_execute_pre_tool_use_normal_and_input_variants() {
             "TEST_GUARD_MAX_WORKERS=2\nTEST_GUARD_MAX_MEMORY_MB=512\n",
         );
 
-        let redir = run_pre(&root_g, "pytest -q > out.txt", Some(ClientId::Claude));
+        let redir = run_pre_consented(
+            sandbox,
+            &root_g,
+            Some(root_g.clone()),
+            "pytest -q > out.txt",
+            "pre-redir",
+            Some(ClientId::Claude),
+        );
         assert!(
             redir.kind == HookResultKind::Deny
                 && redir.reason.contains("Workers=2")
                 && redir.reason.contains("-MaxMemoryMB 512")
                 && redir.reason.contains("Text UTF-8:")
         );
-        let devnull = run_pre(&root_g, "pytest -q > /dev/null", Some(ClientId::Claude));
+        let devnull = run_pre_consented(
+            sandbox,
+            &root_g,
+            Some(root_g.clone()),
+            "pytest -q > /dev/null",
+            "pre-devnull",
+            Some(ClientId::Claude),
+        );
         assert!(devnull.kind == HookResultKind::Deny && !devnull.reason.contains("Text UTF-8:"));
-        let tee = run_pre(&root_g, "pytest -q | tee out.log", Some(ClientId::Claude));
+        let tee = run_pre_consented(
+            sandbox,
+            &root_g,
+            Some(root_g.clone()),
+            "pytest -q | tee out.log",
+            "pre-tee",
+            Some(ClientId::Claude),
+        );
         assert!(tee.kind == HookResultKind::Deny && tee.reason.contains("Text UTF-8:"));
 
-        let g_unk = run_pre(
+        let g_unk = run_pre_consented(
+            sandbox,
             &root_g,
+            Some(root_g.clone()),
             "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath $EXE",
+            "pre-gunk",
             Some(ClientId::Claude),
         );
         assert!(
             g_unk.kind == HookResultKind::Advisory && g_unk.message.contains("UNKNOWN binding")
         );
-        let g_stale = run_pre(
+        let g_stale = run_pre_consented(
+            sandbox,
             &root_g,
+            Some(root_g.clone()),
             "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath pytest -ProjectFingerprint oldfp",
+            "pre-gstale",
             Some(ClientId::Claude),
         );
         assert!(
@@ -231,7 +321,15 @@ fn mod_execute_pre_tool_use_normal_and_input_variants() {
             "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath pytest -RunId runok1 -ProjectFingerprint {pk_g}"
         );
         assert_eq!(
-            run_pre(&root_g, &ok_cmd, Some(ClientId::Claude)).kind,
+            run_pre_consented(
+                sandbox,
+                &root_g,
+                Some(root_g.clone()),
+                &ok_cmd,
+                "pre-gok",
+                Some(ClientId::Claude),
+            )
+            .kind,
             HookResultKind::Silent
         );
         assert!(
@@ -282,15 +380,26 @@ fn mod_execute_advisory_config_note_and_env_cwd_fallback() {
         assert!(
             post_cfg.kind == HookResultKind::Advisory && post_cfg.message.contains("Guard config:")
         );
-        for cmd in [
+        for (idx, cmd) in [
             "sleep 60",
             "taskkill /IM Runner.Listener.exe /F",
             "wt pwsh -File Run-Tests.ps1",
             "pytest -q",
             "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath pytest -ProjectFingerprint oldfp",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert_eq!(
-                run_pre(&root2, cmd, Some(ClientId::Claude)).kind,
+                run_pre_consented(
+                    sandbox,
+                    &root2,
+                    Some(root2.clone()),
+                    cmd,
+                    &format!("adv-{idx}"),
+                    Some(ClientId::Claude),
+                )
+                .kind,
                 HookResultKind::Advisory,
                 "{cmd}"
             );
@@ -298,12 +407,19 @@ fn mod_execute_advisory_config_note_and_env_cwd_fallback() {
 
         let proj3 = sandbox.join("proj_adv3");
         write_file(&proj3, "scripts/Run-Tests-Guarded.ps1", RUNNER_MARKER);
-        let pk3 = project_key(&normalize_path(&proj3.to_string_lossy()));
+        let root3 = normalize_path(&proj3.to_string_lossy());
+        let pk3 = project_key(&root3);
         let g_cmd = format!(
             "pwsh -File scripts/Run-Tests-Guarded.ps1 -FilePath pytest -ProjectFingerprint {pk3}"
         );
-        let inp = ev_input("PreToolUse", None, Some(json!({"command": g_cmd})));
-        let g_cfg = execute(&inp, Some(ClientId::Claude));
+        let g_cfg = run_pre_consented(
+            sandbox,
+            &root3,
+            None,
+            &g_cmd,
+            "adv-env",
+            Some(ClientId::Claude),
+        );
         assert!(g_cfg.kind == HookResultKind::Advisory && g_cfg.message.contains("Guard config:"));
         return;
     }
@@ -325,7 +441,14 @@ fn mod_execute_repo_unavailable_normal_and_advisory() {
     if let Some(sb) = env::var_os(CHILD) {
         let sandbox = Path::new(&sb);
         let (root, _) = mk_proj(sandbox, "proj_unav");
-        let deny = run_pre(&root, "pytest -q", Some(ClientId::Claude));
+        let deny = run_pre_consented(
+            sandbox,
+            &root,
+            Some(root.clone()),
+            "pytest -q",
+            "unav-deny",
+            Some(ClientId::Claude),
+        );
         assert_eq!(deny.kind, HookResultKind::Deny);
         assert!(
             deny.reason.contains("repository UNKNOWN")
@@ -337,8 +460,14 @@ fn mod_execute_repo_unavailable_normal_and_advisory() {
             "hooks/Test-Run-Guard/.env",
             "TEST_GUARD_ADVISORY_ONLY=1\n",
         );
-        let inp = ev_input("PreToolUse", None, Some(json!({"command": "pytest -q"})));
-        let adv = execute(&inp, Some(ClientId::Claude));
+        let adv = run_pre_consented(
+            sandbox,
+            &root,
+            Some(root.clone()),
+            "pytest -q",
+            "unav-adv",
+            Some(ClientId::Claude),
+        );
         assert!(adv.kind == HookResultKind::Advisory && adv.message.contains("repository UNKNOWN"));
         return;
     }
