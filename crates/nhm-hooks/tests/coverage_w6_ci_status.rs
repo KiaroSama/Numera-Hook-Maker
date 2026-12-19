@@ -139,6 +139,14 @@ fn w6_ci_wait_state_carryover_green_dual_proof_and_expired_watch() {
     }));
     let green_state = state_dir.join("green-state.txt");
     let green_wait = state_dir.join("green-wait.json");
+    let opened = update_ci_wait_receipt(
+        &green_wait,
+        SHA,
+        WaitAction::Continue {
+            no_continuation: false,
+        },
+    );
+    assert!(opened.ok && opened.admitted);
     let wt = WaitTerminalTarget {
         wait_path: &green_wait,
         state_path: &green_state,
