@@ -776,30 +776,15 @@ mod tests {
     #[test]
     fn hook_finding_claim_dedupes_identical_fingerprint_and_allows_distinct() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
-        let inp = HookInput::from_json_str(
-            r#"{"session_id":"s1","cwd":"C:\\nhm-fixed-cwd","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#,
-        )
-        .expect("input");
+        let raw = r#"{"session_id":"s1","cwd":"C:\\nhm-fixed-cwd","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#;
+        let inp = HookInput::from_json_str(raw).expect("input");
         let out = HookOutput::new("UserPromptSubmit", HookResultKind::Context)
             .with_hook_name("Writing-Voice-Check")
             .with_message("VOICE: test note");
-        assert!(claim_hook_finding_in(
-            tmp.path(),
-            &out,
-            &inp,
-            "Writing-Voice-Check: Advisory. VOICE: test note"
-        ));
-        assert!(!claim_hook_finding_in(
-            tmp.path(),
-            &out,
-            &inp,
-            "Writing-Voice-Check: Advisory. VOICE: test note"
-        ));
-        assert!(claim_hook_finding_in(
-            tmp.path(),
-            &out,
-            &inp,
-            "Writing-Voice-Check: Advisory. VOICE: updated note"
-        ));
+        let m1 = "Writing-Voice-Check: Advisory. VOICE: test note";
+        let m2 = "Writing-Voice-Check: Advisory. VOICE: updated note";
+        assert!(claim_hook_finding_in(tmp.path(), &out, &inp, m1));
+        assert!(!claim_hook_finding_in(tmp.path(), &out, &inp, m1));
+        assert!(claim_hook_finding_in(tmp.path(), &out, &inp, m2));
     }
 }
