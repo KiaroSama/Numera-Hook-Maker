@@ -248,3 +248,7 @@ pub fn convert_from_cbm_toml_server(text: String) -> Result<Value, String> {
     }
     Ok(Value::Object(out))
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/cbm_toml.rs"]
+mod coverage_cbm_toml;

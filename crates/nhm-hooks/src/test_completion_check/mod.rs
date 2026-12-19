@@ -679,6 +679,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         }
     }
 
+    let mut tail_lines = timing_regression_lines;
+    if let Some(cov_line) = get_coverage_threshold_advisory(result_doc, cwd) {
+        tail_lines.push(cov_line);
+    }
+
     receipt.finish(finish_note_dd_and_tail(
         &env,
         &TailGateCtx {
@@ -690,12 +695,82 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             result_is_current_evidence,
             active_pid,
             leaked: &leaked,
-            timing_regression_lines: &timing_regression_lines,
+            timing_regression_lines: &tail_lines,
             dd_gate_path: &dd_gate_path,
         },
         &mut ledger,
         &mut warnings,
     ))
+}
+
+/// Returns a concise non-blocking `CI coverage: >85%` advisory when coverage
+/// evidence or a workflow threshold is explicitly missing/skipped or `< 85%`.
+pub(crate) fn get_coverage_threshold_advisory(
+    result_doc: Option<&Value>,
+    cwd: &str,
+) -> Option<String> {
+    if let Some(doc) = result_doc {
+        for key in ["coverage", "coveragePercent", "coveragePct", "lineCoverage"] {
+            if let Some(v) = doc.get(key) {
+                if v.is_null() {
+                    return Some(format!(
+                        "CI coverage: >85% required on code repos ({key} missing in test result)."
+                    ));
+                }
+                if let Some(pct) = v.as_f64()
+                    && pct < 85.0
+                {
+                    return Some(format!(
+                        "CI coverage: {pct:.1}% < 85% ({key}); raise real test coverage above 85%."
+                    ));
+                }
+            }
+        }
+        if let Some(status) = doc.get("coverageStatus").and_then(Value::as_str)
+            && matches!(
+                status.trim().to_ascii_lowercase().as_str(),
+                "missing" | "skipped" | "unavailable"
+            )
+        {
+            return Some(format!(
+                "CI coverage: >85% required on code repos (coverageStatus={status})."
+            ));
+        }
+    }
+    let wf_dir = Path::new(cwd).join(".github").join("workflows");
+    let re = regex::Regex::new(
+        r"(?i)(?:--fail-under(?:-lines)?|--cov-fail-under|fail-under|cov-threshold|coverage[_-]threshold)\s*[=:]\s*(\d{1,3}(?:\.\d+)?)",
+    )
+    .ok()?;
+    for entry in std::fs::read_dir(&wf_dir).ok()?.flatten().take(20) {
+        let p = entry.path();
+        if !p.is_file()
+            || !p
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("yml") || x.eq_ignore_ascii_case("yaml"))
+            || std::fs::metadata(&p).ok().is_none_or(|m| m.len() > 65_536)
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        if let Some(pct) = re
+            .captures_iter(&text)
+            .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
+            .find(|&n| n < 85.0)
+        {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            return Some(format!(
+                "CI coverage: {name} threshold {pct}% < 85% (raise to >85%)."
+            ));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -705,3 +780,7 @@ mod coverage_completion_output;
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/completion_recovery.rs"]
 mod coverage_completion_recovery;
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/completion_mod.rs"]
+mod coverage_completion_mod;

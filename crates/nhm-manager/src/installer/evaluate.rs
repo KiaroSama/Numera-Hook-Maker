@@ -223,3 +223,7 @@ fn check_client_subrecord_drift(
     }
     None
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/installer_evaluate.rs"]
+mod coverage_installer_evaluate;

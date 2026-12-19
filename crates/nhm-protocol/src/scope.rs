@@ -40,6 +40,29 @@ pub const HOOK_MAKER_EXCLUDED_DIRS: &[&str] = &[
 
 const MAX_PROMPT_SCAN_BYTES: usize = 32_768;
 
+/// False-positive-safe bilingual (EN + FA) matcher for Android APK reverse-engineering prompts.
+pub const ANDROID_APK_RE_PATTERN: &str = concat!(
+    r"(?i)(?:",
+    r"\.(?:apk|aab|dex)\b",
+    r"|\b(?:apk-reverse|apktool|jadx|smali|baksmali|apksigner|zipalign|dexlib2|lsposed|il2cpp|libil2cpp|libapp\.so|androidmanifest\.xml|classes\d*\.dex)\b",
+    r"|\b(?:reverse|decompile|repack|re-sign|debloat|de-ad|unpack|patch|frida|objection|hook|dump)\b[^\r\n]{0,60}\b(?:apk|android)\b",
+    r"|\b(?:apk|android)\b[^\r\n]{0,60}\b(?:reverse|decompile|repack|re-sign|debloat|de-ad|unpack|patch|frida|objection|hook|dump)\b",
+    r"|\blib[a-z0-9_.-]+\.so\b[^\r\n]{0,60}\b(?:apk|android)\b",
+    r"|\b(?:apk|android)\b[^\r\n]{0,60}\blib[a-z0-9_.-]+\.so\b",
+    r"|(?:ریورس|مهندسی[ \t]+معکوس|دیکامپایل|آنپک|ریپک|پچ|فریدا)[^\r\n]{0,60}(?:apk|اپ|برنامه[ \t]+اندروید|اندروید)",
+    r"|(?:apk|اپ|برنامه[ \t]+اندروید|اندروید)[^\r\n]{0,60}(?:ریورس|مهندسی[ \t]+معکوس|دیکامپایل|آنپک|ریپک|پچ|فریدا)",
+    r"|ای[ \t]+پی[ \t]+کی",
+    r")",
+);
+
+/// Returns `true` when `prompt` references Android APK reverse engineering without matching normal Android app development.
+pub fn test_android_apk_re_prompt(prompt: &str) -> bool {
+    if prompt.trim().is_empty() {
+        return false;
+    }
+    Regex::new(ANDROID_APK_RE_PATTERN).is_ok_and(|re| re.is_match(prompt))
+}
+
 /// Bounded traversal options for advisory manifest scanning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdvisoryWalkOptions {
@@ -382,17 +405,27 @@ pub fn get_operation_mcp_reminder(
             "OMNIROUTE: global-mcp-server-contracts.md FULL; exposed!=authorized. Missing scope/401/403: blocked, not broken; report; no retry/grant/token/endpoint/config/install/restart/probe/provider repair.",
         ),
         (
-            r"(?i)\bREA\b|mcp__REA__",
-            "REA: BEFORE use global-rea-summary.md -> global-rea-rules.md FULL. Missing controls BLOCK; reconcile timeout.",
+            ANDROID_APK_RE_PATTERN,
+            "ANDROID APK RE: BEFORE work read global-apk-reverse-rules.md + global-rea-summary.md -> global-rea-rules.md FULL. Pair apk-reverse:apk-reverse (R1-R4, G1-G4, surgical scripts) + REA (289 tools: static/JNI/ELF/Flutter/IL2CPP/ADB/Frida). Authorized targets only; originals read-only (SHA-256); keep unpacked files inside an ignored project subfolder (never tmp/Program/outside-project); explicit consent before patch/repack/ADB/Frida.",
         ),
         (
-            r"(?i)\btelegram(?:-mcp|-operator)?\b",
+            r"(?i)\bREA\b|mcp__REA__",
+            "REA: BEFORE use global-rea-summary.md -> global-rea-rules.md FULL (Android APK -> global-apk-reverse-rules.md + apk-reverse:apk-reverse). Missing controls BLOCK; reconcile timeout.",
+        ),
+        (
+            r"(?i)\b(?:numera-)?telegram(?:-mcp|-operator)?\b",
             "TELEGRAM: BEFORE use global-connected-skill-contracts.md Telegram Operator FULL/job/schema. No deletion.",
         ),
     ];
     let mut notes = Vec::new();
+    let mut apk_re_matched = false;
     for (pat, msg) in rules {
         if Regex::new(pat).is_ok_and(|re| re.is_match(&text)) {
+            if msg.starts_with("ANDROID APK RE:") {
+                apk_re_matched = true;
+            } else if apk_re_matched && msg.starts_with("REA:") {
+                continue;
+            }
             notes.push(msg);
         }
     }
@@ -652,6 +685,35 @@ mod tests {
         let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec![".env"]);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn android_apk_re_matcher_and_reminder_collapse_duplicates() {
+        for pos in [
+            "reverse engineer app.apk",
+            "debloat and repack split APK with Frida",
+            "inspect DEX/JNI in sample.aab",
+            "این فایل apk رو ریورس کن",
+            "دیکامپایل و پچ برنامه اندرویدی apk",
+        ] {
+            assert!(test_android_apk_re_prompt(pos), "expected match: {pos}");
+        }
+        for neg in [
+            "create a new Android Kotlin app",
+            "fix Android Gradle build failure",
+            "write a Jetpack Compose screen",
+        ] {
+            assert!(!test_android_apk_re_prompt(neg), "false positive: {neg}");
+        }
+        let sdir = std::env::temp_dir().join(format!("nhm_op_{}", Uuid::new_v4().simple()));
+        let input = serde_json::json!({
+            "session_id": "s-apk",
+            "prompt": "Use REA to inspect app.apk",
+        });
+        let note = get_operation_mcp_reminder(&input, "claude", "/proj", &sdir);
+        assert!(note.contains("ANDROID APK RE:"), "{note}");
+        assert!(!note.contains("\nREA: BEFORE use"), "{note}");
+        let _ = fs::remove_dir_all(&sdir);
     }
 }
 

@@ -437,3 +437,7 @@ pub fn handle_empty_runs_branch(
     }
     None
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_blocker.rs"]
+mod coverage_ci_blocker;

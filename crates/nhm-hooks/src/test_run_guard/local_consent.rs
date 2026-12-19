@@ -218,3 +218,7 @@ pub fn get_local_ci_consent(hook_input: Option<&HookInput>, project_root: &str) 
 
     String::new()
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/run_guard_consent.rs"]
+mod coverage_run_guard_consent;

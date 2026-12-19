@@ -87,20 +87,16 @@ fn skills_matching_ranks_available_sources_and_ignores_duplicate_library_copy() 
 
 #[test]
 fn skills_matching_distinguishes_full_rust_rewrite_from_hotspot_work() {
-    let locals = [
-        "rust-anything",
-        "fast-anything",
-        "translate-programming-language",
-    ]
-    .into_iter()
-    .map(|name| (name.into(), local(name, "project", "enabled", "0")))
-    .collect();
+    let locals = ["rust-anything", "fast-anything", "legacy-migration-helper"]
+        .into_iter()
+        .map(|name| (name.into(), local(name, "project", "enabled", "0")))
+        .collect();
     let cases = [
         ("Rewrite the entire project to Rust", "rust-anything"),
         ("Optimize hot-path functions in Rust", "fast-anything"),
         (
-            "Translate the module to Kotlin",
-            "translate-programming-language",
+            "Migrate the module with legacy-migration-helper",
+            "legacy-migration-helper",
         ),
         ("بازنویسی برنامه به راست", "rust-anything"),
     ];

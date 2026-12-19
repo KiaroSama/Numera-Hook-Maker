@@ -578,3 +578,7 @@ pub(super) fn prune_in_memory(
     result_entries.retain(|e| !pruned_res.contains(&e.path));
     observed_entries.retain(|e| !pruned_obs.contains(&e.path));
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/completion_output_unit.rs"]
+mod coverage_completion_output_unit;

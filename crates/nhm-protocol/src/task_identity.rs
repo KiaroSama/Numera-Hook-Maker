@@ -484,3 +484,7 @@ pub fn register_task_continuation(
 pub fn add_task_block_fingerprint(hook_input: &Value, reason: &str) {
     let _ = register_task_continuation(hook_input, reason, false);
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/task_identity.rs"]
+mod coverage_task_identity_tests;

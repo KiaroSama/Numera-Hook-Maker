@@ -22,8 +22,9 @@ use crate::common::{
 };
 
 use analyzers::{
-    get_language_choice_reminder, get_telegram_bot_reminder, get_typescript_first_advice,
-    get_unread_claimed_rules, should_report_closing,
+    get_apk_reverse_reminder, get_language_choice_reminder, get_telegram_bot_reminder,
+    get_typescript_first_advice, get_unread_claimed_rules, get_unverified_apk_delivery_note,
+    should_report_closing,
 };
 
 const HOOK_NAME: &str = "Rules-Check";
@@ -158,6 +159,38 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
             .as_ref()
             .map(|d| d.join(format!("RulesCheck-close-{client_str}-{project_key}.txt")));
 
+        let raw_tail = read_transcript_tail(
+            Path::new(&get_evidence_transcript_path(&input_val)),
+            262_144,
+        )
+        .unwrap_or_default();
+        let apk_delivery_note = get_unverified_apk_delivery_note(&tail, &raw_tail);
+
+        let emit_closing = |reason: String, fp: &str| {
+            if enforcement == "advisory" {
+                message_output(
+                    event_name,
+                    HookResultKind::Advisory,
+                    HOOK_NAME,
+                    reason,
+                    Some(client_id),
+                )
+            } else {
+                stop_block_output(
+                    input,
+                    StopTarget {
+                        hook_name: HOOK_NAME,
+                        event_name,
+                        finding_fingerprint: fp,
+                        condition: "required-workflow",
+                    },
+                    reason,
+                    &config,
+                    Some(client_id),
+                )
+            }
+        };
+
         let decl = test_closing_declaration(&tail, r"Rules[ \t]+(?:applied|followed|read)", false);
         if decl.substantive {
             let unread = get_unread_claimed_rules(
@@ -168,52 +201,51 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
                 &current_entries,
                 &input_val,
             );
-            if unread.is_empty()
-                || !should_report_closing(
+            if !unread.is_empty()
+                && should_report_closing(
                     input,
                     gate_path.as_deref(),
                     event_name,
                     &format!("unread|{}", unread.join(",")),
                 )
             {
-                return receipt.finish(silent_output(event_name, Some(client_id)));
+                let mut reason = format!(
+                    "RULES CHECK ({client_str}): \"Rules applied\" lists unread rules: {}.\nRead each FULL or omit and note unread.",
+                    unread.join(", ")
+                );
+                if let Some(ref apk_note) = apk_delivery_note {
+                    reason.push('\n');
+                    reason.push_str(apk_note);
+                }
+                if !ts_advice.is_empty() {
+                    reason.push('\n');
+                    reason.push_str(&ts_advice);
+                }
+                return receipt.finish(emit_closing(reason, ""));
             }
-            let mut reason = format!(
-                "RULES CHECK ({client_str}): \"Rules applied\" lists unread rules: {}.\nRead each FULL or omit and note unread.",
-                unread.join(", ")
-            );
-            if !ts_advice.is_empty() {
-                reason.push('\n');
-                reason.push_str(&ts_advice);
-            }
-            if enforcement == "advisory" {
-                return receipt.finish(message_output(
+            if let Some(apk_note) = apk_delivery_note
+                && should_report_closing(
+                    input,
+                    gate_path.as_deref(),
                     event_name,
-                    HookResultKind::Advisory,
-                    HOOK_NAME,
-                    reason,
-                    Some(client_id),
-                ));
+                    "apk-delivery-unverified",
+                )
+            {
+                return receipt.finish(emit_closing(apk_note, "apk-delivery-unverified"));
             }
-            return receipt.finish(stop_block_output(
-                input,
-                StopTarget {
-                    hook_name: HOOK_NAME,
-                    event_name,
-                    finding_fingerprint: "",
-                    condition: "required-workflow",
-                },
-                reason,
-                &config,
-                Some(client_id),
-            ));
+            return receipt.finish(silent_output(event_name, Some(client_id)));
         }
 
-        let raw_tail = read_transcript_tail(
-            Path::new(&get_evidence_transcript_path(&input_val)),
-            262_144,
-        )
-        .unwrap_or_default();
+        if let Some(apk_note) = apk_delivery_note
+            && should_report_closing(
+                input,
+                gate_path.as_deref(),
+                event_name,
+                "apk-delivery-unverified",
+            )
+        {
+            return receipt.finish(emit_closing(apk_note, "apk-delivery-unverified"));
+        }
         let edit_evidence = Regex::new(
             r#""name"[ \t]*:[ \t]*"(Edit|Write|MultiEdit|NotebookEdit|str_replace[A-Za-z_]*)""#,
         )
@@ -309,6 +341,8 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
     );
     let telegram_note =
         get_telegram_bot_reminder(input, &input_val, client_str, cwd, state_dir.as_deref());
+    let apk_reverse_note =
+        get_apk_reverse_reminder(input, &input_val, client_str, cwd, state_dir.as_deref());
     let mut research_note = String::new();
     if event_name == "UserPromptSubmit"
         && test_explicit_research_prompt(input.prompt.as_deref().unwrap_or(""))
@@ -394,6 +428,7 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
         && language_note.is_empty()
         && research_note.is_empty()
         && telegram_note.is_empty()
+        && apk_reverse_note.is_empty()
         && ts_advice.is_empty();
     if anything_changed
         || (first_run
@@ -401,6 +436,7 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
             && language_note.is_empty()
             && research_note.is_empty()
             && telegram_note.is_empty()
+            && apk_reverse_note.is_empty()
             && ts_advice.is_empty())
     {
         return receipt.finish(silent_output(event_name, Some(client_id)));
@@ -416,7 +452,12 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
     };
 
     let mut lines = Vec::new();
-    for note in [&language_note, &research_note, &telegram_note] {
+    for note in [
+        &language_note,
+        &research_note,
+        &telegram_note,
+        &apk_reverse_note,
+    ] {
         if !note.is_empty() {
             lines.push(note.clone());
         }

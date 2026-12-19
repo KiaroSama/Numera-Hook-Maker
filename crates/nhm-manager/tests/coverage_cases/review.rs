@@ -84,3 +84,397 @@ fn preimage_reader_distinguishes_absence_from_present_bytes() {
         Err("validation-unverified")
     );
 }
+
+fn git_cmd(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn init_temp_git_repo(dir: &Path, remote_url: &str) -> String {
+    git_cmd(dir, &["init", "-b", "main"]);
+    git_cmd(dir, &["config", "user.name", "Fixture"]);
+    git_cmd(dir, &["config", "user.email", "fixture@example.com"]);
+    fs::write(dir.join("README.md"), "# fixture\n").unwrap();
+    git_cmd(dir, &["add", "README.md"]);
+    git_cmd(dir, &["commit", "-m", "initial"]);
+    git_cmd(dir, &["remote", "add", "origin", remote_url]);
+    let head = git_cmd(dir, &["rev-parse", "HEAD"]);
+    git_cmd(dir, &["update-ref", "refs/remotes/origin/main", &head]);
+    git_cmd(dir, &["config", "branch.main.remote", "origin"]);
+    git_cmd(dir, &["config", "branch.main.merge", "refs/heads/main"]);
+    head
+}
+
+fn install_current_ci_record(
+    tool_root: &Path,
+    project_root: &Path,
+    record_id: &str,
+    client: &str,
+    runtime_dir: &Path,
+) -> InstallRecord {
+    use crate::installer::install::{InstallRequest, install_hook};
+    use crate::registry::model::{InstallRegistry, RegistryRecord};
+    use crate::registry::storage::save_install_registry;
+
+    fs::create_dir_all(runtime_dir).unwrap();
+    let report = install_hook(&InstallRequest {
+        tool_root: tool_root.to_path_buf(),
+        hook_name: "Ci-Status-Check".to_owned(),
+        scope: "project".to_owned(),
+        target_project: project_root.to_string_lossy().into_owned(),
+        events: vec!["Stop".to_owned()],
+        clients: vec![client.to_owned()],
+        timeout: None,
+        profile: String::new(),
+        config_path: String::new(),
+        result_path: None,
+        batch_backup_stamp: String::new(),
+        skip_registry_write: false,
+    });
+    assert_ne!(report.overall, crate::results::OverallResult::Failed);
+    let mut rec = report.record.unwrap();
+    rec.id = record_id.to_owned();
+    if let Some(Some(sub)) = rec.clients.get_mut(client) {
+        sub.runtime_script = runtime_dir
+            .join("ci-hook.exe")
+            .to_string_lossy()
+            .into_owned();
+    }
+    fs::write(
+        runtime_dir.join(".hookmaker-runtime.json"),
+        serde_json::to_vec(&json!({
+            "recordId": record_id,
+            "client": client,
+            "friendlyName": "Ci-Status-Check"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut reg = InstallRegistry::default();
+    reg.installs.push(RegistryRecord::Managed(rec.clone()));
+    save_install_registry(tool_root, &reg).unwrap();
+    rec
+}
+
+#[test]
+fn select_review_target_checks_record_staleness_client_and_owner_metadata() {
+    use crate::registry::model::{InstallRegistry, RegistryRecord};
+    use crate::registry::storage::save_install_registry;
+
+    let temp = tempfile::tempdir().unwrap();
+    let tool_root = dunce::canonicalize(temp.path().join("tool").as_path()).unwrap_or_else(|_| {
+        fs::create_dir_all(temp.path().join("tool")).unwrap();
+        dunce::canonicalize(temp.path().join("tool")).unwrap()
+    });
+    let proj = temp.path().join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    let proj = dunce::canonicalize(&proj).unwrap();
+    let runtime_dir = temp.path().join("runtime");
+
+    let mut req = request();
+    req.tool_root = tool_root.clone();
+    req.record_id = "abcdef1234".to_owned();
+    req.client = "codex".to_owned();
+
+    // Missing record
+    assert_eq!(select_review_target(&req).unwrap_err(), "record-missing");
+
+    // Valid current record with matching metadata succeeds
+    let mut rec = install_current_ci_record(&tool_root, &proj, "abcdef1234", "codex", &runtime_dir);
+    let sel = select_review_target(&req).unwrap();
+    assert_eq!(sel.policy_path, runtime_dir.join("_ci-policy.json"));
+    assert_eq!(sel.directory, runtime_dir);
+    assert_eq!(sel.metadata_bytes_hash.len(), 64);
+
+    // Mismatched metadata field -> identity-changed
+    let meta_path = runtime_dir.join(".hookmaker-runtime.json");
+    let orig_meta = fs::read(&meta_path).unwrap();
+    fs::write(
+        &meta_path,
+        br#"{"recordId":"0000000000","client":"codex","friendlyName":"Ci-Status-Check"}"#,
+    )
+    .unwrap();
+    assert_eq!(select_review_target(&req).unwrap_err(), "identity-changed");
+
+    // Invalid JSON metadata -> identity-changed
+    fs::write(&meta_path, b"{not json").unwrap();
+    assert_eq!(select_review_target(&req).unwrap_err(), "identity-changed");
+
+    // Missing metadata file -> validation-unverified
+    fs::remove_file(&meta_path).unwrap();
+    assert_eq!(
+        select_review_target(&req).unwrap_err(),
+        "validation-unverified"
+    );
+    fs::write(&meta_path, &orig_meta).unwrap();
+
+    // Non-Ci-Status-Check friendly_name -> identity-changed
+    let mut wrong_hook = rec.clone();
+    wrong_hook.friendly_name = "Secrets-Check".to_owned();
+    let mut reg = InstallRegistry::default();
+    reg.installs.push(RegistryRecord::Managed(wrong_hook));
+    save_install_registry(&tool_root, &reg).unwrap();
+    assert_eq!(select_review_target(&req).unwrap_err(), "identity-changed");
+
+    // Invalid schema -> record-invalid
+    let mut invalid_rec = rec.clone();
+    invalid_rec.schema = 1;
+    let mut reg = InstallRegistry::default();
+    reg.installs.push(RegistryRecord::Managed(invalid_rec));
+    save_install_registry(&tool_root, &reg).unwrap();
+    assert_eq!(select_review_target(&req).unwrap_err(), "record-invalid");
+
+    // Missing settings file -> payload-stale
+    let settings_file = proj.join(".codex").join("hooks.json");
+    let settings_backup = fs::read(&settings_file).unwrap();
+    fs::remove_file(&settings_file).unwrap();
+    let mut reg = InstallRegistry::default();
+    reg.installs.push(RegistryRecord::Managed(rec.clone()));
+    save_install_registry(&tool_root, &reg).unwrap();
+    assert_eq!(select_review_target(&req).unwrap_err(), "payload-stale");
+    fs::write(&settings_file, &settings_backup).unwrap();
+
+    // Missing client entry -> client-missing
+    rec.clients.remove("codex");
+    let mut reg = InstallRegistry::default();
+    reg.installs.push(RegistryRecord::Managed(rec));
+    save_install_registry(&tool_root, &reg).unwrap();
+    assert_eq!(select_review_target(&req).unwrap_err(), "client-missing");
+}
+
+#[test]
+fn enrollment_context_validates_git_identity_urls_and_tracking() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let repo = dunce::canonicalize(&repo).unwrap();
+    let root = repo.to_string_lossy().into_owned();
+    let empty_env = BTreeMap::new();
+
+    // Invalid remote name
+    assert_eq!(
+        build_enrollment_context(
+            &root,
+            &empty_env,
+            "fixture/project",
+            &"a".repeat(40),
+            "main",
+            "bad remote"
+        ),
+        Err("validation-unverified")
+    );
+    // Non-git directory fails run_git_checked
+    assert_eq!(
+        build_enrollment_context(
+            &root,
+            &empty_env,
+            "fixture/project",
+            &"a".repeat(40),
+            "main",
+            "origin"
+        ),
+        Err("validation-unverified")
+    );
+
+    let head = init_temp_git_repo(&repo, "https://github.com/fixture/project.git");
+
+    // Valid HTTPS URL
+    let ctx = build_enrollment_context(
+        &root,
+        &empty_env,
+        "fixture/project",
+        &head,
+        "main",
+        "origin",
+    )
+    .unwrap();
+    assert_eq!(ctx["version"], 1);
+    assert_eq!(ctx["repository"], "fixture/project");
+    assert_eq!(ctx["commit"], head);
+    assert_eq!(ctx["branch"], "main");
+    assert_eq!(ctx["remote"], "origin");
+    assert_eq!(ctx["remoteFingerprint"].as_str().unwrap().len(), 64);
+
+    // Valid SSH URL and git@ URL
+    for url in [
+        "ssh://git@github.com/fixture/project.git",
+        "git@github.com:Fixture/Project.git",
+    ] {
+        git_cmd(&repo, &["remote", "set-url", "origin", url]);
+        assert!(
+            build_enrollment_context(
+                &root,
+                &empty_env,
+                "fixture/project",
+                &head,
+                "main",
+                "origin"
+            )
+            .is_ok()
+        );
+    }
+
+    // Mismatched commit / branch / slug / non-github URL
+    assert_eq!(
+        build_enrollment_context(
+            &root,
+            &empty_env,
+            "fixture/project",
+            &"0".repeat(40),
+            "main",
+            "origin"
+        ),
+        Err("validation-unverified")
+    );
+    assert_eq!(
+        build_enrollment_context(
+            &root,
+            &empty_env,
+            "fixture/project",
+            &head,
+            "other",
+            "origin"
+        ),
+        Err("validation-unverified")
+    );
+    assert_eq!(
+        build_enrollment_context(&root, &empty_env, "other/repo", &head, "main", "origin"),
+        Err("validation-unverified")
+    );
+    git_cmd(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.com/fixture/project.git",
+        ],
+    );
+    assert_eq!(
+        build_enrollment_context(
+            &root,
+            &empty_env,
+            "fixture/project",
+            &head,
+            "main",
+            "origin"
+        ),
+        Err("validation-unverified")
+    );
+
+    // Invalid merge ref
+    git_cmd(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/fixture/project.git",
+        ],
+    );
+    git_cmd(&repo, &["config", "branch.main.merge", "invalid-ref"]);
+    assert_eq!(
+        build_enrollment_context(
+            &root,
+            &empty_env,
+            "fixture/project",
+            &head,
+            "main",
+            "origin"
+        ),
+        Err("validation-unverified")
+    );
+}
+
+#[test]
+fn run_ci_workload_review_refuses_unavailable_repo_and_forbidden_policy_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let tool_root = temp.path().join("tool");
+    let proj = temp.path().join("proj");
+    let runtime_dir = temp.path().join("runtime");
+    fs::create_dir_all(&tool_root).unwrap();
+    fs::create_dir_all(&proj).unwrap();
+    let tool_root = dunce::canonicalize(&tool_root).unwrap();
+    let proj = dunce::canonicalize(&proj).unwrap();
+
+    let _rec = install_current_ci_record(&tool_root, &proj, "abcdef1234", "codex", &runtime_dir);
+    let policy_path = temp.path().join("policy.json");
+
+    let mut req = request();
+    req.tool_root = tool_root.clone();
+    req.record_id = "abcdef1234".to_owned();
+    req.client = "codex".to_owned();
+    req.policy_path = policy_path.clone();
+
+    // Non-git project fails at repository-context
+    let outcome = run_ci_workload_review(&req);
+    assert_eq!(outcome.exit_code, 1);
+    assert!(
+        outcome.message.contains("repository-context"),
+        "{}",
+        outcome.message
+    );
+
+    // Initialize git repo and commit so we reach input-review
+    let head = init_temp_git_repo(&proj, "https://github.com/fixture/project.git");
+    req.commit = head;
+
+    // Missing policy file fails at input-review
+    let outcome = run_ci_workload_review(&req);
+    assert_eq!(outcome.exit_code, 1);
+    assert!(
+        outcome.message.contains("input-review"),
+        "{}",
+        outcome.message
+    );
+
+    // Bad JSON, bad schema, existing enrollment, and forbidden result fields all refused
+    for bad in [
+        r#"{"schema":2,"repository":"fixture/project"}"#,
+        r#"{"schema":1,"enrollment":{}}"#,
+        r#"{"schema":1,"results":[]}"#,
+        r#"{"schema":1,"runs":[]}"#,
+        r#"{"schema":1,"checks":[]}"#,
+        r#"{"schema":1,"outcome":"pass"}"#,
+        r#"{"schema":1,"observedUtc":"2026-01-01T00:00:00Z"}"#,
+        r#"{"schema":1,"completedUtc":"2026-01-01T00:00:00Z"}"#,
+        r#"{"schema":1,"provenance":{}}"#,
+        "not-json",
+    ] {
+        fs::write(&policy_path, bad).unwrap();
+        let out = run_ci_workload_review(&req);
+        assert_eq!(out.exit_code, 1);
+        assert!(
+            out.message.contains("input-review"),
+            "{bad}: {}",
+            out.message
+        );
+    }
+
+    // BOM-prefixed schema 1 policy reaches enrollment + convert_from_ci_reviewed_policy refusal
+    let mut bom_policy = vec![0xEF, 0xBB, 0xBF];
+    bom_policy.extend_from_slice(
+        br#"{"schema":1,"repository":"fixture/project","rationale":"review","sources":[],"workflows":[]}"#,
+    );
+    fs::write(&policy_path, bom_policy).unwrap();
+    let out = run_ci_workload_review(&req);
+    assert_eq!(out.exit_code, 1);
+    assert!(out.message.contains("input-review"), "{}", out.message);
+
+    // Mismatched upstream commit refused
+    req.commit = "0".repeat(40);
+    let out = run_ci_workload_review(&req);
+    assert_eq!(out.exit_code, 1);
+    assert!(out.message.contains("input-review"), "{}", out.message);
+}

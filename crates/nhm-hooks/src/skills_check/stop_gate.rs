@@ -1,10 +1,15 @@
 //! Shortlist session state persistence and Stop/SubagentStop gate decision (`_skillstop.ps1`).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use nhm_core::hash::short_hash;
+use nhm_core::mcp_disable::{
+    get_project_disabled_mcp_servers, read_mcp_disable_json_file, test_mcp_server_disabled,
+};
 use regex::{Regex, RegexBuilder};
+use serde_json::Value;
 
 use super::index_drift::SKILLS_REQUIRED_LINE;
 
@@ -368,5 +373,242 @@ pub fn get_skill_closing_decision(
         ]
         .join("\n"),
         answered: answered_now,
+    }
+}
+
+pub fn get_apk_re_session_path(state_dir: &Path, project_key: &str, session_id: &str) -> PathBuf {
+    state_dir.join(format!(
+        "SkillsCheck-apk-re-{project_key}-{}.flag",
+        short_hash(session_id)
+    ))
+}
+
+pub fn mark_apk_re_session(state_dir: &Path, project_key: &str, session_id: &str) {
+    let path = get_apk_re_session_path(state_dir, project_key, session_id);
+    if let Some(p) = path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let _ = fs::write(path, "1");
+}
+
+pub fn has_apk_re_session_marker(state_dir: &Path, project_key: &str, session_id: &str) -> bool {
+    get_apk_re_session_path(state_dir, project_key, session_id).is_file()
+}
+
+pub fn test_apk_re_substantive_work(raw_transcript: &str) -> bool {
+    if test_substantive_work(raw_transcript) {
+        return true;
+    }
+    !raw_transcript.trim().is_empty()
+        && Regex::new(
+            r"(?i)\b(?:apktool|jadx|smali|baksmali|apksigner|zipalign|repack\.py|frida|objection)\b|unzip[^\r\n]{0,120}\.(?:apk|aab)\b",
+        )
+        .is_ok_and(|r| r.is_match(raw_transcript))
+}
+
+pub fn is_apk_re_pair_disabled(cwd: &str, config: &HashMap<String, String>) -> bool {
+    let settings_paths: Vec<String> = config
+        .get("CLAUDE_SETTINGS_FILES")
+        .map(|s| {
+            s.split(';')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let disabled_mcps = get_project_disabled_mcp_servers(cwd, "", &settings_paths);
+    if test_mcp_server_disabled(&disabled_mcps, "REA") {
+        return true;
+    }
+    let files = if !settings_paths.is_empty() {
+        settings_paths
+    } else if !cwd.trim().is_empty() {
+        let root = Path::new(cwd);
+        vec![
+            root.join(".claude")
+                .join("settings.json")
+                .to_string_lossy()
+                .into_owned(),
+            root.join(".claude")
+                .join("settings.local.json")
+                .to_string_lossy()
+                .into_owned(),
+        ]
+    } else {
+        Vec::new()
+    };
+    let mut plugin_state: HashMap<String, bool> = HashMap::new();
+    for file in files {
+        let Some(Value::Object(doc)) = read_mcp_disable_json_file(&file) else {
+            continue;
+        };
+        if let Some(Value::Object(ep)) = doc.get("enabledPlugins") {
+            for (k, v) in ep {
+                if let Some(b) = v.as_bool() {
+                    let lc = k.to_ascii_lowercase();
+                    let alias = lc.split('@').next().unwrap_or(&lc).to_owned();
+                    plugin_state.insert(alias, b);
+                }
+            }
+        }
+    }
+    plugin_state.get("apk-reverse") == Some(&false) || plugin_state.get("rea") == Some(&false)
+}
+
+pub fn get_missing_apk_re_pair_skills(
+    closing_text: &str,
+    raw_transcript: &str,
+) -> Vec<&'static str> {
+    let used_line = get_skills_used_line(closing_text).unwrap_or_default();
+    let has_skill = |full: &str, leaf: &str| {
+        let invoked_pat = format!(
+            r#""skill"[ \t]*:[ \t]*"(?:{}|{})""#,
+            regex::escape(full),
+            regex::escape(leaf)
+        );
+        let invoked = Regex::new(&invoked_pat).is_ok_and(|r| r.is_match(raw_transcript));
+        let cited =
+            contains_exact_token(&used_line, full) || contains_exact_token(&used_line, leaf);
+        invoked || cited
+    };
+    let mut missing = Vec::new();
+    if !has_skill("apk-reverse:apk-reverse", "apk-reverse") {
+        missing.push("apk-reverse:apk-reverse");
+    }
+    if !has_skill("rea:reverse-engineer-anything", "reverse-engineer-anything") {
+        missing.push("rea:reverse-engineer-anything");
+    }
+    missing
+}
+
+pub fn get_apk_re_pair_decision(
+    base: SkillClosingDecision,
+    closing_text: &str,
+    raw_transcript: &str,
+    apk_re_active: bool,
+    pair_disabled: bool,
+) -> SkillClosingDecision {
+    if !apk_re_active || pair_disabled || !test_apk_re_substantive_work(raw_transcript) {
+        return base;
+    }
+    let missing = get_missing_apk_re_pair_skills(closing_text, raw_transcript);
+    if missing.is_empty() {
+        return base;
+    }
+    let list = missing.join(", ");
+    let note = format!(
+        "ANDROID APK RE pair missing: {list}. Pair apk-reverse:apk-reverse + rea:reverse-engineer-anything (global-apk-reverse-rules.md) and cite both in \"Skills used:\"."
+    );
+    if base.kind == "block" {
+        SkillClosingDecision {
+            kind: "block",
+            token: format!("{}|apk-pair:{list}", base.token),
+            text: format!("{}\n{note}", base.text),
+            answered: base.answered,
+        }
+    } else {
+        SkillClosingDecision {
+            kind: "block",
+            token: format!("apk-pair-missing|{list}"),
+            text: note,
+            answered: base.answered,
+        }
+    }
+}
+
+#[cfg(test)]
+mod apk_pair_tests {
+    use super::*;
+
+    #[test]
+    fn apk_re_pair_gate_blocks_missing_or_partial_pair_and_stands_down_when_disabled() {
+        let base_silent = SkillClosingDecision {
+            kind: "silent",
+            token: "accounted".into(),
+            text: String::new(),
+            answered: Vec::new(),
+        };
+        let edit_tx = r#"{"name":"Bash","input":{"command":"apktool d app.apk"}}"#;
+
+        // Read-only question with no edits/RE commands does not block.
+        let ro = get_apk_re_pair_decision(
+            SkillClosingDecision {
+                kind: "advisory",
+                token: "none-invoked".into(),
+                text: String::new(),
+                answered: Vec::new(),
+            },
+            "How does APK signing work?",
+            "",
+            true,
+            false,
+        );
+        assert_eq!(ro.kind, "advisory");
+
+        // Partial citation (only one of the mandatory pair) blocks.
+        let partial = get_apk_re_pair_decision(
+            SkillClosingDecision {
+                kind: "silent",
+                token: "accounted".into(),
+                text: String::new(),
+                answered: Vec::new(),
+            },
+            "Skills used: apk-reverse:apk-reverse",
+            edit_tx,
+            true,
+            false,
+        );
+        assert_eq!(partial.kind, "block");
+        assert!(partial.text.contains("rea:reverse-engineer-anything"));
+        assert!(!partial.text.contains("missing: apk-reverse:apk-reverse"));
+
+        // Both cited passes silently.
+        let both = get_apk_re_pair_decision(
+            base_silent,
+            "Skills used: apk-reverse:apk-reverse, rea:reverse-engineer-anything",
+            edit_tx,
+            true,
+            false,
+        );
+        assert_eq!(both.kind, "silent");
+
+        // Disabled plugin/MCP policy stands down cleanly.
+        let disabled = get_apk_re_pair_decision(
+            SkillClosingDecision {
+                kind: "silent",
+                token: "accounted".into(),
+                text: String::new(),
+                answered: Vec::new(),
+            },
+            "Done",
+            edit_tx,
+            true,
+            true,
+        );
+        assert_eq!(disabled.kind, "silent");
+    }
+
+    #[test]
+    fn apk_re_pair_disabled_respects_local_settings_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.local.json");
+        fs::write(
+            &settings,
+            r#"{"enabledPlugins":{"apk-reverse@local":false}}"#,
+        )
+        .unwrap();
+        let cfg = HashMap::from([(
+            "CLAUDE_SETTINGS_FILES".to_owned(),
+            settings.to_string_lossy().into_owned(),
+        )]);
+        assert!(is_apk_re_pair_disabled(dir.path().to_str().unwrap(), &cfg));
+
+        fs::write(
+            &settings,
+            r#"{"enabledPlugins":{"apk-reverse@local":true,"rea@local":true}}"#,
+        )
+        .unwrap();
+        assert!(!is_apk_re_pair_disabled(dir.path().to_str().unwrap(), &cfg));
     }
 }

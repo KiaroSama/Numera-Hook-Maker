@@ -72,75 +72,115 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
     writer: &mut W,
     tool_root: &Path,
 ) -> Result<Option<String>, &'static str> {
-    write_phase_header("Create a Custom Hook", PhaseColor::Input, '=');
-    write_menu_title("Template:");
-    for (idx, t) in HOOK_TEMPLATES.iter().enumerate() {
-        write_menu_line(idx + 1, t.label, &format!("({})", t.hint));
-    }
-    let tmpl_prompt = format_question_prompt("Select template", Some("1-5"), None, false);
-    let choice = read_answer(reader, writer, &tmpl_prompt)?;
-    if choice == "0" || choice.is_empty() {
-        return Ok(None);
-    }
-    let Some(tmpl) = HOOK_TEMPLATES.iter().find(|t| t.key == choice) else {
-        write_error_line("Invalid template selection.");
-        return Ok(None);
-    };
-    let name_prompt = format_question_prompt("Custom hook name", None, None, false);
-    let name = read_answer(reader, writer, &name_prompt)?;
-    if name == "0" || name.is_empty() {
-        return Ok(None);
-    }
-    let slug = slugify(&name);
-    if slug.is_empty() || slug.len() > 80 {
-        write_error_line("Hook name must form an ASCII identifier of 1–80 characters.");
-        return Ok(None);
-    }
-    let note = if tmpl.key == "1" || tmpl.key == "2" {
-        let note_prompt = format_question_prompt("Note or pattern text", None, None, false);
-        let note = read_answer(reader, writer, &note_prompt)?;
-        if note == "0" || note.trim().is_empty() {
-            return Ok(None);
-        }
-        note
-    } else {
-        String::new()
-    };
+    let mut step = 0usize;
+    let mut selected_tmpl: Option<&'static HookTemplateSpec> = None;
+    let mut name = String::new();
+    let mut slug = String::new();
+    let mut note = String::new();
 
-    let custom_dir = tool_root.join("state").join("custom-hooks");
-    if let Err(e) = fs::create_dir_all(&custom_dir) {
-        write_error_line(&format!("Failed creating custom-hooks dir: {e}"));
-        return Ok(None);
-    }
-    let manifest_path = custom_dir.join(format!("{slug}.json"));
-    let doc = json!({
-        "schema": 1,
-        "name": name,
-        "slug": slug,
-        "template": tmpl.label,
-        "recommendedEvents": tmpl.recommended_events,
-        "note": note,
-    });
-    match serde_json::to_string_pretty(&doc) {
-        Ok(s) => {
-            if let Err(e) = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&manifest_path)
-                .and_then(|mut f| f.write_all(s.as_bytes()))
-            {
-                write_error_line(&format!("Could not save custom hook manifest: {e}"));
-            } else {
-                write_ok_line(&format!(
-                    "Saved custom hook descriptor at {}",
-                    manifest_path.display()
-                ));
-                return Ok(Some(format!("{}{}", crate::custom_hooks::PREFIX, slug)));
+    loop {
+        match step {
+            0 => {
+                write_phase_header("Create a Custom Hook", PhaseColor::Input, '=');
+                write_menu_title("Template:");
+                for (idx, t) in HOOK_TEMPLATES.iter().enumerate() {
+                    write_menu_line(idx + 1, t.label, &format!("({})", t.hint));
+                }
+                let tmpl_prompt =
+                    format_question_prompt("Select template", Some("1-5"), None, false);
+                let choice = read_answer(reader, writer, &tmpl_prompt)?;
+                if choice == "0" || choice.is_empty() {
+                    return Ok(None);
+                }
+                let Some(tmpl) = HOOK_TEMPLATES.iter().find(|t| t.key == choice) else {
+                    write_error_line("Invalid template selection.");
+                    continue;
+                };
+                selected_tmpl = Some(tmpl);
+                step = 1;
+            }
+            1 => {
+                let name_prompt = format_question_prompt("Custom hook name", None, None, false);
+                let raw = read_answer(reader, writer, &name_prompt)?;
+                if raw == "0" {
+                    step = 0;
+                    continue;
+                }
+                if raw.is_empty() {
+                    write_error_line("Enter a custom hook name or '0' to go back.");
+                    continue;
+                }
+                let candidate = slugify(&raw);
+                if candidate.is_empty() || candidate.len() > 80 {
+                    write_error_line("Hook name must form an ASCII identifier of 1–80 characters.");
+                    continue;
+                }
+                name = raw;
+                slug = candidate;
+                let needs_note = selected_tmpl.is_some_and(|t| t.key == "1" || t.key == "2");
+                if needs_note {
+                    step = 2;
+                } else {
+                    note.clear();
+                    step = 3;
+                }
+            }
+            2 => {
+                let note_prompt = format_question_prompt("Note or pattern text", None, None, false);
+                let raw = read_answer(reader, writer, &note_prompt)?;
+                if raw == "0" {
+                    step = 1;
+                    continue;
+                }
+                if raw.trim().is_empty() {
+                    write_error_line("Enter note or pattern text, or '0' to go back.");
+                    continue;
+                }
+                note = raw;
+                step = 3;
+            }
+            _ => {
+                let Some(tmpl) = selected_tmpl else {
+                    step = 0;
+                    continue;
+                };
+                let custom_dir = tool_root.join("state").join("custom-hooks");
+                if let Err(e) = fs::create_dir_all(&custom_dir) {
+                    write_error_line(&format!("Failed creating custom-hooks dir: {e}"));
+                    return Ok(None);
+                }
+                let manifest_path = custom_dir.join(format!("{slug}.json"));
+                let doc = json!({
+                    "schema": 1,
+                    "name": name,
+                    "slug": slug,
+                    "template": tmpl.label,
+                    "recommendedEvents": tmpl.recommended_events,
+                    "note": note,
+                });
+                match serde_json::to_string_pretty(&doc) {
+                    Ok(s) => {
+                        if let Err(e) = fs::OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .open(&manifest_path)
+                            .and_then(|mut f| f.write_all(s.as_bytes()))
+                        {
+                            write_error_line(&format!("Could not save custom hook manifest: {e}"));
+                        } else {
+                            write_ok_line(&format!(
+                                "Saved custom hook descriptor at {}",
+                                manifest_path.display()
+                            ));
+                            return Ok(Some(format!("{}{}", crate::custom_hooks::PREFIX, slug)));
+                        }
+                    }
+                    Err(e) => write_error_line(&format!("Serialization error: {e}")),
+                }
+                return Ok(None);
             }
         }
-        Err(e) => write_error_line(&format!("Serialization error: {e}")),
     }
-    Ok(None)
 }
 
 pub fn ensure_sync_config_seeded(tool_root: &Path, config_path: &Path) {
@@ -238,7 +278,7 @@ pub fn prompt_project_roots<R: BufRead, W: Write>(
 ) -> Result<Option<Vec<String>>, &'static str> {
     write_phase_header("Add Target Projects", PhaseColor::Input, '-');
     write_note_line(&format!(
-        "Enter project directory path(s), one per line (at least {min_count}). Type 'done' when finished or '0' to cancel."
+        "Enter project directory path(s), one per line (at least {min_count}). Type 'done' when finished or '0' to go back."
     ));
     let mut roots: Vec<String> = Vec::new();
     loop {

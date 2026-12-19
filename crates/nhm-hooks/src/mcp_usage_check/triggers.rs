@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use nhm_core::mcp_disable::test_mcp_server_disabled;
+use nhm_protocol::scope::ANDROID_APK_RE_PATTERN;
 use regex::Regex;
 use serde_json::Value;
 
@@ -19,24 +20,45 @@ pub(super) struct ConnectorTrigger {
 
 pub(super) const TRIGGERS: &[ConnectorTrigger] = &[
     ConnectorTrigger {
-        key: "web",
-        connector: "Scrapling-Server",
-        route: "web search/fetch/crawl/community/Reddit -> Scrapling-Server + skill anthropic-skills:scrapling-official",
-        pattern: r"(?i)(https?://|\bwww\.|\b(web ?page|website|scrape|scraping|crawl\w*|reddit|subreddit|forum)\b|\bweb[ \t]+(?:search|fetch|crawl|scrape|extract)\w*|\bcommunity[ \t]+(?:lookup|discussion|thread|search)\b)",
+        key: "sofa",
+        connector: "SOFA",
+        route: "stuck/bug/error/uncertainty -> SOFA MCP (29 tools) + skill sofa:sofa FIRST (sofa_search / sofa_list_related_playbooks)",
+        pattern: r"(?i)(?:\bsofa\b|\bstack[ \t]?overflow\b|\b(?:stuck|blocked)[ \t]+on\b|\bweird[ \t]+(?:bug|error|issue|behavio(?:u)?r)\b|\b(?:mystery|unknown|cryptic)[ \t]+error\b|\bwhy[ \t]+(?:is|does|won't|isn't)\b[^\r\n]{0,60}\b(?:fail\w*|crash\w*|error\w*|broken|hang\w*|panic\w*|deadlock\w*)\b|\b(?:troubleshoot|diagnos\w*)\b[^\r\n]{0,60}\b(?:error|bug|issue|quirk|failure|crash)\b|گیر[ \t]+کرد|خطای[ \t]+عجیب|چرا[ \t]+کار[ \t]+نمی)",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "android-apk",
+        connector: "REA",
+        route: "Android APK RE -> global-apk-reverse-rules.md FULL: pair apk-reverse:apk-reverse + REA (rea:reverse-engineer-anything + REA MCP, 289 tools)",
+        pattern: ANDROID_APK_RE_PATTERN,
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "rea",
+        connector: "REA",
+        route: "binary/firmware/WASM/Electron RE -> global-rea-summary.md -> global-rea-rules.md FULL + rea:reverse-engineer-anything + REA MCP (289 tools)",
+        pattern: r"(?i)(?:\bREA\b|\breverse[- ]?engineer\w*\b|\b(?:decompile|disassembl\w*|firmware|uefi|wasm|elf|mach-?o|pe32|il2cpp|ghidra|ida|radare2|rizin|frida|binary[ \t]+analysis)\b|\.(?:wasm|elf|dylib|bin|rom)\b)",
         requires_file: None,
     },
     ConnectorTrigger {
         key: "fast-anything",
         connector: "fast-anything",
-        route: "Hot pure functions (>2% runtime) in non-Rust apps -> fast-anything MCP (8 tools) + fast-anything:fast-anything",
+        route: "profiling/in-language perf/hot pure functions -> fast-anything V3 MCP (15 tools) + fast-anything:* (4 skills)",
         pattern: r"(?i)\bfast-anything\b|\b(?:profil\w*|accelerat\w*|optimi[sz]\w*|speed[ \t]+up|port\w*)\b[^.\r\n]{0,100}\b(?:hot[- ]?path|hot(?:test)?[ \t]+(?:pure[ \t]+)?functions?|hotspots?|pure[ \t]+functions?)\b",
         requires_file: None,
     },
     ConnectorTrigger {
         key: "rust-anything",
         connector: "rust-anything",
-        route: "Rust port/rewrite -> rust-anything MCP + skill rust-anything:rust-anything (24 tools; whole-app.md for full apps)",
+        route: "Rust port/rewrite -> rust-anything MCP (38 tools) + skill rust-anything:rust-anything (whole-app.md for full apps)",
         pattern: r"(?i)(\brust-anything\b|\b(?:port\w*|rewrit\w*|migrat\w*|convert\w*|translat\w*|accelerat\w*|speed[ \t]+up)\b[^\r\n]{0,80}\b(?:to|in|into)[ \t]+rust\b|\brust[ \t]+(?:port|rewrite|migration)\b|(?:بازنویسی|پورت|تبدیل|مهاجرت|شتاب)[^\r\n]{0,80}به[ \t]+(?:راست|rust\b))",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "web",
+        connector: "Scrapling-Server",
+        route: "web search/fetch/crawl/community/Reddit -> Scrapling-Server (17 tools) + skill anthropic-skills:scrapling-official",
+        pattern: r"(?i)(https?://|\bwww\.|\b(web ?page|website|scrape|scraping|crawl\w*|reddit|subreddit|forum)\b|\bweb[ \t]+(?:search|fetch|crawl|scrape|extract)\w*|\bcommunity[ \t]+(?:lookup|discussion|thread|search)\b)",
         requires_file: None,
     },
     ConnectorTrigger {
@@ -47,9 +69,30 @@ pub(super) const TRIGGERS: &[ConnectorTrigger] = &[
         requires_file: None,
     },
     ConnectorTrigger {
+        key: "blender",
+        connector: "blender",
+        route: "live Blender/3D scenes -> blender MCP (13 tools: get_addon_status -> get_scene_info -> execute_blender_code/look)",
+        pattern: r"(?i)(?:\bblender\b|\b\.blend\b|\bgeometry[ \t]+nodes?\b|\bshader[ \t]+nodes?\b|\bcycles[ \t]+render\b|\bbpy\b)",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "telegram",
+        connector: "Numera-Telegram-mcp",
+        route: "Telegram account/chats -> Numera-Telegram-mcp (406 tools) + numera-telegram-operator:* (explicit approval for writes; never delete)",
+        pattern: r"(?i)\b(?:numera-)?telegram(?:-mcp|-operator)?\b",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "graphify",
+        connector: "Graphify-mcp",
+        route: "docs/specs/Markdown/PR graph -> Graphify-mcp (13 tools: query_graph, get_section, affected, import_cycles, get_pr_impact)",
+        pattern: r"(?i)(?:\bgraphify(?:-mcp)?\b|\bimport_cycles\b|\bgod_nodes\b|\bgraph_stats\b|\bget_pr_impact\b|\btriage_prs\b|\b(?:docs?|specs?|markdown|knowledge)[ \t]+graph\b)",
+        requires_file: None,
+    },
+    ConnectorTrigger {
         key: "cloudflare",
         connector: "cloudflare",
-        route: "Cloudflare platform/Workers -> cloudflare MCP + matching cloudflare:* skill (cloudflare:turnstile-spin for Turnstile)",
+        route: "Cloudflare platform/Workers -> cloudflare MCP (8 tools) + matching cloudflare:* skill (cloudflare:turnstile-spin for Turnstile)",
         pattern: r"(?i)\b(cloudflare(?:\s+(?:workers?|dns|pages|api|zero\s+trust|d1|kv|r2))?|wrangler|durable\s+objects?|turnstile|zero\s+trust|d1\s+(?:db|database|migration|query|binding)|kv\s+(?:namespace|store|binding)|r2\s+(?:bucket|object|binding))\b",
         requires_file: None,
     },
@@ -57,7 +100,7 @@ pub(super) const TRIGGERS: &[ConnectorTrigger] = &[
         key: "slint",
         connector: "slint-docs",
         route: ".slint UI -> slint:slint + slint-docs (search/fetch) + slint-preview (check_slint)",
-        pattern: r"(?i)(\.slint(?![\w-]|\.[\w.-])|\bslint[ \t]+(?:ui|gui|layout|widgets?|components?)\b)",
+        pattern: r"(?i)(\.slint(?:$|[^\w.-])|\bslint[ \t]+(?:ui|gui|layout|widgets?|components?)\b)",
         requires_file: None,
     },
     ConnectorTrigger {
@@ -68,44 +111,79 @@ pub(super) const TRIGGERS: &[ConnectorTrigger] = &[
         requires_file: None,
     },
     ConnectorTrigger {
+        key: "playwright",
+        connector: "Playwright",
+        route: "multi-step browser automation -> Playwright MCP (25 tools; use chrome-devtools first when sufficient)",
+        pattern: r"(?i)\bplaywright\b",
+        requires_file: None,
+    },
+    ConnectorTrigger {
         key: "dep",
         connector: "Snyk",
-        route: "dependency/package change -> Snyk (snyk_package_health_check, SCA)",
+        route: "dependency/package change -> Snyk (14 tools: snyk_package_health_check, SCA)",
         pattern: r"(?i)\b(add|install|upgrade|bump|update|remove|pin)\b[^.\n]{0,40}\b(dependenc\w*|package|crate|npm|pip|nuget|library)\b",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "hackerone",
+        connector: "hackerone",
+        route: "authorized bug-bounty scope/reports -> hackerone MCP (4 tools) + global-security-hunt-routing.md + .ai/SCOPE.md",
+        pattern: r"(?i)\b(?:hackerone|bug[ \t]+bounty[ \t]+(?:program|scope|report))\b",
         requires_file: None,
     },
     ConnectorTrigger {
         key: "security",
         connector: "Semgrep",
-        route: "security code -> Semgrep",
+        route: "security code -> Semgrep (7 tools)",
         pattern: r"(?i)\b(vulnerab\w*|security|injection|xss|csrf|ssrf|authentication|authorization|sanitiz\w*)\b",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "media-gen",
+        connector: "Numera-Gen-mcp",
+        route: "image/GIF/video/audio/3D generation -> Numera-Gen-mcp (13 tools) + numera-gen:numera-gen",
+        pattern: r"(?i)(?:\bnumera-gen(?:-mcp)?\b|\b(?:generate|create|edit)[ \t]+(?:an?[ \t]+)?(?:image|gif|soundtrack|audio|glb|3d[ \t]+model)\b)",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "omniroute",
+        connector: "Omniroute-ccr",
+        route: "gateway health/routing/pricing -> Omniroute-ccr (115 tools; omniroute_tool_search first)",
+        pattern: r"(?i)\bomniroute(?:-ccr)?\b",
+        requires_file: None,
+    },
+    ConnectorTrigger {
+        key: "context-mode",
+        connector: "context-mode",
+        route: "large output/files/logs -> context-mode MCP (9 tools: ctx_execute / ctx_index / ctx_search)",
+        pattern: r"(?i)(?:\bcontext-mode\b|\bctx_(?:execute|batch|index|search|resume|stats|doctor)\b)",
         requires_file: None,
     },
     ConnectorTrigger {
         key: "library",
         connector: "Context7",
-        route: "library/API docs -> Context7",
+        route: "library/API docs -> Context7 (2 tools)",
         pattern: r"(?i)\b(library|framework|sdk|api)\b",
         requires_file: None,
     },
     ConnectorTrigger {
         key: "memory",
         connector: "Synapse",
-        route: "what you prefer / did we -> Synapse memory_retrieve",
+        route: "what you prefer / did we -> Synapse (4 tools: memory_retrieve)",
         pattern: r"(?i)(\bdo (?:i|we) prefer\b|\bdid we\b|\bwhat do i (?:like|prefer|use)\b|\blast time\b|\bremember\b)",
         requires_file: None,
     },
     ConnectorTrigger {
         key: "desktop",
         connector: "Vercel-Labs-Agent-Desktop",
-        route: "Desktop app control -> Vercel-Labs-Agent-Desktop (semantic_api)",
+        route: "Desktop app control -> Vercel-Labs-Agent-Desktop (75 tools, semantic_api)",
         pattern: r"(?i)\b(desktop app|windows app|click (?:the|on) (?:button|menu)|open (?:the )?(?:app|window)|take screenshot of (?:the )?desktop)\b",
         requires_file: None,
     },
     ConnectorTrigger {
         key: "code",
         connector: "Codebase-Memory-mcp",
-        route: "code question -> Codebase-Memory-mcp",
+        route: "code question -> Codebase-Memory-mcp (17 tools)",
         pattern: r"(?i)\b(where is \w+ (?:defined|used|called)|who calls|call(?:er|ee)s of|call graph|codebase|how does (?:the )?\w+ (?:function|class|module|method) work)\b",
         requires_file: None,
     },
@@ -124,9 +202,21 @@ fn trigger_applicable(t: &ConnectorTrigger, disabled: &[String], project_root: &
 }
 
 fn connector_prompt_match(t: &ConnectorTrigger, prompt: &str) -> bool {
+    if t.key == "rea" {
+        let apk_matched = TRIGGERS
+            .iter()
+            .find(|x| x.key == "android-apk")
+            .and_then(|x| Regex::new(x.pattern).ok())
+            .is_some_and(|r| r.is_match(prompt));
+        if apk_matched {
+            return false;
+        }
+    }
     if t.key == "rust-anything" {
-        let fa_fast = Regex::new(TRIGGERS[1].pattern)
-            .ok()
+        let fa_fast = TRIGGERS
+            .iter()
+            .find(|x| x.key == "fast-anything")
+            .and_then(|x| Regex::new(x.pattern).ok())
             .is_some_and(|r| r.is_match(prompt));
         let ra_explicit = Regex::new(
             r"(?i)\brust-anything\b|\b(?:rewrite|port)\b[^.\r\n]{0,60}\b(?:entire|whole|full)\s+(?:app|module|project|service)\b",
@@ -185,7 +275,7 @@ pub(super) fn get_disabled_connector_prompt_advisory(prompt: &str, disabled: &[S
             continue;
         }
         let pat = format!(
-            r"(?i)(?<![A-Za-z0-9_-]){}(?![A-Za-z0-9_-])",
+            r"(?i)(?:^|[^A-Za-z0-9_-]){}(?:$|[^A-Za-z0-9_-])",
             regex::escape(name)
         );
         if Regex::new(&pat).ok().is_some_and(|re| re.is_match(prompt))
@@ -194,14 +284,28 @@ pub(super) fn get_disabled_connector_prompt_advisory(prompt: &str, disabled: &[S
             named.push(name.to_owned());
         }
     }
-    if named.is_empty() {
+    let apk_rea_disabled = test_mcp_server_disabled(disabled, "REA")
+        && Regex::new(ANDROID_APK_RE_PATTERN)
+            .ok()
+            .is_some_and(|re| re.is_match(prompt));
+    if named.is_empty() && !apk_rea_disabled {
         return String::new();
     }
-    named.sort();
-    format!(
-        "Standing Order 8: connector disabled locally ({}); ask the user before re-enabling.",
-        named.join(", ")
-    )
+    let mut parts = Vec::new();
+    if !named.is_empty() {
+        named.sort();
+        parts.push(format!(
+            "Standing Order 8: connector disabled locally ({}); ask the user before re-enabling.",
+            named.join(", ")
+        ));
+    }
+    if apk_rea_disabled {
+        parts.push(
+            "Android APK RE: REA is locally disabled in this project; do not bypass — ask the user before re-enabling (pair with apk-reverse:apk-reverse once enabled)."
+                .to_owned(),
+        );
+    }
+    parts.join("\n")
 }
 
 pub(super) fn desktop_pretool_note(tool_name: &str, tool_input: Option<&Value>) -> String {
@@ -252,7 +356,7 @@ pub(super) fn connector_pretool_notes(
 
     let scrap_skill = r#"(?i)("skill"[ \t]*:[ \t]*"[A-Za-z0-9_.\-]*:?scrapling-official"|"file_path"[ \t]*:[ \t]*"[^"]*scrapling-official[^"]*SKILL\.md")"#;
     let devtools = r#"(?i)"(?:name|tool_name)"[ \t]*:[ \t]*"mcp__[A-Za-z0-9_.\-]*chrome[-_]?devtools[A-Za-z0-9_.\-]*__"#;
-    let fa_skill = r#"(?i)"skill"\s*:\s*"(?:fast-anything:)?fast-anything"|"file_path"\s*:\s*"(?:\\.|[^"\\])*fast-anything(?:\\.|[^"\\])*SKILL\.md""#;
+    let fa_skill = r#"(?i)"skill"\s*:\s*"(?:fast-anything:)?fast-(?:anything|optimize|port|verify)"|"file_path"\s*:\s*"(?:\\.|[^"\\])*fast-(?:anything|optimize|port|verify)(?:\\.|[^"\\])*SKILL\.md""#;
     let ra_skill = r#"(?i)("skill"[ \t]*:[ \t]*"[A-Za-z0-9_.\-]*:?rust-anything"|"file_path"[ \t]*:[ \t]*"(?:\\.|[^"\\])*rust-anything(?:\\.|[^"\\])*(?:SKILL|whole-app)\.md")"#;
     let cf_skill = r#"(?i)("skill"[ \t]*:[ \t]*"cloudflare:[A-Za-z0-9_.\-]+"|"file_path"[ \t]*:[ \t]*"(?:\\.|[^"\\])*cloudflare(?:\\.|[^"\\])*SKILL\.md")"#;
     let ad_pat = r#"(?i)("(?:name|tool_name)"[ \t]*:[ \t]*"mcp__[A-Za-z0-9_.\-]*agent[-_]?desktop[A-Za-z0-9_.\-]*__|"skill"[ \t]*:[ \t]*"[A-Za-z0-9_.\-]*:?agent[-_]?desktop)"#;
@@ -272,12 +376,12 @@ pub(super) fn connector_pretool_notes(
         && !raw_has(fa_skill)
     {
         notes.push(
-            "FAST-ANYTHING: load fast-anything:fast-anything before the MCP call.".to_owned(),
+            "FAST-ANYTHING: load fast-anything:* (V3, 15 tools) before the MCP call.".to_owned(),
         );
     } else if matches_ci(r"(?i)^mcp__(?:plugin_[A-Za-z0-9_.\-]*_)?rust[-_]?anything__")
         && !raw_has(ra_skill)
     {
-        notes.push("RUST-ANYTHING: hard-stop gate (24 tools); load /rust-anything:rust-anything (whole-app.md for full apps) + MCP + companion Rust skills first. Repair or stop if unavailable.".to_owned());
+        notes.push("RUST-ANYTHING: hard-stop gate (38 tools); load /rust-anything:rust-anything (whole-app.md for full apps) + MCP + companion Rust skills first. Repair or stop if unavailable.".to_owned());
     } else if matches_ci(r"(?i)^mcp__(?:plugin_cloudflare_cloudflare|cloudflare)__")
         && !raw_has(cf_skill)
     {
@@ -349,3 +453,101 @@ pub(super) fn connector_pretool_notes(
 
     notes
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_apk_trigger_precedes_security_and_respects_disabled_rea() {
+        for pos in [
+            "reverse engineer app.apk",
+            "debloat and repack split APK with Frida",
+            "inspect DEX/JNI in sample.aab",
+            "این فایل apk رو ریورس کن",
+            "دیکامپایل و پچ برنامه اندرویدی apk",
+        ] {
+            let keys = get_connector_trigger_keys(pos, &[], "");
+            assert!(
+                keys.split(',').any(|k| k == "android-apk"),
+                "prompt={pos} keys={keys}"
+            );
+            assert!(
+                !keys.split(',').any(|k| k == "rea"),
+                "rea should be skipped when android-apk matched: {pos} keys={keys}"
+            );
+        }
+        let line =
+            get_connector_trigger_line("reverse engineer app.apk security vulnerability", &[], "");
+        assert!(line.contains("Android APK RE"), "{line}");
+        assert!(line.contains("apk-reverse:apk-reverse"), "{line}");
+
+        let disabled = vec!["REA".to_owned()];
+        assert_eq!(
+            get_connector_trigger_keys("reverse engineer app.apk", &disabled, ""),
+            ""
+        );
+        let adv = get_disabled_connector_prompt_advisory("reverse engineer app.apk", &disabled);
+        assert!(adv.contains("REA is locally disabled"), "{adv}");
+    }
+
+    #[test]
+    fn android_apk_trigger_avoids_normal_android_dev_false_positives() {
+        for neg in [
+            "create a new Android Kotlin app",
+            "fix Android Gradle build failure",
+            "write a Jetpack Compose screen",
+        ] {
+            let keys = get_connector_trigger_keys(neg, &[], "");
+            assert!(
+                !keys.split(',').any(|k| k == "android-apk" || k == "rea"),
+                "false positive: {neg} keys={keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn v107_connectors_route_cleanly_including_sofa_blender_telegram_graphify() {
+        assert!(
+            get_connector_trigger_keys("I'm stuck on this weird error", &[], "")
+                .split(',')
+                .any(|k| k == "sofa")
+        );
+        assert!(
+            get_connector_trigger_keys("inspect my scene in blender", &[], "")
+                .split(',')
+                .any(|k| k == "blender")
+        );
+        assert!(
+            get_connector_trigger_keys("check Telegram chats via Numera-Telegram-mcp", &[], "")
+                .split(',')
+                .any(|k| k == "telegram")
+        );
+        assert!(
+            get_connector_trigger_keys("check import_cycles in docs graph", &[], "")
+                .split(',')
+                .any(|k| k == "graphify")
+        );
+        assert!(
+            get_connector_trigger_keys("profile hot-path functions", &[], "")
+                .split(',')
+                .any(|k| k == "fast-anything")
+        );
+        assert!(
+            !get_connector_trigger_keys("profile hot-path functions", &[], "")
+                .split(',')
+                .any(|k| k == "rust-anything")
+        );
+        assert!(
+            get_connector_trigger_keys("rewrite entire app to Rust", &[], "")
+                .split(',')
+                .any(|k| k == "rust-anything")
+        );
+        let api_line = get_connector_trigger_line("Explain the API documentation.", &[], "");
+        assert!(api_line.contains("Context7"), "{api_line}");
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/mcp_triggers.rs"]
+mod coverage_mcp_triggers;

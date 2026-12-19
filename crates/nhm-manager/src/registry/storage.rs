@@ -560,3 +560,7 @@ pub fn restore_registry_journal(tool_root: &Path) -> Result<bool, String> {
 pub fn repair_interrupted_generation(tool_root: &Path) -> Result<bool, String> {
     restore_registry_journal(tool_root)
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/registry_storage.rs"]
+mod coverage_registry_storage;

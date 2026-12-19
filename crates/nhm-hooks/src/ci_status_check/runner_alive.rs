@@ -678,3 +678,7 @@ fn is_windows_runner_service_stopped_and_clear(
             .starts_with(&win_root_norm)
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_runner_alive.rs"]
+mod coverage_ci_runner_alive;

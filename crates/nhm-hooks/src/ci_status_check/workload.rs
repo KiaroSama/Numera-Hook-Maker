@@ -596,3 +596,7 @@ pub fn get_ci_run_snapshot(
         private_dual_proof: all_success && private_ready,
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_workload.rs"]
+mod coverage_ci_workload;

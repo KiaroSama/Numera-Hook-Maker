@@ -584,3 +584,7 @@ fn is_reparse_or_symlink_meta(meta: &fs::Metadata) -> bool {
         meta.file_type().is_symlink()
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/cf_cleanup_evidence.rs"]
+mod coverage_cf_cleanup_evidence;

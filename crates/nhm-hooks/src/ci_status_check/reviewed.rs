@@ -484,3 +484,7 @@ fn test_ci_enrollment_binding(
         && json_str(actual.get("remoteFingerprint"))
             == json_str(enrollment.get("remoteFingerprint"))
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_reviewed.rs"]
+mod coverage_ci_reviewed;

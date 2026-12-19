@@ -7,7 +7,7 @@ use std::path::Path;
 
 use regex::Regex;
 
-pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified badges/Donate (live/tag-linked section-synced; end: ## Author -> brief ## License -> ## Donate last). App logo/signing: global-project-lifecycle-rules.md FULL.";
+pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified badges/Donate (Badge #1 live CI status, Badge #2 live CI coverage %, tag-linked section-synced; end: ## Author -> brief ## License -> ## Donate last). App logo/signing: global-project-lifecycle-rules.md FULL.";
 const BADGE_MINIMUM: usize = 12;
 const BADGE_MAXIMUM: usize = 16;
 const BADGE_SCAN_LINES: usize = 40;
@@ -80,7 +80,7 @@ pub(super) fn get_readme_badge_state(root: &Path) -> ReadmeBadgeState {
     let re_img =
         Regex::new(r#"!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#).ok();
     let re_badge = Regex::new(
-        r#"(?i)(img\.shields\.io/|badge\.fury\.io/|codecov\.io/.+/(graph/)?badge|coveralls\.io/repos/.+/badge|/actions/workflows/[^)\s"']+/badge\.svg|/workflows/[^)\s"']+/badge\.svg|readthedocs\.org/projects/.+/badge|sonarcloud\.io/api/project_badges|snyk\.io/test/.+/badge|zenodo\.org/badge|static\.pepy\.tech/|pepy\.tech/badge|api\.netlify\.com/api/v1/badges|img\.badgesize\.io/|badgen\.net/)"#,
+        r#"(?i)(img\.shields\.io/|badge\.fury\.io/|codecov\.io/.+/(graph/)?badge|coveralls\.io/repos/.+/badge|/actions/workflows/[^)\s"']+/badge\.svg|/workflows/[^)\s"']+/badge\.svg|assets/badges/[^)\s"']+\.svg|readthedocs\.org/projects/.+/badge|sonarcloud\.io/api/project_badges|snyk\.io/test/.+/badge|zenodo\.org/badge|static\.pepy\.tech/|pepy\.tech/badge|api\.netlify\.com/api/v1/badges|img\.badgesize\.io/|badgen\.net/)"#,
     )
     .ok();
     let re_donate = Regex::new(r"(?i)img\.shields\.io/badge/Support-donations-").ok();
@@ -124,9 +124,12 @@ pub(super) fn get_readme_badge_state(root: &Path) -> ReadmeBadgeState {
 }
 
 fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
-    let Ok(re_link) = Regex::new(
-        r"(?i)\[!\[[^\]]*\]\(\s*(https?://img\.shields\.io/[^)\s]+)\s*\)\]\(\s*([^)\s]*)\s*\)",
-    ) else {
+    let Ok(re_any_link) =
+        Regex::new(r"(?i)\[!\[([^\]]*)\]\(\s*([^)\s]+)\s*\)\]\(\s*([^)\s]*)\s*\)")
+    else {
+        return Vec::new();
+    };
+    let Ok(re_shields) = Regex::new(r"(?i)^https?://img\.shields\.io/") else {
         return Vec::new();
     };
     let Ok(re_live) = Regex::new(r"(?i)^https?://img\.shields\.io/github/[^?\s]+\?") else {
@@ -141,13 +144,43 @@ fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
     let Ok(re_col) = Regex::new(r"(?i)(?:[?&])color=([0-9a-f]{6})(?:&|#|$)") else {
         return Vec::new();
     };
+    let Ok(re_live_ci) = Regex::new(
+        r"(?i)(?:github\.com/[^/\s]+/[^/\s]+/actions/workflows/[^)\s]+/badge\.svg|/actions/workflows/[^)\s]+/badge\.svg|/workflows/[^)\s]+/badge\.svg|img\.shields\.io/github/actions/workflow/status/)",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(re_live_cov) = Regex::new(
+        r"(?i)(?:img\.shields\.io/endpoint|codecov\.io/.+/(?:graph/)?badge|coveralls\.io/repos/.+/badge|(?:^|\./)assets/badges/[^)\s]+\.svg)",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(re_cov_target) =
+        Regex::new(r"(?i)(?:coverage|codecov|coveralls|actions|workflow|\.ya?ml)")
+    else {
+        return Vec::new();
+    };
+    let Ok(re_any_badge_url) = Regex::new(
+        r"(?i)(?:img\.shields\.io/|badge\.fury\.io/|codecov\.io/|coveralls\.io/|/badge\.svg|assets/badges/[^)\s]+\.svg|badgen\.net/)",
+    ) else {
+        return Vec::new();
+    };
 
+    let mut all_linked: Vec<(String, String, String)> = Vec::new();
     let mut badges: Vec<BadgeEntry> = Vec::new();
     for line in lines {
-        for cap in re_link.captures_iter(line) {
-            let url = cap.get(1).map(|m| m.as_str()).unwrap_or("").to_owned();
-            let target = cap.get(2).map(|m| m.as_str()).unwrap_or("").to_owned();
-            let live_flat_square = re_live.is_match(&url) && re_flat.is_match(&url);
+        for cap in re_any_link.captures_iter(line) {
+            let alt = cap.get(1).map(|m| m.as_str()).unwrap_or("").to_owned();
+            let url = cap.get(2).map(|m| m.as_str()).unwrap_or("").to_owned();
+            let target = cap.get(3).map(|m| m.as_str()).unwrap_or("").to_owned();
+            if re_any_badge_url.is_match(&url) {
+                all_linked.push((alt, url.clone(), target.clone()));
+            }
+            if !re_shields.is_match(&url) {
+                continue;
+            }
+            let live_flat_square = (re_live.is_match(&url)
+                || url.to_ascii_lowercase().contains("/endpoint"))
+                && re_flat.is_match(&url);
             let hex = if let Some(h) = re_hex.captures(&url).and_then(|c| c.get(1)) {
                 h.as_str().to_ascii_lowercase()
             } else if live_flat_square && let Some(h) = re_col.captures(&url).and_then(|c| c.get(1))
@@ -164,10 +197,43 @@ fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
             });
         }
     }
-    if badges.is_empty() {
+    if all_linked.is_empty() && badges.is_empty() {
         return Vec::new();
     }
     let mut issues = Vec::new();
+    if let Some((_, url1, target1)) = all_linked.first() {
+        let lower_t = target1.to_ascii_lowercase();
+        let self_link = target1.is_empty()
+            || lower_t.contains("img.shields.io")
+            || lower_t.ends_with("/badge.svg");
+        if !re_live_ci.is_match(url1) || self_link {
+            issues.push(
+                "Badge #1 must be live linked CI status (GitHub Actions badge.svg or shields.io /github/actions/workflow/status/)"
+                    .to_owned(),
+            );
+        }
+    }
+    if all_linked.len() >= 2 {
+        let (alt2, url2, target2) = &all_linked[1];
+        let lower_url2 = url2.to_ascii_lowercase();
+        let lower_alt2 = alt2.to_ascii_lowercase();
+        let is_local_svg = lower_url2.contains("assets/badges/") && lower_url2.ends_with(".svg");
+        let is_cov = re_live_cov.is_match(url2)
+            && (!is_local_svg || re_cov_target.is_match(target2) || lower_alt2.contains("cov"));
+        let self_link =
+            target2.is_empty() || target2.to_ascii_lowercase().contains("img.shields.io");
+        if !is_cov || self_link {
+            issues.push(
+                "Badge #2 must be live CI coverage % (shields.io /endpoint, Codecov/Coveralls, or automated assets/badges/ SVG linked to coverage workflow)"
+                    .to_owned(),
+            );
+        }
+    } else if all_linked.len() == 1 {
+        issues.push("Badge #2 missing (live CI coverage %)".to_owned());
+    }
+    if badges.is_empty() {
+        return issues;
+    }
     let hexes: Vec<&str> = badges
         .iter()
         .map(|b| b.hex.as_str())
@@ -271,4 +337,39 @@ pub(super) fn get_readme_badge_note(state: &ReadmeBadgeState) -> String {
         }
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_live_ci_and_coverage_badges_first_and_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let readme = dir.path().join("README.md");
+        fs::write(
+            &readme,
+            "# Demo\n<div align=\"center\">\n\n[![CI](https://img.shields.io/badge/CI-passing-22c55e)](https://github.com/o/r/actions)\n[![Coverage](https://img.shields.io/badge/Coverage-90%25-16a34a)](https://github.com/o/r/actions)\n[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n\n</div>\n## Donate\n",
+        )
+        .unwrap();
+        let state = get_readme_badge_state(dir.path());
+        let joined = state.format.join("; ");
+        assert!(
+            joined.contains("Badge #1 must be live linked CI status"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Badge #2 must be live CI coverage %"),
+            "{joined}"
+        );
+
+        fs::write(
+            &readme,
+            "# Demo\n<div align=\"center\">\n\n[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](https://github.com/o/r/actions/workflows/ci.yml)\n[![Coverage](assets/badges/coverage.svg)](https://github.com/o/r/actions/workflows/coverage.yml)\n[![Lang](https://img.shields.io/badge/Rust-1.100-8b5cf6)](#top)\n[![OS](https://img.shields.io/badge/OS-Win%20%7C%20Linux-0891b2)](#top)\n[![Size](https://img.shields.io/badge/Size-1MB-ca8a04)](#top)\n[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n\n</div>\n## Donate\n",
+        )
+        .unwrap();
+        let ok_state = get_readme_badge_state(dir.path());
+        assert!(ok_state.format.is_empty(), "{:?}", ok_state.format);
+        assert_eq!(ok_state.count, 6);
+    }
 }

@@ -134,3 +134,7 @@ pub fn names(root: &Path) -> Vec<String> {
     names.sort();
     names
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/custom_hooks.rs"]
+mod coverage_custom_hooks;

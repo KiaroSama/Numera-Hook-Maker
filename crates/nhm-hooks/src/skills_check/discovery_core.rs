@@ -407,3 +407,7 @@ pub(super) fn add_discovered_skill(result: &mut SkillIndex, skill: DiscoveredSki
     }
     result.plugin.push(skill);
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/skills_discovery.rs"]
+mod coverage_skills_discovery;

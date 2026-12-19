@@ -23,16 +23,18 @@ use crate::common::{
     read_hook_env_for, silent_output, stop_block_output, test_stop_stand_down,
 };
 
-use voice_files::{RE_CODE_FILE, RE_COMMIT_CMD, get_voice_artifact_languages};
+use voice_files::{
+    RE_CODE_FILE, RE_COMMIT_CMD, get_voice_artifact_languages, read_prose_file_for_rtl_check,
+};
 pub use voice_files::{
-    format_voice_keys, get_voice_command_prose, get_voice_comment_prose, get_voice_file_prose,
-    test_voice_telegram_bot_context,
+    detect_corrupted_persian_rtl, format_voice_keys, get_voice_command_prose,
+    get_voice_comment_prose, get_voice_file_prose, test_voice_telegram_bot_context,
 };
 
 const DEFAULT_MAX_TRANSCRIPT_BYTES: u64 = 20_000_000;
 const MIN_MAX_TRANSCRIPT_BYTES: u64 = 100_000;
 
-const PERSIAN_FORMAT_NOTE: &str = "Persian lines: prefix RLM (U+200F) + RLI (U+2067) before leading emoji or English; end with PDI (U+2069), including separate DONE: and REMAINING: paragraphs. Keep English-only lines plain LTR (no marks). Default font: Vazir (Vazirmatn).";
+const PERSIAN_FORMAT_NOTE: &str = "Persian lines: prefix RLM (U+200F) + RLI (U+2067) before leading emoji or English; end with PDI (U+2069), including separate DONE: and REMAINING: paragraphs. Keep English-only lines plain LTR (no marks). Default font: Vazir (Vazirmatn). Never emit literal RTL/RLM/RLI/PDI tags, Hebrew letters (U+0590-U+05FF), or U+FFFD replacement chars.";
 
 static RE_OWN_VOICE_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?im)^[ \t-]*(?:WRITING VOICE CHECK|VOICE:|WRITING VOICE:)").ok()
@@ -360,13 +362,56 @@ fn evaluate_stop_voice(
         return comment_block;
     }
 
+    let mut rtl_issues = Vec::new();
+    if let Some(reply) = input.field_str("last_assistant_message") {
+        for hit in detect_corrupted_persian_rtl(reply) {
+            rtl_issues.push(format!("reply {hit}"));
+        }
+    }
+    let mut rtl_seen = std::collections::HashSet::new();
+    for item in public_artifacts.iter().rev().take(40) {
+        if item.kind != TranscriptEventKind::Write {
+            continue;
+        }
+        let raw_path = Path::new(&item.value);
+        let joined = if !cwd_text.is_empty() && !raw_path.is_absolute() {
+            Path::new(cwd_text).join(raw_path)
+        } else {
+            raw_path.to_path_buf()
+        };
+        let key = joined.to_string_lossy().to_lowercase();
+        if !rtl_seen.insert(key) {
+            continue;
+        }
+        let raw_text = read_prose_file_for_rtl_check(&joined);
+        for hit in detect_corrupted_persian_rtl(&raw_text) {
+            rtl_issues.push(format!("{} {hit}", item.value));
+        }
+    }
+    let mut rtl_note = String::new();
+    if !rtl_issues.is_empty() {
+        let rfp = short_hash(&format!("{session_id}|rtl|{}", rtl_issues.join("|")));
+        if test_new_gate_fingerprint("WritingVoiceRtl", cwd_text, &rfp) {
+            let shown: Vec<&str> = rtl_issues.iter().take(6).map(String::as_str).collect();
+            rtl_note = format!(
+                "WRITING VOICE CHECK (corrupted Persian RTL): {}. Use raw invisible UTF-8 U+200F/U+2067/U+2069 or native dir=\"rtl\" — never literal RTL/RLM/RLI/PDI tags, Hebrew letters, or U+FFFD.",
+                shown.join("; ")
+            );
+        }
+    }
+
     if language.is_empty() || language_loaded.get(language).copied().unwrap_or(false) {
-        if !artifact_note.is_empty() {
+        let combined = [artifact_note.as_str(), rtl_note.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !combined.is_empty() {
             return message_output(
                 event_name,
                 HookResultKind::Advisory,
                 "Writing-Voice-Check",
-                artifact_note,
+                combined,
                 client,
             );
         }
@@ -377,12 +422,17 @@ fn evaluate_stop_voice(
     let keys = format_voice_keys(missing_for_reply);
     let fp = short_hash(&format!("{session_id}|{keys}|{compactions}"));
     if !test_new_gate_fingerprint("WritingVoiceCheck", cwd_text, &fp) {
-        if !artifact_note.is_empty() {
+        let combined = [artifact_note.as_str(), rtl_note.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !combined.is_empty() {
             return message_output(
                 event_name,
                 HookResultKind::Advisory,
                 "Writing-Voice-Check",
-                artifact_note,
+                combined,
                 client,
             );
         }
@@ -396,6 +446,10 @@ fn evaluate_stop_voice(
     if !artifact_note.is_empty() {
         block_msg.push('\n');
         block_msg.push_str(&artifact_note);
+    }
+    if !rtl_note.is_empty() {
+        block_msg.push('\n');
+        block_msg.push_str(&rtl_note);
     }
     stop_block_output(
         input,
@@ -574,5 +628,20 @@ mod tests {
         assert!(!cprose.contains("/usr/bin/env"));
         assert!(cprose.contains("Explain why this runs"));
         assert!(cprose.contains("Module docstring"));
+    }
+
+    #[test]
+    fn flags_corrupted_persian_rtl_and_skips_code_and_rule_docs() {
+        let bad = "سلام [RLI] دنیا\nمتن با RLM و \\u200f و &rlm;\nسلام \u{05D0} فارسی\nخرابی \u{FFFD} فارسی";
+        let hits = detect_corrupted_persian_rtl(bad).join("\n");
+        assert!(hits.contains("[RLI]"), "{hits}");
+        assert!(hits.contains("`RLM`"), "{hits}");
+        assert!(hits.contains("\\u200f"), "{hits}");
+        assert!(hits.contains("&rlm;"), "{hits}");
+        assert!(hits.contains("U+0590-U+05FF"), "{hits}");
+        assert!(hits.contains("U+FFFD"), "{hits}");
+
+        let clean = "سلام دنیا این متن درست است.\n```text\nسلام [RLI] \u{05D0} \u{FFFD}\n```\nمتن سالم با `RLM` داخل کد.\nPersian lines: prefix RLM (U+200F) + RLI (U+2067); never print Hebrew (U+0590-U+05FF) or U+FFFD.";
+        assert!(detect_corrupted_persian_rtl(clean).is_empty());
     }
 }

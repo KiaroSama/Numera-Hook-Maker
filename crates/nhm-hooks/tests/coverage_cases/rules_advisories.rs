@@ -117,6 +117,183 @@ fn telegram_reminder_uses_local_project_manifest_without_contacting_telegram() {
         "<PackageReference Include=\"Telegram.Bot\"/>",
     )
     .unwrap();
+    fs::write(
+        dir.path().join("fixture.csproj"),
+        "<PackageReference Include=\"Telegram.Bot\"/>",
+    )
+    .unwrap();
     assert!(advise().contains("/language"));
     assert!(advise().is_empty());
+}
+
+#[test]
+fn typescript_first_advice_handles_prompt_stop_missing_session_and_non_workspace() {
+    use super::resolve_under_root;
+    let dir = tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    assert_eq!(
+        resolve_under_root(root, "src/a.js"),
+        dir.path().join("src/a.js").to_string_lossy()
+    );
+    let abs = dir.path().join("abs.js").to_string_lossy().into_owned();
+    assert_eq!(resolve_under_root(root, &abs), abs);
+
+    // Non-workspace returns empty.
+    let prompt_in = HookInput::from_value(json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "ts-sess",
+        "prompt": "Write a JavaScript helper script"
+    }))
+    .unwrap();
+    assert!(
+        get_typescript_first_advice(
+            &prompt_in,
+            root,
+            "UserPromptSubmit",
+            Some(dir.path()),
+            "claude"
+        )
+        .is_empty()
+    );
+
+    // Empty session_id returns empty even in JS workspace.
+    fs::write(dir.path().join("package.json"), "{}").unwrap();
+    let no_sess = HookInput::from_value(
+        json!({"hook_event_name": "UserPromptSubmit", "prompt": "Add app.js"}),
+    )
+    .unwrap();
+    assert!(
+        get_typescript_first_advice(
+            &no_sess,
+            root,
+            "UserPromptSubmit",
+            Some(dir.path()),
+            "claude"
+        )
+        .is_empty()
+    );
+
+    // Stop event reads transcript Write event.
+    let tx = dir.path().join("transcript.jsonl");
+    let target = dir
+        .path()
+        .join("src/index.js")
+        .to_string_lossy()
+        .into_owned();
+    fs::write(
+        &tx,
+        format!(
+            "{}\n",
+            json!({"type":"tool_use","name":"Write","input":{"file_path": target}})
+        ),
+    )
+    .unwrap();
+    let stop_in = HookInput::from_value(json!({
+        "hook_event_name": "Stop",
+        "session_id": "ts-stop",
+        "transcript_path": tx.to_string_lossy(),
+    }))
+    .unwrap();
+    let advice = get_typescript_first_advice(&stop_in, root, "Stop", Some(dir.path()), "claude");
+    assert!(advice.contains("TypeScript-First"), "{advice}");
+    // State dir None returns empty.
+    let prompt_ok =
+        get_typescript_first_advice(&prompt_in, root, "UserPromptSubmit", None, "claude");
+    assert!(prompt_ok.is_empty());
+    // UserPromptSubmit with state dir emits once then deduplicates.
+    assert!(
+        get_typescript_first_advice(
+            &prompt_in,
+            root,
+            "UserPromptSubmit",
+            Some(dir.path()),
+            "claude"
+        )
+        .contains("TypeScript-First")
+    );
+    assert!(
+        get_typescript_first_advice(
+            &prompt_in,
+            root,
+            "UserPromptSubmit",
+            Some(dir.path()),
+            "claude"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn unread_claimed_rules_and_closing_dedupe_check_source_and_transcript() {
+    use super::{get_unread_claimed_rules, should_report_closing, test_telegram_bot_context};
+    use std::collections::HashMap;
+
+    let _client = push_hook_client_override(Some(ClientId::Claude));
+    let dir = tempdir().unwrap();
+    let rules_src = dir.path().join("rules-src");
+    fs::create_dir(&rules_src).unwrap();
+    fs::write(rules_src.join("alpha.md"), "# Alpha").unwrap();
+    fs::write(rules_src.join("beta.md"), "# Beta").unwrap();
+    fs::write(rules_src.join("loaded.md"), "# Loaded").unwrap();
+    let tx = dir.path().join("tx.jsonl");
+    fs::write(
+        &tx,
+        format!(
+            "{}\n",
+            json!({"type":"tool_use","name":"Read","input":{"file_path": rules_src.join("beta.md").to_string_lossy()}})
+        ),
+    )
+    .unwrap();
+    let val = json!({"transcript_path": tx.to_string_lossy(), "session_id": "rc-1"});
+    let cfg = HashMap::from([(
+        "RULES_SOURCE_DIR".to_owned(),
+        rules_src.to_string_lossy().into_owned(),
+    )]);
+    let loaded = BTreeMap::from([(
+        rules_src.join("loaded.md").to_string_lossy().into_owned(),
+        "v1".to_owned(),
+    )]);
+
+    // Non-claude or "none" or no .md returns empty.
+    assert!(get_unread_claimed_rules("alpha.md", "codex", "", &cfg, &loaded, &val).is_empty());
+    assert!(
+        get_unread_claimed_rules("none - read-only", "claude", "", &cfg, &loaded, &val).is_empty()
+    );
+    assert!(
+        get_unread_claimed_rules("no files mentioned", "claude", "", &cfg, &loaded, &val)
+            .is_empty()
+    );
+
+    // alpha.md unread; beta.md read in transcript; loaded.md auto-loaded; unknown.md not in source dir.
+    let unread = get_unread_claimed_rules(
+        "alpha.md, beta.md, loaded.md, unknown.md",
+        "claude",
+        "",
+        &cfg,
+        &loaded,
+        &val,
+    );
+    assert_eq!(unread, ["alpha.md"]);
+
+    // Telegram prompt trigger + Cargo.toml dependency check.
+    assert!(test_telegram_bot_context(
+        "add a telegram bot menu",
+        dir.path().to_str().unwrap()
+    ));
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[dependencies]\nteloxide = \"0.13\"\n",
+    )
+    .unwrap();
+    assert!(test_telegram_bot_context(
+        "update greeting",
+        dir.path().to_str().unwrap()
+    ));
+
+    // should_report_closing with None allows, with Some deduplicates.
+    let input = HookInput::from_value(val).unwrap();
+    assert!(should_report_closing(&input, None, "Stop", "tok"));
+    let gate = dir.path().join("gate.txt");
+    assert!(should_report_closing(&input, Some(&gate), "Stop", "tok"));
+    assert!(!should_report_closing(&input, Some(&gate), "Stop", "tok"));
 }

@@ -16,7 +16,9 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::common::get_suppression_identity;
+use crate::skills_check::matching_and_stop::is_android_apk_re;
 
+pub(super) const APK_REVERSE_NOTE: &str = "ANDROID APK RE: BEFORE work read global-apk-reverse-rules.md + global-rea-rules.md FULL. Pair apk-reverse:apk-reverse (R1-R4, G1-G4 gates) + REA (289 tools; Linux absolute paths for WSL REA). Preserve non-signature META-INF/; keep unpacked artifacts inside an ignored project subfolder (never tmp/Program/outside-project). Explicit consent before patch/repack/ADB/Frida.";
 pub(super) const TELEGRAM_BOT_NOTE: &str = "TELEGRAM BOT: every bot role (admin/user/sub-user/sibling) exposes /language, immediately localizes setMyCommands (BotCommandScopeChat) + menus, keeps identical menus across roles, and keeps Telegram log channels English-only.";
 const TYPESCRIPT_FIRST_ADVICE: &str = "TypeScript-First Development Policy: first-party JS apps/scripts/tests use TS with \"strict\": true; no any or @ts-ignore. Compile to optimized JS. Document tooling-required JS exceptions. Rust/Python/other languages are out of scope.";
 
@@ -123,7 +125,7 @@ pub(super) fn get_typescript_first_advice(
         short_hash(&root_path.to_ascii_lowercase())
     ));
     let identity = format!("{client_str}|{session}");
-    match invoke_delivery_claim(&seen_path, &identity, "typescript-first-v105", -1, false) {
+    match invoke_delivery_claim(&seen_path, &identity, "typescript-first-v107", -1, false) {
         Ok(c) if c.ok && c.admitted => TYPESCRIPT_FIRST_ADVICE.to_owned(),
         _ => String::new(),
     }
@@ -206,7 +208,7 @@ pub(super) fn get_language_choice_reminder(
         .collect::<Vec<_>>()
         .join("|");
 
-    let note = "LANGUAGE: BEFORE selection global-architecture-rules.md FULL. Narrow fix keeps stack; migration/runtime/framework: separate consent + global-installed-skill-contracts.md FULL (Rust: rust-anything:rust-anything + rust-anything MCP; other: translate-programming-language). No execution.";
+    let note = "LANGUAGE: BEFORE selection global-architecture-rules.md FULL. Narrow fix keeps stack; migration/runtime/framework: separate consent + global-installed-skill-contracts.md FULL (Rust: rust-anything:rust-anything + rust-anything MCP; perf/hot-path: fast-anything:*). No execution.";
     let Some(dir) = state_dir else {
         return "Language reminder unverified; no language decision recorded.".to_owned();
     };
@@ -300,6 +302,108 @@ pub(super) fn get_telegram_bot_reminder(
         Ok(c) if c.ok && c.admitted => TELEGRAM_BOT_NOTE.to_owned(),
         _ => String::new(),
     }
+}
+
+pub(super) fn has_top_level_apk_or_aab(project_root: &str) -> bool {
+    if project_root.trim().is_empty() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(project_root) else {
+        return false;
+    };
+    entries.flatten().take(128).map(|e| e.path()).any(|p| {
+        p.is_file()
+            && p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("apk") || ext.eq_ignore_ascii_case("aab")
+            })
+    })
+}
+
+pub(super) fn test_apk_reverse_context(prompt: &str, project_root: &str) -> bool {
+    if prompt.trim().is_empty() || prompt.len() > 32_768 {
+        return false;
+    }
+    if is_android_apk_re(prompt) {
+        return true;
+    }
+    if !has_top_level_apk_or_aab(project_root) {
+        return false;
+    }
+    let fa_action = "(?:\u{0631}\u{06CC}\u{0648}\u{0631}\u{0633}|\u{0628}\u{0631}\u{0631}\u{0633}\u{06CC}|\u{062A}\u{062D}\u{0644}\u{06CC}\u{0644}|\u{062F}\u{06CC}\u{06A9}\u{0627}\u{0645}\u{067E}\u{0627}\u{06CC}\u{0644}|\u{0622}\u{0646}\u{067E}\u{06A9}|\u{0631}\u{06CC}\u{067E}\u{06A9}|\u{067E}\u{0686})";
+    Regex::new(&format!(
+        r"(?i)\b(?:analy[sz]e|inspect|reverse|decompile|repack|re-sign|resign|debloat|unpack|patch|audit|hook|dump|modify|mod)\b|{fa_action}"
+    ))
+    .ok()
+    .is_some_and(|re| re.is_match(prompt))
+}
+
+pub(super) fn get_apk_reverse_reminder(
+    input: &HookInput,
+    input_val: &Value,
+    client_str: &str,
+    project_root: &str,
+    state_dir: Option<&Path>,
+) -> String {
+    if input.hook_event_name.as_deref() != Some("UserPromptSubmit") {
+        return String::new();
+    }
+    let prompt = input.prompt.as_deref().unwrap_or("");
+    if !test_apk_reverse_context(prompt, project_root) {
+        return String::new();
+    }
+    let Some(dir) = state_dir else {
+        return String::new();
+    };
+    let path = dir.join(format!(
+        "RulesCheck-apk-reverse-{client_str}-{}.json",
+        short_hash(&project_root.to_ascii_lowercase())
+    ));
+    let fp = short_hash(APK_REVERSE_NOTE);
+    match invoke_delivery_claim(&path, &get_delivery_identity(input_val), &fp, -1, false) {
+        Ok(c) if c.ok && c.admitted => APK_REVERSE_NOTE.to_owned(),
+        _ => String::new(),
+    }
+}
+
+pub(super) fn get_unverified_apk_delivery_note(
+    closing_text: &str,
+    raw_transcript: &str,
+) -> Option<String> {
+    if closing_text.trim().is_empty() {
+        return None;
+    }
+    let claim_re = Regex::new(
+        r"(?i)\b(?:patched|repacked|re-signed|resigned|signed|verified|delivered|rebuilt)\b[^\r\n]{0,60}\b(?:apk|aab)\b|\b(?:apk|aab)\b[^\r\n]{0,60}\b(?:patched|repacked|re-signed|resigned|signed|verified|ready\s+to\s+install)\b",
+    )
+    .ok()?;
+    if !claim_re.is_match(closing_text) {
+        return None;
+    }
+    let disclaimer_re = Regex::new(
+        r"(?i)\b(?:not\s+(?:patched|signed|verified|repacked|delivered)|unverified|did\s+not\s+(?:patch|sign|repack)|no\s+(?:apk|aab)\s+(?:patched|delivered))\b",
+    )
+    .ok()?;
+    if disclaimer_re.is_match(closing_text) {
+        return None;
+    }
+    let has_hash = Regex::new(r"(?i)\b(?:sha-?256|sha256sum|get-filehash)\b")
+        .is_ok_and(|re| re.is_match(raw_transcript));
+    let has_sig = Regex::new(r"(?i)\b(?:apksigner|zipalign|jarsigner)\b[^\r\n]{0,80}\b(?:verify|verified|-c|check)\b|\bapksigner\s+verify\b|\bzipalign\s+-c\b")
+        .is_ok_and(|re| re.is_match(raw_transcript));
+    let mut missing = Vec::new();
+    if !has_hash {
+        missing.push("SHA-256 hash");
+    }
+    if !has_sig {
+        missing.push("apksigner/zipalign verification");
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "RULES CHECK (apk-reverse): delivery claim for patched/signed APK/AAB lacks transcript evidence for: {}. Enforce R1-R4/G1-G4 (global-apk-reverse-rules.md) before claiming verified delivery.",
+        missing.join(", ")
+    ))
 }
 
 pub(super) fn get_unread_claimed_rules(
@@ -428,3 +532,86 @@ pub(super) fn should_report_closing(
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/rules_advisories.rs"]
 mod coverage_advisories;
+
+#[cfg(test)]
+mod apk_reverse_tests {
+    use nhm_protocol::{
+        client::{ClientId, HookInput},
+        client_override::push_hook_client_override,
+    };
+    use serde_json::json;
+    use std::fs;
+    use tempfile::tempdir;
+
+    use super::{
+        get_apk_reverse_reminder, get_unverified_apk_delivery_note, has_top_level_apk_or_aab,
+        test_apk_reverse_context,
+    };
+
+    #[test]
+    fn apk_reverse_reminder_is_bounded_and_deduplicated_per_session() {
+        let _client = push_hook_client_override(Some(ClientId::Claude));
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+
+        // Normal Android prompt without APK files does not trigger.
+        assert!(!test_apk_reverse_context(
+            "fix Android Gradle build failure",
+            root
+        ));
+        assert!(!has_top_level_apk_or_aab(root));
+
+        // Top-level .apk plus analysis verb triggers; plain unrelated prompt does not.
+        fs::write(dir.path().join("sample.apk"), b"PK").unwrap();
+        assert!(has_top_level_apk_or_aab(root));
+        assert!(test_apk_reverse_context("analyze this package", root));
+        assert!(!test_apk_reverse_context("update README typo", root));
+
+        // Deeply nested .apk is ignored by bounded top-level check.
+        let nested_root = tempdir().unwrap();
+        let sub = nested_root.path().join("a").join("b");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("deep.apk"), b"PK").unwrap();
+        assert!(!has_top_level_apk_or_aab(
+            nested_root.path().to_str().unwrap()
+        ));
+
+        // Claim file deduplicates once per (client, session, project).
+        let value = json!({
+            "session_id": "apk-sess",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "reverse engineer sample.apk"
+        });
+        let input = HookInput::from_json_str(&value.to_string()).unwrap();
+        let first = get_apk_reverse_reminder(&input, &value, "claude", root, Some(dir.path()));
+        assert!(first.contains("global-apk-reverse-rules.md"));
+        let second = get_apk_reverse_reminder(&input, &value, "claude", root, Some(dir.path()));
+        assert!(second.is_empty());
+
+        let has_claim_file = fs::read_dir(dir.path()).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("RulesCheck-apk-reverse-claude-")
+        });
+        assert!(has_claim_file);
+    }
+
+    #[test]
+    fn apk_delivery_verification_catches_unverified_claims() {
+        let missing = get_unverified_apk_delivery_note(
+            "Delivered patched and signed app.apk ready to install.",
+            r#"{"name":"Bash","input":{"command":"apktool b app"}}"#,
+        );
+        assert!(missing.as_deref().is_some_and(|m| m.contains("SHA-256")));
+        assert!(missing.as_deref().is_some_and(|m| m.contains("apksigner")));
+
+        let verified = get_unverified_apk_delivery_note(
+            "Delivered patched and signed app.apk.",
+            "sha256sum app.apk && apksigner verify app.apk && zipalign -c 4 app.apk",
+        );
+        assert!(verified.is_none());
+
+        let disclaimed = get_unverified_apk_delivery_note("APK is not signed or verified yet.", "");
+        assert!(disclaimed.is_none());
+    }
+}

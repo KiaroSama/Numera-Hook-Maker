@@ -158,7 +158,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     if event_name == "SessionStart" {
         let note = format!(
-            "Mcp-Usage-Check: advisory connector review (21 live connectors in Steering V105; verify local exposure):\n- BEFORE selection: global-mcp-rules.md/global-mcp-server-contracts.md FULL; research owner FULL, live docs/GitHub -> .ai/RESEARCH/.\n- Smallest verifying connector; else explain none.\n{requirement}"
+            "Mcp-Usage-Check: advisory connector review (23 live connectors in Steering V107; verify local exposure):\n- BEFORE selection: global-mcp-rules.md/global-mcp-server-contracts.md FULL; research owner FULL, live docs/GitHub -> .ai/RESEARCH/.\n- Smallest verifying connector; else explain none.\n{requirement}"
         );
         return guard.finish(message_output(
             event_name,

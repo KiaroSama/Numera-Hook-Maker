@@ -25,8 +25,18 @@ def main():
     if not 0 <= floor_bps <= 10000:
         raise SystemExit("Coverage floor must be within 0..10000 basis points")
     above_target = 10 * covered > 9 * total
+    percent = round(100 * covered / total, 4)
+    if summary_path := os.environ.get("COVERAGE_SUMMARY_PATH"):
+        pathlib.Path(summary_path).write_text(
+            json.dumps(
+                {"covered": covered, "total": total, "percent": percent},
+                separators=(",", ":"),
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     lines = [
-        f"Rust line coverage: {covered:,}/{total:,} ({100 * covered / total:.4f}%)",
+        f"Rust line coverage: {covered:,}/{total:,} ({percent:.4f}%)",
         f"Strictly above 90% target: {'MET' if above_target else 'NOT MET'}",
         f"Measured floor: {floor_bps / 100:.2f}%" if floor_bps else "Measured floor: not yet set",
     ]

@@ -364,3 +364,7 @@ pub fn get_stop_finalization_clause(hook_input: &Value) -> String {
         "FINALIZATION: no DONE / REMAINING in correction. Clear remaining gates, then exactly one wrap-up, last.".to_owned()
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/stop_ledger_closing.rs"]
+mod coverage_stop_ledger_closing_tests;

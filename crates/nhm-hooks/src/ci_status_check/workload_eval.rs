@@ -316,3 +316,7 @@ pub fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'
         .filter(|head| head.eq_ignore_ascii_case(prefix))
         .map(|_| &s[prefix.len()..])
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_workload_eval.rs"]
+mod coverage_ci_workload_eval;

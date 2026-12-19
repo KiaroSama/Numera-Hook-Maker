@@ -280,3 +280,7 @@ pub fn report_external_blocker(
         info.repo_slug
     ))
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_cli.rs"]
+mod coverage_ci_cli;

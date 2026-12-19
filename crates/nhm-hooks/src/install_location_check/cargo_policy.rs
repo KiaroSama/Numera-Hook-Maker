@@ -474,5 +474,13 @@ pub fn get_segment_policy_warnings(
             message: "BUILD: GitHub Actions CI for Cargo; one project-named <project>/bin/<project>.exe (POSIX <project>/bin/<project>).".to_owned(),
         });
     }
+    super::outside_guard::collect_outside_and_apk_warnings(
+        &clean,
+        &prog,
+        &sub,
+        rest,
+        project_root,
+        &mut out,
+    );
     out
 }

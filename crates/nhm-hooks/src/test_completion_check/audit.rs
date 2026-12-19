@@ -675,3 +675,7 @@ pub fn expire_markers_and_retain(
     }
     (active_pid, abandoned, expired_now)
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/completion_audit_unit.rs"]
+mod coverage_completion_audit_unit;

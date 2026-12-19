@@ -167,3 +167,180 @@ fn validation_detection_uses_step_body_not_comment_or_next_job() {
         "steps:\n  - run: # cargo test\nnext-job: build\n"
     ));
 }
+
+#[test]
+fn readme_badge_note_covers_missing_unreadable_counts_and_formatting_rules() {
+    use super::badges::{ReadmeBadgeState, get_readme_badge_note};
+
+    let missing = get_readme_badge_note(&ReadmeBadgeState::default());
+    assert!(missing.contains("README missing"));
+
+    let unreadable = get_readme_badge_note(&ReadmeBadgeState {
+        found: true,
+        readable: false,
+        ..Default::default()
+    });
+    assert!(unreadable.contains("README unreadable"));
+
+    let too_few = get_readme_badge_note(&ReadmeBadgeState {
+        found: true,
+        readable: true,
+        count: 3,
+        centred: false,
+        donate_badge: false,
+        donate_section: false,
+        format: vec!["Badge #2 missing".to_owned()],
+    });
+    for needle in [
+        "Title badges: 3 < 12",
+        "one <div align=\"center\">",
+        "lacks Support-donations",
+        "Badge #2 missing",
+        "Missing ## Donate",
+    ] {
+        assert!(too_few.contains(needle), "{needle}: {too_few}");
+    }
+
+    let too_many = get_readme_badge_note(&ReadmeBadgeState {
+        found: true,
+        readable: true,
+        count: 17,
+        centred: true,
+        donate_badge: true,
+        donate_section: true,
+        format: Vec::new(),
+    });
+    assert!(too_many.contains("Title badges: 17 > 16"));
+    assert!(!too_many.contains("Missing ## Donate"));
+}
+
+#[test]
+fn readme_badge_format_checks_live_endpoints_colours_ordering_and_self_links() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+
+    // Only one linked badge -> Badge #2 missing, plus duplicate/shape/donate-not-last/self-link cases.
+    put(
+        root,
+        "README.md",
+        concat!(
+            "# Demo\n<div align=\"center\">\n\n",
+            "[![CI](https://img.shields.io/github/actions/workflow/status/o/r/ci.yml?style=flat-square&color=22c55e)](https://github.com/o/r/actions)\n",
+            "\n</div>\n## Donate\n",
+        ),
+    );
+    let one = get_readme_badge_state(root);
+    assert!(
+        one.format.iter().any(|s| s.contains("Badge #2 missing")),
+        "{:?}",
+        one.format
+    );
+    assert!(
+        one.format.iter().any(|s| s.contains("mandatory missing")),
+        "{:?}",
+        one.format
+    );
+
+    // Live /endpoint coverage badge, HTML img badge, donate not last, shared colour, self link, bad shape.
+    put(
+        root,
+        "README.md",
+        concat!(
+            "# Demo\n<div align=\"center\">\n\n",
+            "[![CI](https://img.shields.io/github/actions/workflow/status/o/r/ci.yml?style=flat-square&color=22c55e)](https://img.shields.io/github/actions/workflow/status/o/r/ci.yml)\n",
+            "[![Cov](https://img.shields.io/endpoint?url=https://example.invalid/cov.json&style=flat-square&color=22c55e)](https://github.com/o/r/actions/workflows/coverage.yml)\n",
+            "[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n",
+            "[![Custom](https://img.shields.io/badge/Custom-value-abc123?style=plastic)](https://example.invalid)\n",
+            "[![NoHex](https://img.shields.io/badge/NoHex-green)](https://img.shields.io/badge/NoHex-green)\n",
+            "<img src=\"https://badgen.net/badge/icon/demo?icon=github\" />\n",
+            "\n</div>\n",
+        ),
+    );
+    let issues = get_readme_badge_state(root).format.join("; ");
+    for needle in [
+        "Badge #1 must be live linked CI status",
+        "donations badge not last",
+        "not plain flat-square",
+        "shared colour(s) 22c55e",
+        "linking to the image",
+    ] {
+        assert!(issues.contains(needle), "{needle}: {issues}");
+    }
+
+    // Local assets/badges SVG without coverage target or "cov" alt fails Badge #2 check; codecov passes.
+    put(
+        root,
+        "README.md",
+        concat!(
+            "# Demo\n<div align=\"center\">\n\n",
+            "[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](https://github.com/o/r/actions/workflows/ci.yml)\n",
+            "[![Status](assets/badges/status.svg)](#status)\n",
+            "\n</div>\n",
+        ),
+    );
+    let local_fail = get_readme_badge_state(root).format.join("; ");
+    assert!(
+        local_fail.contains("Badge #2 must be live CI coverage %"),
+        "{local_fail}"
+    );
+
+    put(
+        root,
+        "README.md",
+        concat!(
+            "# Demo\n<div align=\"center\">\n\n",
+            "[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](https://github.com/o/r/actions/workflows/ci.yml)\n",
+            "[![Codecov](https://codecov.io/gh/o/r/graph/badge.svg)](https://codecov.io/gh/o/r)\n",
+            "\n</div>\n",
+        ),
+    );
+    let cc = get_readme_badge_state(root);
+    assert!(cc.format.is_empty(), "{:?}", cc.format);
+    assert_eq!(cc.count, 2);
+}
+
+#[test]
+fn release_matrix_handles_tag_push_trigger_bare_x86_and_stateless_calls() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    put(
+        root,
+        ".github/workflows/publish.yml",
+        "name: Publish\non:\n  push:\n    tags:\n      - 'v*'\njobs:\n  build:\n    strategy:\n      matrix:\n        arch: [x86_64, x86]\n",
+    );
+    let note = get_release_matrix_note(root.to_str().unwrap(), None);
+    assert!(note.contains("publish.yml"), "{note}");
+    assert!(note.contains("32-bit x86"), "{note}");
+    assert!(note.contains("no signed asset upload"), "{note}");
+
+    // Pure x86_64 without bare x86 should not report 32-bit.
+    put(
+        root,
+        ".github/workflows/publish.yml",
+        "name: Publish\non:\n  push:\n    tags:\n      - 'v*'\nrun: gh release upload v1 out/*\narch: [x86_64]\n",
+    );
+    assert!(get_release_matrix_note(root.to_str().unwrap(), None).is_empty());
+}
+
+#[test]
+fn dependabot_parser_handles_missing_directory_and_non_v2_and_bad_repo_slug() {
+    let mut covered = HashSet::new();
+    let mut malformed = false;
+    parse_dependabot_coverage(
+        "version: 2\nupdates:\n  - package-ecosystem: github-actions\n",
+        &mut covered,
+        &mut malformed,
+    );
+    assert!(!malformed);
+    assert!(covered.contains("github-actions|/"));
+
+    assert!(get_github_about_gap("not a valid slug").is_none());
+    let repo = tempfile::tempdir().unwrap();
+    put(repo.path(), ".github/dependabot.yml", "version: 2\n");
+    assert_eq!(
+        find_dependabot_path(repo.path()),
+        Some(repo.path().join(".github/dependabot.yml"))
+    );
+    assert!(!is_git_work_tree(repo.path().to_str().unwrap()));
+    assert!(collect_workflow_files(&repo.path().join("missing")).is_empty());
+}

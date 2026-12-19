@@ -532,7 +532,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             .ok()
             .is_some_and(|c| c.admitted);
         if claim_ok {
-            let msg = format!("{}{}", get_ci_visibility_reminder(&sha), advice);
+            let mut msg = format!("{}{}", get_ci_visibility_reminder(&sha), advice);
+            if let Some(cov_note) = get_ci_coverage_advisory(&cwd, &snapshot) {
+                msg.push('\n');
+                msg.push_str(&cov_note);
+            }
             return receipt.finish(message_output(
                 event_name,
                 HookResultKind::Advisory,
@@ -554,9 +558,117 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return receipt.finish(vis_out);
     }
 
+    if let Some(cov_note) = get_ci_coverage_advisory(&cwd, &snapshot) {
+        let cov_claim = state_dir.join(format!("CiStatusCheck-Coverage-{state_key}.claims.json"));
+        let val = input.to_value();
+        let identity = get_delivery_identity(&val);
+        let admitted = invoke_delivery_claim(&cov_claim, &identity, &sha, -1, false)
+            .ok()
+            .is_some_and(|c| c.admitted);
+        if admitted {
+            return receipt.finish(message_output(
+                event_name,
+                HookResultKind::Advisory,
+                HOOK_NAME,
+                cov_note,
+                client,
+            ));
+        }
+    }
+
     receipt.finish(silent_output(event_name, client))
+}
+
+/// Returns a concise non-blocking `CI coverage: >85%` advisory when CI output
+/// reports `< 85%` coverage or a code repository's workflows lack/undercut `85%`.
+pub(crate) fn get_ci_coverage_advisory(cwd: &str, snapshot: &CiRunSnapshot) -> Option<String> {
+    let re_pct =
+        regex::Regex::new(r"(?i)\b(?:cov(?:erage)?)\b[^\r\n%]{0,24}?(\d{1,3}(?:\.\d+)?)\s*%")
+            .ok()?;
+    for item in snapshot.runs.iter().chain(snapshot.auxiliary_runs.iter()) {
+        let text = item.to_string();
+        if let Some(pct) = re_pct
+            .captures_iter(&text)
+            .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
+            .find(|&n| n < 85.0)
+        {
+            return Some(format!(
+                "CI coverage: {pct:.1}% < 85% detected in CI output; enforce CI coverage: >85% on code repos."
+            ));
+        }
+    }
+    let root = Path::new(cwd);
+    let is_code_repo = [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+    ]
+    .iter()
+    .any(|f| root.join(f).is_file())
+        || root.join("src").is_dir();
+    if !is_code_repo {
+        return None;
+    }
+    let wf_dir = root.join(".github").join("workflows");
+    if !wf_dir.is_dir() {
+        return None;
+    }
+    let re_cov = regex::Regex::new(
+        r"(?i)\b(?:llvm-cov|tarpaulin|grcov|pytest-cov|cov-fail-under|coverage|c8|istanbul|jacoco|lcov|coverlet|dotcover)\b|--cov\b|-cover\b",
+    )
+    .ok()?;
+    let re_thresh = regex::Regex::new(
+        r"(?i)(?:--fail-under(?:-lines)?|--cov-fail-under|fail-under|cov-threshold|coverage[_-]threshold)\s*[=:]\s*(\d{1,3}(?:\.\d+)?)",
+    )
+    .ok()?;
+    let mut saw_wf = false;
+    let mut saw_cov = false;
+    for entry in fs::read_dir(&wf_dir).ok()?.flatten().take(20) {
+        let path = entry.path();
+        let is_yaml = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("yml") || x.eq_ignore_ascii_case("yaml"));
+        if !is_yaml || !path.is_file() || fs::metadata(&path).ok().is_none_or(|m| m.len() > 65_536)
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        saw_wf = true;
+        if re_cov.is_match(&text) {
+            saw_cov = true;
+        }
+        if let Some(pct) = re_thresh
+            .captures_iter(&text)
+            .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
+            .find(|&n| n < 85.0)
+        {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            return Some(format!(
+                "CI coverage: {name} threshold {pct}% < 85%; enforce CI coverage: >85% on code repos."
+            ));
+        }
+    }
+    if saw_wf && !saw_cov {
+        return Some(
+            "CI coverage: >85% required on code repos; no coverage check found in .github/workflows/*.yml (non-code repos N/A)."
+                .to_owned(),
+        );
+    }
+    None
 }
 
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/ci_wait_local.rs"]
 mod ci_wait_local;
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_mod.rs"]
+mod coverage_ci_mod;

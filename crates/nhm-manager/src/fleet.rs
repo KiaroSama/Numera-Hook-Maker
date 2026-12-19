@@ -248,3 +248,7 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
     let _ = RegistryRecord::Managed;
     summary
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/fleet.rs"]
+mod coverage_fleet;

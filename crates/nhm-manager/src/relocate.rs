@@ -392,3 +392,7 @@ pub fn invoke_project_relocation(
 pub fn parse_relocation_selection(raw: &str, max_index: usize) -> Result<MenuSelection, String> {
     parse_menu_selection(raw, max_index)
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/relocate.rs"]
+mod coverage_relocate;

@@ -303,3 +303,7 @@ pub fn merge_discovered_record(
         managed_id: None,
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/registry_discovered.rs"]
+mod coverage_registry_discovered;

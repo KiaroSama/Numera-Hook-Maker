@@ -561,3 +561,7 @@ fn test_docs_have_semantic_consumers(
     let _ = (get_docs_protected_projection, RE_DOT_SEG.as_ref());
     None
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_docs_carryover.rs"]
+mod coverage_ci_docs_carryover;

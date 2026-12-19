@@ -238,3 +238,7 @@ pub(crate) fn scan_evidence_operations(
     }
     (ops, false)
 }
+
+#[cfg(test)]
+#[path = "../../../tests/coverage_cases/evidence_scanner.rs"]
+mod coverage_evidence_scanner;

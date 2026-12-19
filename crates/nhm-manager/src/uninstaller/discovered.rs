@@ -148,3 +148,7 @@ pub fn uninstall_discovered_record(tool_root: &Path, record_id: &str) -> Result<
         save_install_registry_unlocked(tool_root, &full)
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/uninstaller_discovered.rs"]
+mod coverage_uninstaller_discovered;

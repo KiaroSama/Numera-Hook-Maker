@@ -241,16 +241,11 @@ pub fn set_verified_incident_recovery(
                     .to_owned(),
             );
         }
-        let pat = format!(
-            r"(?ms)^[ \t]*Test incident:[ \t]*{}[ \t]*\r?\n(.*?)(?=^[ \t]*(?:Test incident:|#{{1,6}}[ \t])|\z)",
-            regex::escape(incident_key)
+        let substantive = has_substantive_incident_section(
+            &get_note_text(&ledger.cwd),
+            incident_key,
+            MIN_NOTE_BYTES as usize,
         );
-        let substantive = Regex::new(&pat).ok().is_some_and(|re| {
-            re.captures_iter(&get_note_text(&ledger.cwd)).any(|c| {
-                c.get(1)
-                    .is_some_and(|m| m.as_str().trim().len() >= MIN_NOTE_BYTES as usize)
-            })
-        });
         if !substantive {
             return Err("Own tag: substantive recovery, not unrelated growth.".to_owned());
         }
@@ -430,3 +425,46 @@ pub fn test_historical_disposition(
         && val_str(&req.doc, "runId") == id
         && val_str(&req.doc, "receiptSha256") == val_str(pin, "receiptSha256")
 }
+
+fn is_markdown_heading_line(line: &str) -> bool {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    (1..=6).contains(&hashes)
+        && trimmed
+            .as_bytes()
+            .get(hashes)
+            .is_some_and(|&b| b == b' ' || b == b'\t')
+}
+
+fn has_substantive_incident_section(note_text: &str, incident_key: &str, min_bytes: usize) -> bool {
+    let mut in_section = false;
+    let mut body = String::new();
+    for line in note_text.lines() {
+        let trimmed_start = line.trim_start_matches([' ', '\t']);
+        if let Some(rest) = trimmed_start.strip_prefix("Test incident:") {
+            if in_section && body.trim().len() >= min_bytes {
+                return true;
+            }
+            body.clear();
+            in_section = rest.trim() == incident_key;
+            continue;
+        }
+        if in_section {
+            if is_markdown_heading_line(line) {
+                if body.trim().len() >= min_bytes {
+                    return true;
+                }
+                body.clear();
+                in_section = false;
+                continue;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    in_section && body.trim().len() >= min_bytes
+}
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/completion_recovery_unit.rs"]
+mod coverage_completion_recovery_unit;

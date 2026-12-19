@@ -509,3 +509,7 @@ pub fn get_cbm_server_command_from_client_config(
         .unwrap_or_default();
     Ok(Value::String(cmd))
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/cbm_config.rs"]
+mod coverage_cbm_config;

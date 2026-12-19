@@ -563,3 +563,7 @@ pub use opencode::{
     collect_bridge_handlers, collect_upstream_claude_handlers,
     translate_claude_results_to_opencode, translate_opencode_to_claude,
 };
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/bridge.rs"]
+mod coverage_bridge_tests;

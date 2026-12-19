@@ -44,6 +44,143 @@ static RE_TELEGRAM_PROMPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static RE_TELEGRAM_DEP: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)teloxide|telegraf|grammy|aiogram|python-telegram-bot|pyTelegramBotAPI|node-telegram-bot-api|Telegram\.Bot|telebot|BotCommandScopeChat|setMyCommands").ok()
 });
+static RE_INLINE_CODE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"`[^`\r\n]*`").ok());
+static RE_RTL_LITERAL_BARE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\b(?:RTL|RLM|RLI|PDI)\b").ok());
+static RE_RTL_LITERAL_ESCAPE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:U\+200F|U\+2067|U\+2069|\\u200f|\\u2067|\\u2069|&rlm;|\[(?:RLI|RLM|PDI|RTL)\]|\((?:RLI|RLM|PDI|RTL)\))",
+    )
+    .ok()
+});
+
+const RTL_RULE_DOC_PHRASES: &[&str] = &[
+    "never write literal",
+    "never print",
+    "never substitute hebrew",
+    "never emit literal",
+    "prefix rlm",
+    "persian lines:",
+    "hardened persian rtl",
+    "corrupted persian rtl",
+    "literal rtl",
+    "unicode uax #9",
+    "u+0590",
+    "0590–05ff",
+    "0590-05ff",
+    "rtl/rlm/rli",
+    "writing voice check",
+    "voice:",
+];
+
+fn has_persian_script(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF
+        )
+    })
+}
+
+fn is_rtl_rule_doc_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    RTL_RULE_DOC_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// Detects corrupted Persian RTL artifacts in human-readable Persian text/files:
+/// literal RTL marker tokens/escapes, stray Hebrew codepoints (`U+0590..=U+05FF`),
+/// and Unicode replacement chars (`U+FFFD`). Skips fenced code blocks, inline
+/// backticks, and explicit rule/hook documentation lines explaining the RTL rule.
+pub fn detect_corrupted_persian_rtl(text: &str) -> Vec<String> {
+    let doc_has_persian = has_persian_script(text);
+    if !doc_has_persian {
+        return Vec::new();
+    }
+    let mut in_fence = false;
+    let mut findings: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for (idx, raw_line) in text.lines().enumerate() {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || is_rtl_rule_doc_line(raw_line) {
+            continue;
+        }
+        let cleaned = RE_INLINE_CODE.as_ref().map_or_else(
+            || raw_line.to_owned(),
+            |re| re.replace_all(raw_line, " ").into_owned(),
+        );
+        let line_has_persian = has_persian_script(&cleaned);
+        let line_no = idx + 1;
+
+        if line_has_persian && let Some(re) = RE_RTL_LITERAL_BARE.as_ref() {
+            for m in re.find_iter(&cleaned) {
+                let tok = m.as_str();
+                if seen.insert(format!("lit:{tok}")) {
+                    findings.push(format!(
+                        "line {line_no}: literal RTL marker `{tok}` in Persian prose"
+                    ));
+                }
+            }
+        }
+        if let Some(re) = RE_RTL_LITERAL_ESCAPE.as_ref() {
+            for m in re.find_iter(&cleaned) {
+                let tok = m.as_str();
+                if seen.insert(format!("esc:{}", tok.to_ascii_lowercase())) {
+                    findings.push(format!(
+                        "line {line_no}: literal RTL escape `{tok}` in Persian text"
+                    ));
+                }
+            }
+        }
+        if line_has_persian {
+            if cleaned
+                .chars()
+                .any(|ch| ('\u{0590}'..='\u{05FF}').contains(&ch))
+                && seen.insert("hebrew".to_owned())
+            {
+                findings.push(format!(
+                    "line {line_no}: stray Hebrew character (U+0590-U+05FF) on Persian line"
+                ));
+            }
+            if cleaned.contains('\u{FFFD}') && seen.insert("fffd".to_owned()) {
+                findings.push(format!(
+                    "line {line_no}: Unicode replacement character (U+FFFD) on Persian line"
+                ));
+            }
+        }
+    }
+    findings
+}
+
+/// Reads up to `VOICE_READ_BYTES` of a prose file preserving code fences and
+/// inline backticks so RTL corruption checks skip code accurately.
+pub(super) fn read_prose_file_for_rtl_check(path: &Path) -> String {
+    let path_str = path.to_string_lossy();
+    if !RE_PROSE_FILE
+        .as_ref()
+        .is_some_and(|re| re.is_match(&path_str))
+        || !path.is_file()
+    {
+        return String::new();
+    }
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let mut buf = vec![0u8; VOICE_READ_BYTES];
+    let mut filled = 0usize;
+    while filled < VOICE_READ_BYTES {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => return String::new(),
+        }
+    }
+    String::from_utf8_lossy(&buf[..filled]).into_owned()
+}
 
 /// Port of `Format-VoiceKeys` (`hooks/Writing-Voice-Check/_voicefiles.ps1:87`).
 pub fn format_voice_keys(keys: &[&str]) -> String {

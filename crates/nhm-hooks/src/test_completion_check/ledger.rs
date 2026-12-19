@@ -562,3 +562,7 @@ impl CompletionLedger {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/completion_ledger_unit.rs"]
+mod coverage_completion_ledger_unit;

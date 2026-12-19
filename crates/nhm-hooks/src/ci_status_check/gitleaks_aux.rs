@@ -417,3 +417,7 @@ pub fn check_workflow_path_valid(path: &str) -> bool {
 pub fn hash_literal_sources(sources: &[String]) -> String {
     repo_identity_hash(&sources.join("\n"))
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_gitleaks_aux.rs"]
+mod coverage_ci_gitleaks_aux;

@@ -10,7 +10,7 @@ use crate::audit::ManagementAuditSession;
 use crate::wizard::create_hook::{
     ensure_sync_config_seeded, run_validate_config_flow, show_configured_profiles,
 };
-use crate::wizard::flows::{run_custom_hook_menu, run_uninstall_flow};
+use crate::wizard::flows::{StepOutcome, run_custom_hook_menu, run_uninstall_flow};
 use crate::wizard::presentation::{
     format_question_prompt, pause_if_interactive, read_answer, reset_question_number, show_banner,
     write_error_line, write_menu_line, write_menu_title, write_note_line,
@@ -100,7 +100,8 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
                 &opts.config_path,
                 opts.no_install,
                 &backup_stamp,
-            ),
+            )
+            .map(|_| ()),
             "2" => {
                 show_configured_profiles(&opts.config_path);
                 Ok(())
@@ -109,7 +110,8 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
                 run_validate_config_flow(&opts.config_path);
                 Ok(())
             }
-            "4" => run_uninstall_flow(reader, writer, &opts.tool_root, &backup_stamp),
+            "4" => run_uninstall_flow(reader, writer, &opts.tool_root, &backup_stamp)
+                .map(|_: StepOutcome| ()),
             "0" => {
                 write_note_line("Exiting.");
                 return 0;

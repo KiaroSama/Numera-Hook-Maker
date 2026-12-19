@@ -596,3 +596,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/evidence.rs"]
+mod coverage_evidence_tests;

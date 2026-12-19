@@ -449,3 +449,7 @@ fn inflate_block(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/pack_inflate.rs"]
+mod coverage_pack_inflate;

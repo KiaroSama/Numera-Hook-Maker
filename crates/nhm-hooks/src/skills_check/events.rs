@@ -19,10 +19,11 @@ use super::discovery_core::{self, DiscoveredSkill, SkillDiscoveryConfig, SkillIn
 use super::index_drift::{
     get_skill_catalogue_drift, get_skill_drift_lines, get_skill_rules_directory,
 };
-use super::matching_and_stop::match_prompt_skills;
+use super::matching_and_stop::{is_android_apk_re, match_prompt_skills};
 use super::stop_gate::{
-    get_skill_accounted, get_skill_closing_decision, get_skill_shortlist, get_skill_shortlist_path,
-    save_skill_accounted, save_skill_shortlist,
+    get_apk_re_pair_decision, get_skill_accounted, get_skill_closing_decision, get_skill_shortlist,
+    get_skill_shortlist_path, has_apk_re_session_marker, is_apk_re_pair_disabled,
+    mark_apk_re_session, save_skill_accounted, save_skill_shortlist,
 };
 use super::{
     HOOK_NAME, IMPORT_GUIDANCE, LocalSkillEntry, SKILL_ROUTING_LINES, SKILLS_REQUIREMENT,
@@ -71,8 +72,18 @@ pub(super) fn handle_closing(ctx: &ClosingCtx<'_>) -> HookOutput {
     let shortlist = get_skill_shortlist(&shortlist_path);
     let accounted = get_skill_accounted(&shortlist_path);
     let invoked = Regex::new(r#""name"[ \t]*:[ \t]*"Skill""#).is_ok_and(|r| r.is_match(&raw_tail));
-    let decision = get_skill_closing_decision(
+    let base_decision = get_skill_closing_decision(
         &ev.text, &raw_tail, &shortlist, &accounted, invoked, client_str,
+    );
+    let apk_re_active = has_apk_re_session_marker(state_dir, project_key, session_id)
+        || is_android_apk_re(&raw_tail);
+    let pair_disabled = is_apk_re_pair_disabled(input.cwd_str(), config);
+    let decision = get_apk_re_pair_decision(
+        base_decision,
+        &ev.text,
+        &raw_tail,
+        apk_re_active,
+        pair_disabled,
     );
     save_skill_accounted(&shortlist_path, &decision.answered);
     if decision.kind == "silent" {
@@ -211,11 +222,11 @@ pub(super) fn handle_prompt_submit(ctx: &PromptSubmitCtx<'_>) -> HookOutput {
             format!("SKILL POLICY CHECK ({client_str}): ::deep-debug; exact loadable SKILL.md key/exposure, no mutation."),
             "- EVERY bug/phase: WORKFLOWS.md Deep Debug/skill-policy-deep-debug.md FULL.".to_owned(),
             "- Ledger bugs/phases first; ::multi-agent: dispatching-parallel-agents, subagent-driven-development. Dedupe/acyclic, no nesting.".to_owned(),
-            "- audit-context-building: large/unfamiliar/security (Graphify); brainstorming: ambiguity; writing-plans: complex repair.".to_owned(),
+            "- Large/unfamiliar/security: Codebase-Memory-mcp/Graphify + SOFA (sofa:sofa); brainstorming: ambiguity; writing-plans: complex repair.".to_owned(),
             "- Bug: systematic-debugging/test-driven-development/verification-before-completion; runtime: DAP/debug-live.".to_owned(),
             "- Plan: executing-plans, test-driven-development, requesting-code-review, verification-before-completion.".to_owned(),
-            "- Security: differential-review/insecure-defaults/review/verification, semgrep/codeql, SARIF parser, fp-check, variant-analysis, supply-chain auditor, c-review, rust-review. Active needs ownership/consent/scope.".to_owned(),
-            "- property-based-testing: real round-trip/state/boundary invariant only, never usage padding.".to_owned(),
+            "- Security: security-audit-skill:security-audit FIRST, then semgrep/codeql/sarif-parsing, rust-review, claude-bughunter:*, reverse-skill:* (Android APK: apk-reverse:apk-reverse + rea:reverse-engineer-anything). Active needs ownership/consent/scope.".to_owned(),
+            "- UI/product review: product-engineer:* (ux-review, happy-path-audit, unhappy-paths, accessibility-audit, flow-test); JS/TS lint: oxlint-config:migrate-oxlint-config; perf/ports: fast-anything:*.".to_owned(),
             format!("- {ponytail_ref} ONCE; then safe cuts/targeted tests/final proof only."),
         ];
         if !not_visible.is_empty() {
@@ -235,6 +246,9 @@ pub(super) fn handle_prompt_submit(ctx: &PromptSubmitCtx<'_>) -> HookOutput {
         );
     }
 
+    if is_android_apk_re(prompt) {
+        mark_apk_re_session(state_dir, project_key, session_id);
+    }
     let (top_installed, top_library) = match_prompt_skills(prompt, by_name, index, installed_names);
     let offered_names: Vec<String> = top_installed.iter().map(|m| m.name.clone()).collect();
     save_skill_shortlist(
@@ -477,7 +491,7 @@ pub(super) fn handle_session_start(ctx: &SessionStartCtx<'_>) -> HookOutput {
         "native agents"
     };
     lines.push(format!(
-        "Agents: global-agent-rules.md FULL; {agent_surface}; Steering V105: 13 local model-pinned agents. Verify local roster."
+        "Agents: global-agent-rules.md FULL; {agent_surface}; Steering V107: 7 base agents, 41 plugin agents (ecc 33, impeccable 5, rust-review 3); 45 live plugins, 16 Desktop skills. Verify local roster."
     ));
 
     let mut drift_names: Vec<String> = index
@@ -547,3 +561,7 @@ pub(super) fn handle_session_start(ctx: &SessionStartCtx<'_>) -> HookOutput {
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/skills_advice.rs"]
 mod skills_advice;
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/skills_events_stop.rs"]
+mod coverage_events_stop;

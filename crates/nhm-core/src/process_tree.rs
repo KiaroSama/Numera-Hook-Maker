@@ -634,3 +634,7 @@ fn unix_test_process_gone(pid: u32, expected_created: Option<DateTime<Utc>>) -> 
     }
     false
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/process_tree.rs"]
+mod coverage_process_tree;

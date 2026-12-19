@@ -210,3 +210,7 @@ fn git_stdout(root: &str, args: &[&str]) -> Option<String> {
     }
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/cf_mod.rs"]
+mod coverage_cf_mod;

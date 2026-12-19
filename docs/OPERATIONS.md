@@ -29,6 +29,8 @@ Global install works the same way: `Numera Hook Maker install` with no `-TargetP
 `~/.claude/hooks/Numera-Hook-Maker/` + `~/.codex/hooks/Numera-Hook-Maker/` and registers in
 `~/.claude/settings.json` and `~/.codex/hooks.json`.
 
+Both the wizard and CLI support standalone 4-client selection: `1. All` (Claude + Codex + Antigravity + OpenCode, default), `2. Claude`, `3. Codex`, `4. Antigravity`, and `5. OpenCode`. Multi-select accepts comma-separated lists and hyphen ranges (such as `2,4` or `3-5`). Entering `0` (`back=0`) at any wizard step moves back strictly one step without discarding earlier completed inputs unnecessarily.
+
 ## The hook list: fixed menu numbering
 
 The "Available hooks" list uses **fixed numbers**, so the five management actions never move when
@@ -94,7 +96,7 @@ wizard's fleet update runs the apply path directly.
 A project root that still exists but is a symbolic link or junction to another folder (or sits
 under one) is the same physical project under a second name. The installer now always records the
 real folder, and the fleet run merges records an older installer left under the link: the dry run
-announces `ALIAS would merge N record(s): <link> -> <real>`, and `-Apply` reinstalls each client at
+announces `ALIAS would merge N record(s): <link> -> <real>`, and `--apply` reinstalls each client at
 the real root, drops the link record from the registry only (`Numera Hook Maker uninstall -ForgetAliasRecord`,
 which first proves a record at the real folder carries the same hook, profile and clients, and
 never touches a file), and repoints sync routes to the real root while keeping the link in the

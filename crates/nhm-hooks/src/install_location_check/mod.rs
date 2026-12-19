@@ -2,6 +2,7 @@
 
 pub mod cargo_policy;
 pub mod families;
+mod outside_guard;
 pub mod physical_path;
 pub mod recognizers;
 
@@ -126,7 +127,10 @@ pub fn get_install_advisories(
             &mut staged_exe,
             multi_binary_reason,
         ) {
-            let warning_id = if warn.key.starts_with("cargo-") {
+            let warning_id = if warn.key.starts_with("cargo-")
+                || warn.key.starts_with("outside-project-")
+                || warn.key.starts_with("apk-")
+            {
                 format!("{}|{}", warn.key, warn.message)
             } else {
                 warn.key

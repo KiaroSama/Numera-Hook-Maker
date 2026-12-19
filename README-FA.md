@@ -6,21 +6,21 @@
 
 ‏⁧**ابزار تک‌فایلیِ Rust برای ساخت، نصب، پل‌زدن و مدیریت هوک‌های عامل‌های کدنویسی در ویندوز و لینوکس.**⁩
 
-[![وضعیت CI روی شاخه اصلی](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](.github/workflows/ci.yml)
-[![اسکن اسرار Gitleaks در پوش‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](.github/workflows/gitleaks.yml)
-[![مجوز اختصاصی نرم‌افزار](https://img.shields.io/badge/license-Proprietary-2563eb?style=flat-square)](LICENSE)
+[![CI status](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml)
+[![CI coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/KiaroSama/Numera-Hook-Maker/badges/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
+[![مجوز اختصاصی نرم‌افزار](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![آخرین تگ Git](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![آخرین نسخه امضاشده](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
-[![۹۲ تست پاس‌شده](https://img.shields.io/badge/tests-92%20passing-65a30d?style=flat-square)](crates/nhm-cli/tests)
-[![ساخته‌شده با Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](rust-toolchain.toml)
-[![پشتیبانی از ویندوز و لینوکس ۶۴بیتی](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2?style=flat-square)](.github/workflows/release.yml)
-[![نصب باینری امضاشده و لانچر](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5?style=flat-square)](#شروع-کار)
-[![مرجع هوک‌ها](https://img.shields.io/badge/docs-Hook%20reference-0284c7?style=flat-square)](docs/HOOKS-FA.md)
+[![ساخته‌شده با Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](rust-toolchain.toml)
+[![پشتیبانی از ویندوز و لینوکس ۶۴بیتی](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2)](.github/workflows/release.yml)
+[![نصب باینری امضاشده و لانچر](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5)](#شروع-کار)
+[![مرجع هوک‌ها](https://img.shields.io/badge/docs-Hook%20reference-0284c7)](docs/HOOKS-FA.md)
 [![اندازه زنده مخزن](https://img.shields.io/github/repo-size/KiaroSama/Numera-Hook-Maker?style=flat-square&color=ca8a04)](https://github.com/KiaroSama/Numera-Hook-Maker)
-[![کلاینت‌های پشتیبانی‌شده](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309?style=flat-square)](docs/HOOKS-FA.md)
-[![۳۱ هوک آماده داخلی](https://img.shields.io/badge/hooks-31%20built--in-15803d?style=flat-square)](docs/HOOKS-FA.md)
-[![امضای Authenticode و RSA SHA-256](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-0d9488?style=flat-square)](docs/signing/publisher.json)
-[![حمایت مالی](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
+[![کلاینت‌های پشتیبانی‌شده](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309)](docs/HOOKS-FA.md)
+[![۳۱ هوک آماده داخلی](https://img.shields.io/badge/hooks-31%20built--in-15803d)](docs/HOOKS-FA.md)
+[![امضای Authenticode و RSA SHA-256](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-475569)](docs/signing/publisher.json)
+[![اسکن اسرار Gitleaks در پوش‌ها](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
+[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 ‏⁧[English](README.md) · [مرجع هوک‌ها](docs/HOOKS-FA.md) · [راهنمای مدیریت](docs/OPERATIONS-FA.md) · [تغییرات](CHANGELOG.md)⁩
 
@@ -43,7 +43,7 @@
 
 1. ‏⁧گزینهٔ `1` را برای ساخت یا نصب هوک و بعد `1` را برای «نصب هوک موجود» بزنید.⁩
 2. ‏⁧می‌توانید یک هوک، گزینهٔ `2` برای گروه همگام‌سازی یا گزینهٔ `1` برای نصب گروه و همهٔ ۳۱ هوک را انتخاب کنید؛ انتخاب با فهرست و بازه مانند `3-8,20` هم پشتیبانی می‌شود.⁩
-3. ‏⁧کلاینت مورد نظر (Claude Code، Codex CLI یا هر دو) و مسیر پروژه‌ها را وارد کنید. اگر هوک Claude روی پروژه‌ای نصب شود، پل‌های Antigravity (`.agents/hooks.json`) و OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) نیز خودکار ساخته می‌شوند.⁩
+3. ‏⁧کلاینت‌های هدف را از فهرست مستقل چهار کلاینت انتخاب کنید: `1. All` (پیش‌فرض)، `2. Claude`، `3. Codex`، `4. Antigravity` یا `5. OpenCode` (انتخاب چندتایی با `,` و بازه با `-` مانند `2,4` یا `3-5` هم کار می‌کند). در هر گام ویزارد، وارد کردن `0` (`back=0`) دقیقاً یک مرحله به عقب برمی‌گردد. اگر هوک Claude روی پروژه‌ای نصب شود، پل‌های Antigravity (`.agents/hooks.json`) و OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) نیز خودکار ساخته می‌شوند.⁩
 4. ‏⁧کلاینت را ببندید و دوباره باز کنید؛ در Codex با دستور `/hooks` فرمان ثبت‌شده را تایید کنید.⁩
 
 ## پل‌های خودکار Antigravity و OpenCode
@@ -57,7 +57,7 @@
 
 ## مدیریت موازی و بازآدرس‌دهی پروژه‌ها
 
-- ‏⁧**آپدیت موازی (`update-fleet`):** پیش‌فرض فقط وضعیت پروژه‌های ثبت‌شده را نشان می‌دهد؛ با `--apply` پروژه‌ها و پل‌های Antigravity و OpenCode به‌روزرسانی می‌شوند.⁩
+- ‏⁧**آپدیت موازی (`update-fleet`):** به‌صورت پیش‌فرض فقط پیش‌نمایش وضعیت پروژه‌های ثبت‌شده را نشان می‌دهد؛ با `--apply` رکوردهای کهنه و در انتظار و پل‌های Antigravity و OpenCode به‌روزرسانی می‌شوند (گزینهٔ `--config-path` مسیر کانفیگ سینک اختیاری را تعیین می‌کند).⁩
 - ‏⁧**اصلاح پروژه‌های تغییرنام‌یافته (`relocate`):** مسیرهای قدیمی را قبل از اعتبارسنجی بازنویسی می‌کند و انتخاب چندتایی را با کاما و خط تیره (`2,4` یا `3-6`) و مقدار پیش‌فرض `All` (با زدن Enter) می‌پذیرد.⁩
 
 ## بنچمارک مقایسه (PowerShell در برابر Rust)

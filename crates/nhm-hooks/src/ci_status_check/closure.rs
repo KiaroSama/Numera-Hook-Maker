@@ -294,3 +294,7 @@ pub fn test_ci_reviewed_closure(ctx: &mut CiRuntimeCtx, input: &ClosureCheck<'_>
     let _ = candidates;
     true
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_closure.rs"]
+mod coverage_ci_closure;

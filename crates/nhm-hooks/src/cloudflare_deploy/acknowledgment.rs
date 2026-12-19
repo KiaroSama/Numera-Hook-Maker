@@ -454,3 +454,7 @@ fn open_ack_log() -> Option<File> {
         .open(path)
         .ok()
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/cf_acknowledgment.rs"]
+mod coverage_cf_acknowledgment;

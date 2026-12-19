@@ -533,3 +533,7 @@ fn default_hookmaker_origin() -> String {
 fn default_status_scan_origin() -> String {
     "statusScan".to_owned()
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/registry_model.rs"]
+mod coverage_registry_model;

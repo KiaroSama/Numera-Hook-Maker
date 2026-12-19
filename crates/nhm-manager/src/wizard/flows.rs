@@ -25,6 +25,12 @@ use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    Back,
+    Done,
+}
+
 fn shipped_non_sync_hooks() -> Vec<&'static HookCatalogEntry> {
     let mut entries: Vec<&'static HookCatalogEntry> =
         HOOK_CATALOG.iter().filter(|e| !e.is_sync_engine).collect();
@@ -39,82 +45,100 @@ pub fn run_custom_hook_menu<R: BufRead, W: Write>(
     config_path: &Path,
     no_install: bool,
     backup_stamp: &str,
-) -> Result<(), &'static str> {
+) -> Result<StepOutcome, &'static str> {
     let shipped_count = shipped_non_sync_hooks().len();
     let update_index = shipped_count + 3;
-    write_phase_header("Create or Install a Hook", PhaseColor::Input, '=');
-    write_menu_title("Options:");
-    write_menu_line(
-        1,
-        "Install an existing hook",
-        "(sync group + hooks\\ - interactive)",
-    );
-    write_menu_line(2, "Create a new hook", "(guided templates)");
-    write_menu_line(
-        3,
-        "Install from config",
-        "(reads the hook's .env - no questions)",
-    );
-    write_menu_line(
-        4,
-        "Update installed hooks",
-        &format!("(same as item {update_index} in the hook list)"),
-    );
 
     loop {
-        let prompt = format_question_prompt("Select an option", Some("1-4"), Some("1"), false);
-        let choice = read_answer(reader, writer, &prompt)?;
+        write_phase_header("Create or Install a Hook", PhaseColor::Input, '=');
+        write_menu_title("Options:");
+        write_menu_line(
+            1,
+            "Install an existing hook",
+            "(sync group + hooks\\ - interactive)",
+        );
+        write_menu_line(2, "Create a new hook", "(guided templates)");
+        write_menu_line(
+            3,
+            "Install from config",
+            "(reads the hook's .env - no questions)",
+        );
+        write_menu_line(
+            4,
+            "Update installed hooks",
+            &format!("(same as item {update_index} in the hook list)"),
+        );
+
+        let choice = loop {
+            let prompt = format_question_prompt("Select an option", Some("1-4"), Some("1"), false);
+            let ans = read_answer(reader, writer, &prompt)?;
+            if matches!(ans.as_str(), "" | "0" | "1" | "2" | "3" | "4") {
+                break ans;
+            }
+            write_error_line("Enter 1, 2, 3, 4 or 0.");
+        };
+
         match choice.as_str() {
             "" | "1" => {
-                run_install_existing_hook(
+                if run_install_existing_hook(
                     reader,
                     writer,
                     tool_root,
                     config_path,
                     no_install,
                     backup_stamp,
-                )?;
-                return Ok(());
+                )? == StepOutcome::Done
+                {
+                    return Ok(StepOutcome::Done);
+                }
             }
             "2" => {
                 if no_install {
                     write_note_line("Dry run: custom hook creation would write a descriptor.");
-                } else if let Some(name) = run_create_custom_hook(reader, writer, tool_root)?
-                    && read_yes_no(reader, writer, "Install it into projects now?", true)?
-                {
-                    install_selected_hooks(
-                        reader,
-                        writer,
-                        tool_root,
-                        config_path,
-                        &[name],
-                        InstallPreferences {
-                            no_install: false,
-                            choose_events: false,
-                            shared: None,
-                        },
-                        backup_stamp,
-                    )?;
+                    return Ok(StepOutcome::Done);
                 }
-                return Ok(());
+                let Some(name) = run_create_custom_hook(reader, writer, tool_root)? else {
+                    continue;
+                };
+                if !read_yes_no(reader, writer, "Install it into projects now?", true)? {
+                    return Ok(StepOutcome::Done);
+                }
+                if install_selected_hooks(
+                    reader,
+                    writer,
+                    tool_root,
+                    config_path,
+                    &[name],
+                    InstallPreferences {
+                        no_install: false,
+                        choose_events: false,
+                        shared: None,
+                    },
+                    backup_stamp,
+                )? == StepOutcome::Done
+                {
+                    return Ok(StepOutcome::Done);
+                }
             }
             "3" => {
-                run_install_from_config(
+                if run_install_from_config(
                     reader,
                     writer,
                     tool_root,
                     config_path,
                     no_install,
                     backup_stamp,
-                )?;
-                return Ok(());
+                )? == StepOutcome::Done
+                {
+                    return Ok(StepOutcome::Done);
+                }
             }
             "4" => {
                 run_update_fleet_flow(tool_root, config_path);
-                return Ok(());
+                return Ok(StepOutcome::Done);
             }
-            "0" => return Ok(()),
-            _ => write_error_line("Enter 1, 2, 3, 4 or 0."),
+            "0" => return Ok(StepOutcome::Back),
+            _ => unreachable!(),
         }
     }
 }
@@ -126,7 +150,7 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
     config_path: &Path,
     no_install: bool,
     backup_stamp: &str,
-) -> Result<(), &'static str> {
+) -> Result<StepOutcome, &'static str> {
     let hooks = shipped_non_sync_hooks();
     let update_index = hooks.len() + 3;
     let status_index = update_index + 1;
@@ -214,11 +238,11 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
         );
         let raw = read_answer(reader, writer, &prompt)?;
         if raw == "0" {
-            return Ok(());
+            return Ok(StepOutcome::Back);
         }
         let effective = if raw.is_empty() { "2" } else { raw.as_str() };
         let parsed = match parse_menu_selection(effective, max_index) {
-            Ok(sel) if sel.is_cancel() => return Ok(()),
+            Ok(sel) if sel.is_cancel() => return Ok(StepOutcome::Back),
             Ok(sel) => sel.indices().to_vec(),
             Err(e) => {
                 write_error_line(&e);
@@ -238,16 +262,25 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
                 ));
                 continue;
             }
-            match parsed[0] {
-                x if x == update_index => run_update_fleet_flow(tool_root, config_path),
+            let outcome = match parsed[0] {
+                x if x == update_index => {
+                    run_update_fleet_flow(tool_root, config_path);
+                    StepOutcome::Done
+                }
                 x if x == status_index => run_status_scan_flow(reader, writer, tool_root)?,
                 x if x == uninstall_index => {
                     run_uninstall_flow(reader, writer, tool_root, backup_stamp)?
                 }
-                x if x == reset_index => run_reset_sync_groups(reader, writer, config_path)?,
+                x if x == reset_index => {
+                    run_reset_sync_groups(reader, writer, config_path)?;
+                    StepOutcome::Done
+                }
                 _ => run_fix_relocated_projects(reader, writer, tool_root, config_path)?,
+            };
+            if outcome == StepOutcome::Done {
+                return Ok(StepOutcome::Done);
             }
-            return Ok(());
+            continue;
         }
 
         let run_sync_group = parsed.contains(&1) || parsed.contains(&2);
@@ -283,14 +316,14 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
                 backup_stamp,
             )?
             else {
-                return Ok(());
+                continue;
             };
             Some(shared)
         } else {
             None
         };
         if !selected_hooks.is_empty() {
-            install_selected_hooks(
+            if install_selected_hooks(
                 reader,
                 writer,
                 tool_root,
@@ -302,9 +335,12 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
                     shared: shared.as_ref(),
                 },
                 backup_stamp,
-            )?;
+            )? == StepOutcome::Back
+            {
+                continue;
+            }
         }
-        return Ok(());
+        return Ok(StepOutcome::Done);
     }
 }
 
@@ -404,14 +440,40 @@ fn run_status_scan_flow<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     tool_root: &Path,
-) -> Result<(), &'static str> {
-    write_phase_header("Scan for Installed Hooks", PhaseColor::Input, '-');
-    let prompt = format_question_prompt("Folder to scan", None, None, false);
-    let root_input = read_answer(reader, writer, &prompt)?;
-    if root_input == "0" || root_input.is_empty() {
-        return Ok(());
-    }
-    let include_global = read_yes_no(reader, writer, "Include global user settings?", false)?;
+) -> Result<StepOutcome, &'static str> {
+    let mut step = 0usize;
+    let mut root_input = String::new();
+    let include_global = loop {
+        match step {
+            0 => {
+                write_phase_header("Scan for Installed Hooks", PhaseColor::Input, '-');
+                let prompt = format_question_prompt("Folder to scan", None, None, false);
+                let raw = read_answer(reader, writer, &prompt)?;
+                if raw == "0" || raw.is_empty() {
+                    return Ok(StepOutcome::Back);
+                }
+                root_input = raw;
+                step = 1;
+            }
+            _ => {
+                let prompt = format_question_prompt(
+                    "Include global user settings?",
+                    Some("y/n"),
+                    Some("n"),
+                    false,
+                );
+                let raw = read_answer(reader, writer, &prompt)?;
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    "0" => {
+                        step = 0;
+                    }
+                    "" | "n" | "no" => break false,
+                    "y" | "yes" => break true,
+                    _ => write_error_line("Answer y, n, or 0 to go back."),
+                }
+            }
+        }
+    };
     match run_hook_status_scan(&HookStatusScanRequest {
         scan_root: Path::new(&root_input).to_path_buf(),
         include_global,
@@ -423,7 +485,7 @@ fn run_status_scan_flow<R: BufRead, W: Write>(
         Ok(res) => write_ok_line(&res.summary_line),
         Err(e) => write_error_line(&e),
     }
-    Ok(())
+    Ok(StepOutcome::Done)
 }
 
 pub fn run_uninstall_flow<R: BufRead, W: Write>(
@@ -431,71 +493,83 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
     writer: &mut W,
     tool_root: &Path,
     backup_stamp: &str,
-) -> Result<(), &'static str> {
-    write_phase_header("Remove Hooks from a Project", PhaseColor::Input, '=');
-    let prompt = format_question_prompt("Project root path", Some("Enter=list all"), None, false);
-    let project_input = read_answer(reader, writer, &prompt)?;
-    if project_input == "0" {
-        return Ok(());
-    }
-
-    let reg = read_install_registry(tool_root);
-    let filter_canon = if project_input.is_empty() {
-        String::new()
-    } else {
-        fs::canonicalize(&project_input)
-            .unwrap_or_else(|_| Path::new(&project_input).to_path_buf())
-            .to_string_lossy()
-            .into_owned()
-    };
-
+) -> Result<StepOutcome, &'static str> {
+    let mut step = 0usize;
     let mut matching_ids: Vec<(String, String, bool)> = Vec::new();
-    for rec in &reg.installs {
-        let proj = match rec {
-            RegistryRecord::Managed(m) => &m.target_project_root,
-            RegistryRecord::Discovered(d) => &d.target_project_root,
-        };
-        if !filter_canon.is_empty()
-            && !proj.eq_ignore_ascii_case(&project_input)
-            && !proj.eq_ignore_ascii_case(&filter_canon)
-        {
-            continue;
-        }
-        let is_disc = rec.as_discovered().is_some();
-        let label = match rec {
-            RegistryRecord::Managed(m) => {
-                format!("{} [{}]", m.friendly_name, m.target_project_root)
-            }
-            RegistryRecord::Discovered(d) => {
-                format!(
-                    "{} [discovered: {}]",
-                    d.friendly_name, d.target_project_root
-                )
-            }
-        };
-        matching_ids.push((rec.id().to_owned(), label, is_disc));
-    }
-
-    if matching_ids.is_empty() {
-        write_note_line("No matching installed hooks found.");
-        return Ok(());
-    }
-    for (idx, (_, label, _)) in matching_ids.iter().enumerate() {
-        write_menu_line(idx + 1, label, "");
-    }
-
     let selected: Vec<usize> = loop {
-        let prompt = format_question_prompt(
-            "Select hook(s) to remove",
-            Some("e.g. 1,3 or 1-4"),
-            Some("All"),
-            false,
-        );
-        let raw = read_answer(reader, writer, &prompt)?;
-        match parse_menu_selection(&raw, matching_ids.len()) {
-            Ok(sel) if sel.is_cancel() => return Ok(()),
-            Ok(sel) => break sel.indices().to_vec(),
-            Err(e) => write_error_line(&e),
+        match step {
+            0 => {
+                write_phase_header("Remove Hooks from a Project", PhaseColor::Input, '=');
+                let prompt = format_question_prompt(
+                    "Project root path",
+                    Some("Enter=list all"),
+                    None,
+                    false,
+                );
+                let project_input = read_answer(reader, writer, &prompt)?;
+                if project_input == "0" {
+                    return Ok(StepOutcome::Back);
+                }
+                let reg = read_install_registry(tool_root);
+                let filter_canon = if project_input.is_empty() {
+                    String::new()
+                } else {
+                    fs::canonicalize(&project_input)
+                        .unwrap_or_else(|_| Path::new(&project_input).to_path_buf())
+                        .to_string_lossy()
+                        .into_owned()
+                };
+
+                matching_ids.clear();
+                for rec in &reg.installs {
+                    let proj = match rec {
+                        RegistryRecord::Managed(m) => &m.target_project_root,
+                        RegistryRecord::Discovered(d) => &d.target_project_root,
+                    };
+                    if !filter_canon.is_empty()
+                        && !proj.eq_ignore_ascii_case(&project_input)
+                        && !proj.eq_ignore_ascii_case(&filter_canon)
+                    {
+                        continue;
+                    }
+                    let is_disc = rec.as_discovered().is_some();
+                    let label = match rec {
+                        RegistryRecord::Managed(m) => {
+                            format!("{} [{}]", m.friendly_name, m.target_project_root)
+                        }
+                        RegistryRecord::Discovered(d) => {
+                            format!(
+                                "{} [discovered: {}]",
+                                d.friendly_name, d.target_project_root
+                            )
+                        }
+                    };
+                    matching_ids.push((rec.id().to_owned(), label, is_disc));
+                }
+
+                if matching_ids.is_empty() {
+                    write_note_line("No matching installed hooks found.");
+                    return Ok(StepOutcome::Done);
+                }
+                step = 1;
+            }
+            _ => {
+                for (idx, (_, label, _)) in matching_ids.iter().enumerate() {
+                    write_menu_line(idx + 1, label, "");
+                }
+                let prompt = format_question_prompt(
+                    "Select hook(s) to remove",
+                    Some("e.g. 1,3 or 1-4"),
+                    Some("All"),
+                    false,
+                );
+                let raw = read_answer(reader, writer, &prompt)?;
+                match parse_menu_selection(&raw, matching_ids.len()) {
+                    Ok(sel) if sel.is_cancel() => step = 0,
+                    Ok(sel) => break sel.indices().to_vec(),
+                    Err(e) => write_error_line(&e),
+                }
+            }
         }
     };
 
@@ -526,7 +600,7 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
             }
         }
     }
-    Ok(())
+    Ok(StepOutcome::Done)
 }
 
 #[cfg(test)]

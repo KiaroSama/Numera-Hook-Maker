@@ -288,3 +288,7 @@ fn parse_push_filter(text: &str) -> Option<PushFilter> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_paths_filter.rs"]
+mod coverage_ci_paths_filter;

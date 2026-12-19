@@ -1,3 +1,4 @@
+mod coverage_cli_entry;
 mod coverage_git_sync_dispatch;
 mod coverage_large_file;
 mod coverage_test_plan;

@@ -78,3 +78,7 @@ pub(crate) fn repair_client_bindings(
     };
     install_hook_for_repair(&req, &bindings)
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/installer_repair.rs"]
+mod coverage_installer_repair;

@@ -379,3 +379,7 @@ pub fn emit_ci_visibility_reminder(
         None
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_private_infra.rs"]
+mod coverage_ci_private_infra;

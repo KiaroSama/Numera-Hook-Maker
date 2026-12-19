@@ -1,6 +1,6 @@
 //! Interactive registration planning, sync-group setup, and config-based installation.
 
-use super::{prompt_clients, shipped_non_sync_hooks};
+use super::{StepOutcome, prompt_clients, shipped_non_sync_hooks};
 use crate::catalog::HOOK_CATALOG;
 use crate::installer::install::{InstallRequest, install_hook};
 use crate::results::OverallResult;
@@ -23,17 +23,41 @@ pub(super) fn run_sync_group_install<R: BufRead, W: Write>(
     no_install: bool,
     backup_stamp: &str,
 ) -> Result<Option<InstallTargets>, &'static str> {
-    write_phase_header("Create or Update a Sync Group", PhaseColor::Input, '-');
-    let prompt = format_question_prompt("Sync group name", None, None, false);
-    let group_name = read_answer(reader, writer, &prompt)?;
-    if group_name == "0" || group_name.is_empty() {
-        return Ok(None);
-    }
-    let Some(roots) = prompt_project_roots(reader, writer, 2)? else {
-        return Ok(None);
-    };
-    let Some(clients) = prompt_clients(reader, writer)? else {
-        return Ok(None);
+    let mut step = 0usize;
+    let mut group_name = String::new();
+    let mut roots: Vec<String> = Vec::new();
+    let clients: Vec<String> = loop {
+        match step {
+            0 => {
+                write_phase_header("Create or Update a Sync Group", PhaseColor::Input, '-');
+                let prompt = format_question_prompt("Sync group name", None, None, false);
+                let ans = read_answer(reader, writer, &prompt)?;
+                if ans == "0" {
+                    return Ok(None);
+                }
+                if ans.is_empty() {
+                    write_error_line("Enter a sync group name or '0' to go back.");
+                    continue;
+                }
+                group_name = ans;
+                step = 1;
+            }
+            1 => {
+                let Some(chosen_roots) = prompt_project_roots(reader, writer, 2)? else {
+                    step = 0;
+                    continue;
+                };
+                roots = chosen_roots;
+                step = 2;
+            }
+            _ => {
+                let Some(chosen_clients) = prompt_clients(reader, writer)? else {
+                    step = 1;
+                    continue;
+                };
+                break chosen_clients;
+            }
+        }
     };
     if no_install {
         write_note_line("Dry run (-NoInstall): sync group changes skipped.");
@@ -197,13 +221,26 @@ fn install_targets<R: BufRead, W: Write>(
     if let Some(targets) = shared {
         return Ok(Some(targets.clone()));
     }
-    let Some(clients) = prompt_clients(reader, writer)? else {
-        return Ok(None);
-    };
-    let Some(roots) = prompt_project_roots(reader, writer, 1)? else {
-        return Ok(None);
-    };
-    Ok(Some(InstallTargets { clients, roots }))
+    let mut step = 0usize;
+    let mut clients: Vec<String> = Vec::new();
+    loop {
+        match step {
+            0 => {
+                let Some(chosen) = prompt_clients(reader, writer)? else {
+                    return Ok(None);
+                };
+                clients = chosen;
+                step = 1;
+            }
+            _ => {
+                let Some(roots) = prompt_project_roots(reader, writer, 1)? else {
+                    step = 0;
+                    continue;
+                };
+                return Ok(Some(InstallTargets { clients, roots }));
+            }
+        }
+    }
 }
 
 fn prompt_install_events<R: BufRead, W: Write>(
@@ -219,7 +256,7 @@ fn prompt_install_events<R: BufRead, W: Write>(
         let choice = read_answer(
             reader,
             writer,
-            "Select events [1–5, default 1, 0 to cancel]: ",
+            "Select events [1–5, default 1, 0 to go back]: ",
         )?;
         let events = match choice.as_str() {
             "0" => return Ok(None),
@@ -248,7 +285,7 @@ fn prompt_install_events<R: BufRead, W: Write>(
                 }
             }
             _ => {
-                write_error_line("Enter 1 through 5, or 0 to cancel.");
+                write_error_line("Enter 1 through 5, or 0 to go back.");
                 continue;
             }
         };
@@ -264,7 +301,7 @@ pub(super) fn install_selected_hooks<R: BufRead, W: Write>(
     hooks: &[String],
     preferences: InstallPreferences<'_>,
     backup_stamp: &str,
-) -> Result<(), &'static str> {
+) -> Result<StepOutcome, &'static str> {
     let mut plans = Vec::new();
     let per_hook = if hooks.len() <= 1 || !preferences.choose_events {
         false
@@ -283,38 +320,72 @@ pub(super) fn install_selected_hooks<R: BufRead, W: Write>(
             let choice = read_answer(
                 reader,
                 writer,
-                "Batch setup [1/2, default 1, 0 to cancel]: ",
+                "Batch setup [1/2, default 1, 0 to go back]: ",
             )?;
             match choice.as_str() {
                 "" | "1" => break false,
                 "2" => break true,
-                "0" => return Ok(()),
+                "0" => return Ok(StepOutcome::Back),
                 _ => write_error_line("Select 1 or 2."),
             }
         }
     };
     if per_hook {
-        for name in hooks {
-            write_menu_title(name);
-            let Some(events) = prompt_install_events(reader, writer)? else {
-                return Ok(());
-            };
-            let Some(targets) = install_targets(reader, writer, preferences.shared)? else {
-                return Ok(());
-            };
-            plans.push((name, events, targets));
+        let mut idx = 0usize;
+        let mut step = 0usize;
+        let mut cur_events: Vec<String> = Vec::new();
+        while idx < hooks.len() {
+            let name = &hooks[idx];
+            match step {
+                0 => {
+                    write_menu_title(name);
+                    let Some(events) = prompt_install_events(reader, writer)? else {
+                        if idx == 0 {
+                            return Ok(StepOutcome::Back);
+                        }
+                        idx -= 1;
+                        plans.pop();
+                        step = 1;
+                        continue;
+                    };
+                    cur_events = events;
+                    step = 1;
+                }
+                _ => {
+                    let Some(targets) = install_targets(reader, writer, preferences.shared)? else {
+                        step = 0;
+                        continue;
+                    };
+                    plans.push((name, cur_events.clone(), targets));
+                    idx += 1;
+                    step = 0;
+                }
+            }
         }
     } else {
-        let events = if hooks.len() == 1 && preferences.choose_events {
-            let Some(events) = prompt_install_events(reader, writer)? else {
-                return Ok(());
-            };
-            events
-        } else {
-            Vec::new()
-        };
-        let Some(targets) = install_targets(reader, writer, preferences.shared)? else {
-            return Ok(());
+        let ask_events = hooks.len() == 1 && preferences.choose_events;
+        let mut step = if ask_events { 0usize } else { 1usize };
+        let mut events: Vec<String> = Vec::new();
+        let targets = loop {
+            match step {
+                0 => {
+                    let Some(ev) = prompt_install_events(reader, writer)? else {
+                        return Ok(StepOutcome::Back);
+                    };
+                    events = ev;
+                    step = 1;
+                }
+                _ => {
+                    let Some(t) = install_targets(reader, writer, preferences.shared)? else {
+                        if ask_events {
+                            step = 0;
+                            continue;
+                        }
+                        return Ok(StepOutcome::Back);
+                    };
+                    break t;
+                }
+            }
         };
         plans.extend(
             hooks
@@ -340,7 +411,7 @@ pub(super) fn install_selected_hooks<R: BufRead, W: Write>(
     if preferences.no_install
         || !read_yes_no(reader, writer, "Install these registrations now?", true)?
     {
-        return Ok(());
+        return Ok(StepOutcome::Done);
     }
 
     let mut ok_count = 0usize;
@@ -381,7 +452,7 @@ pub(super) fn install_selected_hooks<R: BufRead, W: Write>(
     write_phase_header("Install Summary", PhaseColor::Done, '-');
     write_field("Installed", &ok_count.to_string());
     write_field("Failed", &fail_count.to_string());
-    Ok(())
+    Ok(StepOutcome::Done)
 }
 
 pub(super) fn run_install_from_config<R: BufRead, W: Write>(
@@ -391,7 +462,7 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
     config_path: &Path,
     no_install: bool,
     backup_stamp: &str,
-) -> Result<(), &'static str> {
+) -> Result<StepOutcome, &'static str> {
     use crate::capability::resolve_logical_event;
     use crate::installer::settings::normalize_client_ids;
     use crate::path_canonical::{read_utf8_strict, resolve_real_directory_path};
@@ -403,29 +474,32 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
     for (idx, name) in names.iter().enumerate() {
         write_menu_line(idx + 1, name, "");
     }
-    let raw = read_answer(
-        reader,
-        writer,
-        &format_question_prompt("Select hook number", None, None, false),
-    )?;
-    if raw == "0" || raw.is_empty() {
-        return Ok(());
-    }
-    let Some(name) = raw
-        .parse::<usize>()
-        .ok()
-        .and_then(|i| i.checked_sub(1))
-        .and_then(|i| names.get(i))
-    else {
-        write_error_line("Hook index out of range.");
-        return Ok(());
+    let name = loop {
+        let raw = read_answer(
+            reader,
+            writer,
+            &format_question_prompt("Select hook number", None, None, false),
+        )?;
+        if raw == "0" || raw.is_empty() {
+            return Ok(StepOutcome::Back);
+        }
+        let Some(name) = raw
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| names.get(i))
+        else {
+            write_error_line("Hook index out of range.");
+            continue;
+        };
+        break name;
     };
     let env_path = tool_root.join("hooks").join(name).join(".env");
     let values = match read_utf8_strict(&env_path, 65_536) {
         Ok(v) => v,
         Err(e) => {
             write_error_line(&format!("Cannot read {}: {e}", env_path.display()));
-            return Ok(());
+            return Ok(StepOutcome::Back);
         }
     };
     let fields: std::collections::BTreeMap<_, _> = values
@@ -456,7 +530,7 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
             Ok(v) => v,
             Err(e) => {
                 write_error_line(&e);
-                return Ok(());
+                return Ok(StepOutcome::Back);
             }
         },
     };
@@ -475,7 +549,7 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
         || events.iter().any(|e| resolve_logical_event(e).is_none())
     {
         write_error_line("EVENTS contains an unsupported hook event.");
-        return Ok(());
+        return Ok(StepOutcome::Back);
     }
     let mut targets = Vec::new();
     for target in fields
@@ -490,7 +564,7 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
         let path = resolve_real_directory_path(target);
         if !Path::new(&path).is_dir() {
             write_error_line(&format!("Directory not found in TARGET_PROJECTS: {target}"));
-            return Ok(());
+            return Ok(StepOutcome::Back);
         }
         if !targets.contains(&path) {
             targets.push(path);
@@ -498,7 +572,7 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
     }
     if targets.is_empty() {
         write_error_line("TARGET_PROJECTS must contain semicolon-separated project directories.");
-        return Ok(());
+        return Ok(StepOutcome::Back);
     }
     write_field("config", &env_path.display().to_string());
     write_field("clients", &clients.join(", "));
@@ -521,7 +595,7 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
             true,
         )?
     {
-        return Ok(());
+        return Ok(StepOutcome::Done);
     }
     for target in targets {
         let r = install_hook(&InstallRequest {
@@ -547,5 +621,5 @@ pub(super) fn run_install_from_config<R: BufRead, W: Write>(
             ));
         }
     }
-    Ok(())
+    Ok(StepOutcome::Done)
 }

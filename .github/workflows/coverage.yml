@@ -75,6 +75,7 @@ jobs:
         env:
           REQUIRE_COVERAGE_TARGET: ${{ inputs.require_target || false }}
           COVERAGE_FLOOR_BPS: ${{ matrix.floor_bps }}
+          COVERAGE_SUMMARY_PATH: coverage-summary.json
         run: python -I .github/scripts/check_line_coverage.py coverage.json
 
       - name: Retain coverage report
@@ -85,3 +86,98 @@ jobs:
           path: coverage.json
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Retain coverage summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage-summary-${{ matrix.triple }}-${{ env.NUMERA_SOURCE_REVISION }}
+          path: coverage-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish-badge:
+    name: Publish live CI coverage badge
+    needs: line-coverage
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download Linux coverage summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-coverage-summary-x86_64-unknown-linux-gnu-${{ github.sha }}
+          path: ${{ runner.temp }}/cov-linux
+
+      - name: Download Windows coverage summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-coverage-summary-x86_64-pc-windows-msvc-${{ github.sha }}
+          path: ${{ runner.temp }}/cov-windows
+
+      - name: Compute min coverage and force-push badges branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          badge_dir="${RUNNER_TEMP}/badges-repo"
+          rm -rf "$badge_dir"
+          mkdir -p "$badge_dir"
+          python3 -I - "$RUNNER_TEMP/cov-linux/coverage-summary.json" "$RUNNER_TEMP/cov-windows/coverage-summary.json" "$badge_dir/coverage.json" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          def load_summary(path_str: str) -> dict:
+              data = json.loads(pathlib.Path(path_str).read_text(encoding="utf-8"))
+              covered = data["covered"]
+              total = data["total"]
+              percent = data["percent"]
+              if type(covered) is not int or type(total) is not int or total <= 0 or not (0 <= covered <= total):
+                  raise SystemExit(f"Invalid coverage counts in {path_str}")
+              if not isinstance(percent, (int, float)) or isinstance(percent, bool):
+                  raise SystemExit(f"Invalid coverage percent in {path_str}")
+              return data
+
+          linux = load_summary(sys.argv[1])
+          windows = load_summary(sys.argv[2])
+          linux_ratio = linux["covered"] / linux["total"]
+          windows_ratio = windows["covered"] / windows["total"]
+          chosen = linux if linux_ratio <= windows_ratio else windows
+          min_pct = min(float(linux["percent"]), float(windows["percent"]))
+          if 10 * chosen["covered"] > 9 * chosen["total"]:
+              color = "16a34a"
+          elif 20 * chosen["covered"] > 17 * chosen["total"]:
+              color = "0d9488"
+          else:
+              color = "d97706"
+          payload = {
+              "schemaVersion": 1,
+              "label": "CI coverage",
+              "message": f"{min_pct:.2f}%",
+              "color": color,
+          }
+          pathlib.Path(sys.argv[3]).write_text(
+              json.dumps(payload, separators=(",", ":")) + "\n",
+              encoding="utf-8",
+          )
+          print(f"Published badge payload: {json.dumps(payload)}")
+          PY
+          cd "$badge_dir"
+          git init --initial-branch=badges
+          git config user.name "Kiaro-Sama"
+          git config user.email "Kiaro.Sama.Dev@gmail.com"
+          git add coverage.json
+          GIT_AUTHOR_NAME="Kiaro-Sama" \
+          GIT_AUTHOR_EMAIL="Kiaro.Sama.Dev@gmail.com" \
+          GIT_COMMITTER_NAME="Kiaro-Sama" \
+          GIT_COMMITTER_EMAIL="Kiaro.Sama.Dev@gmail.com" \
+          git commit -m "chore: update CI coverage badge for ${GITHUB_SHA::7}"
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+            push --force "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/badges

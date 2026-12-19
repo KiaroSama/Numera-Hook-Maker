@@ -664,3 +664,7 @@ fn review_reason(classification: &str) -> &'static str {
         _ => "retain/report",
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/temp_cleanup.rs"]
+mod coverage_temp_cleanup;

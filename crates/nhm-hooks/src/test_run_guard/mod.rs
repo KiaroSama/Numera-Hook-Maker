@@ -489,3 +489,7 @@ fn handle_pre_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
     }
     deny_output(input, "advisory", message, client)
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/run_guard_coverage.rs"]
+mod coverage_run_guard;

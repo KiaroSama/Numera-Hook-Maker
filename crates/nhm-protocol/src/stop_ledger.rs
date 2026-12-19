@@ -703,3 +703,7 @@ pub fn get_stop_suppression_identity(hook_input: &Value) -> String {
         get_stop_event_id(hook_input)
     )
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/stop_ledger.rs"]
+mod coverage_stop_ledger_tests;

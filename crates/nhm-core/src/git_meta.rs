@@ -754,3 +754,7 @@ fn read_git_text(path: &Path) -> Option<String> {
     }
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/git_meta.rs"]
+mod coverage_git_meta;

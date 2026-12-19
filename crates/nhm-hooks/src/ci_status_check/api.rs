@@ -627,3 +627,7 @@ pub fn is_sha_hex(s: &str) -> bool {
 pub fn repo_identity_hash(text: &str) -> String {
     sha256_hex(text.as_bytes())
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_api.rs"]
+mod coverage_ci_api;

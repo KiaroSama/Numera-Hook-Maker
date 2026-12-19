@@ -453,8 +453,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         "- Discover suites dynamically; map every suite to CI; CPU!=hang (kill on bound/stall).".to_owned(),
         "- One final exact pushed-SHA hosted CI batch: public GitHub Actions (GitHub-hosted); private Linux sengi.run and Windows circleci.com. If a provider cannot run, ask the operator. Billing is not local approval.".to_owned(),
         "- Local CI, tests and builds (including debug/release Cargo) require explicit repository/task consent. Debug tests plus Clippy once left 24.16 GB in target/. Cache-free: cargo fmt --check, git diff --check. No bare cargo clean; use --workspace or -p, --dry-run first. ONE binary in <project>/bin/.".to_owned(),
+        "- CI coverage: >85% on code repos (honest measurement without padding or excluding core logic; non-code repos N/A).".to_owned(),
         "- Optimization needs before/after timings in .ai/TESTING_NOTES.md; bg needs PID+start + reaper.".to_owned(),
     ];
+    if let Some(cov_note) = inspect_ci_coverage_status(cwd) {
+        lines.push(format!("- {cov_note}"));
+    }
     if deep_debug {
         lines.push(String::new());
         lines.push("::deep-debug: regression/real fixture per defect; rerun failures; bounds, worker cap, no blind sleeps, cleanup, invariants, Ponytail once, UTF-8 logs, every Test-*.ps1 -> CI.".to_owned());
@@ -564,3 +568,135 @@ fn has_word_boundary_match(haystack: &str, needle: &str) -> bool {
         before_ok && after_ok
     })
 }
+
+fn inspect_ci_coverage_status(cwd: &str) -> Option<String> {
+    let root = Path::new(cwd);
+    let is_code_repo = [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+    ]
+    .iter()
+    .any(|f| root.join(f).is_file())
+        || root.join("src").is_dir()
+        || fs::read_dir(root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| {
+                        x.eq_ignore_ascii_case("sln") || x.eq_ignore_ascii_case("csproj")
+                    })
+            });
+    if !is_code_repo {
+        return None;
+    }
+    let wf_dir = root.join(".github").join("workflows");
+    if !wf_dir.is_dir() {
+        return Some(
+            "CI coverage: >85% check missing (.github/workflows not found on code repo)."
+                .to_owned(),
+        );
+    }
+    let re_cov = Regex::new(
+        r"(?i)\b(?:llvm-cov|tarpaulin|grcov|pytest-cov|cov-fail-under|coverage|c8|istanbul|jacoco|lcov|coverlet|dotcover)\b|--cov\b|-cover\b",
+    )
+    .ok()?;
+    let re_thresh = Regex::new(
+        r"(?i)(?:--fail-under(?:-lines)?|--cov-fail-under|fail-under|cov-threshold|coverage[_-]threshold)\s*[=:]\s*(\d{1,3}(?:\.\d+)?)",
+    )
+    .ok()?;
+
+    let mut saw_workflow = false;
+    let mut saw_coverage = false;
+    let mut low_threshold: Option<(String, f64)> = None;
+    for entry in fs::read_dir(&wf_dir).ok()?.flatten().take(20) {
+        let path = entry.path();
+        let is_yaml = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("yml") || x.eq_ignore_ascii_case("yaml"));
+        if !is_yaml || !path.is_file() {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > 65_536 {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        saw_workflow = true;
+        if re_cov.is_match(&text) {
+            saw_coverage = true;
+        }
+        if let Some(val) = re_thresh
+            .captures_iter(&text)
+            .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
+            .find(|&n| n < 85.0)
+        {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            low_threshold = Some((name, val));
+        }
+    }
+    if let Some((name, val)) = low_threshold {
+        return Some(format!(
+            "CI coverage: {name} threshold {val}% < 85% (raise to >85%)."
+        ));
+    }
+    if saw_workflow && !saw_coverage {
+        return Some(
+            "CI coverage: >85% missing from .github/workflows/*.yml (add real coverage reporting or mark non-code N/A)."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_missing_or_low_ci_coverage_thresholds_on_code_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname=\"demo\"\n").unwrap();
+        let wf_dir = dir.path().join(".github/workflows");
+        fs::create_dir_all(&wf_dir).unwrap();
+        fs::write(wf_dir.join("ci.yml"), "name: CI\nrun: cargo test\n").unwrap();
+        let missing = inspect_ci_coverage_status(&dir.path().to_string_lossy()).unwrap();
+        assert!(missing.contains(">85%"), "{missing}");
+
+        fs::write(
+            wf_dir.join("ci.yml"),
+            "run: cargo llvm-cov --fail-under-lines=70\n",
+        )
+        .unwrap();
+        let low = inspect_ci_coverage_status(&dir.path().to_string_lossy()).unwrap();
+        assert!(low.contains("70%") && low.contains("< 85%"), "{low}");
+
+        fs::write(
+            wf_dir.join("ci.yml"),
+            "run: cargo llvm-cov --fail-under-lines=86\n",
+        )
+        .unwrap();
+        assert!(inspect_ci_coverage_status(&dir.path().to_string_lossy()).is_none());
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/coverage_cases/plan_check.rs"]
+mod coverage_plan_check;

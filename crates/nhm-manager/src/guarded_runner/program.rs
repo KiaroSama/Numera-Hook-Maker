@@ -69,3 +69,7 @@ fn windows_path_lookup(program: &str) -> Option<PathBuf> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/guarded_program.rs"]
+mod coverage_guarded_program;

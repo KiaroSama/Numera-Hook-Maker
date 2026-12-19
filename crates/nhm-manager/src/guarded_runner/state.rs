@@ -149,3 +149,7 @@ pub fn build_active_marker_payload(result: &GuardedRunResult, owner_pid: u32) ->
         "startedUtc": result.started_utc,
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/guarded_state.rs"]
+mod coverage_guarded_state;

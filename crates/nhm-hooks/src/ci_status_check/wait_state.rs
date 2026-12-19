@@ -564,3 +564,7 @@ pub fn build_pending_watch_block(
     }
     silent_output(target.event_name, target.client)
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/ci_wait_state.rs"]
+mod coverage_ci_wait_state;

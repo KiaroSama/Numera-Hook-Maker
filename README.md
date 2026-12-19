@@ -6,21 +6,21 @@
 
 **Single-binary Rust tool to build, install, bridge, and manage agent hooks on Windows and Linux.**
 
-[![CI workflow status on main](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](.github/workflows/ci.yml)
-[![Gitleaks secret scan status on pushes](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](.github/workflows/gitleaks.yml)
-[![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb?style=flat-square)](LICENSE)
+[![CI status](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml)
+[![CI coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/KiaroSama/Numera-Hook-Maker/badges/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
+[![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![Latest signed release](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
-[![Test suite 92 passing](https://img.shields.io/badge/tests-92%20passing-65a30d?style=flat-square)](crates/nhm-cli/tests)
-[![Built with Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](rust-toolchain.toml)
-[![64-bit Windows and Linux platforms](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2?style=flat-square)](.github/workflows/release.yml)
-[![Install signed binary or launcher](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5?style=flat-square)](#quick-start)
-[![Hook reference documentation](https://img.shields.io/badge/docs-Hook%20reference-0284c7?style=flat-square)](docs/HOOKS.md)
+[![Built with Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](rust-toolchain.toml)
+[![64-bit Windows and Linux platforms](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2)](.github/workflows/release.yml)
+[![Install signed binary or launcher](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5)](#quick-start)
+[![Hook reference documentation](https://img.shields.io/badge/docs-Hook%20reference-0284c7)](docs/HOOKS.md)
 [![Live repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Hook-Maker?style=flat-square&color=ca8a04)](https://github.com/KiaroSama/Numera-Hook-Maker)
-[![Supported AI coding clients](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309?style=flat-square)](docs/HOOKS.md)
-[![31 built-in hooks](https://img.shields.io/badge/hooks-31%20built--in-15803d?style=flat-square)](docs/HOOKS.md)
-[![Authenticode and RSA SHA-256 release signing](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-0d9488?style=flat-square)](docs/signing/publisher.json)
-[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
+[![Supported AI coding clients](https://img.shields.io/badge/clients-Claude%20%7C%20Codex%20%7C%20Antigravity%20%7C%20OpenCode-b45309)](docs/HOOKS.md)
+[![31 built-in hooks](https://img.shields.io/badge/hooks-31%20built--in-15803d)](docs/HOOKS.md)
+[![Authenticode and RSA SHA-256 release signing](https://img.shields.io/badge/signing-Authenticode%20%2B%20SHA--256-475569)](docs/signing/publisher.json)
+[![Gitleaks secret scan status on pushes](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
+[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
 
 [Hook reference](docs/HOOKS.md) · [Operator guide](docs/OPERATIONS.md) · [Changelog](CHANGELOG.md) · [راهنمای فارسی](README-FA.md)
 
@@ -43,7 +43,7 @@ Both launchers check for `bin/Numera Hook Maker(.exe)` and forward straight to i
 
 1. Choose `1` (**Create or install a hook**), then `1` (**Install an existing hook**).
 2. Pick a single hook, `2` for a sync group, or `1` for the sync group plus all built-in hooks. Ranges and lists such as `3-8,20` work too.
-3. Choose Claude Code, Codex CLI, or both. When a project has Claude hooks active, Numera Hook Maker automatically adds the upstream Antigravity (`.agents/hooks.json`) and OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) bridges so all four clients share the same hook rules with zero double runs.
+3. Pick target clients from the standalone 4-client selector: `1. All` (default), `2. Claude`, `3. Codex`, `4. Antigravity`, or `5. OpenCode` (comma lists and ranges such as `2,4` or `3-5` work too). Enter `0` (`back=0`) at any wizard step to go back strictly one step. When a project has Claude hooks active, Numera Hook Maker automatically adds the upstream Antigravity (`.agents/hooks.json`) and OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) bridges so all four clients share the same hook rules with zero double runs.
 4. Restart the client. In Codex, approve the registered command in `/hooks` before first use.
 
 ## Antigravity & OpenCode upstream bridges
@@ -65,7 +65,7 @@ All wizard actions also run directly from the single binary (or via `.\run.ps1 <
 | `hook <Name> [--client claude\|codex]` | Run one of the 31 built-in hooks directly on hook JSON stdin |
 | `bridge antigravity\|opencode` | Upstream event translator for Antigravity / OpenCode |
 | `install` / `uninstall` / `repair` | Scriptable project or global installation management |
-| `update-fleet` | Read-only fleet preview; add `--apply` for parallel updates and bridge sync |
+| `update-fleet` | Read-only fleet preview; add `--apply` for parallel updates and bridge sync (`--config-path` sets optional sync config) |
 | `relocate` | Rebase moved/renamed projects with comma/range/default-All selection (`2,4`, `3-6`, `All`) |
 | `status` | Iterative read-only scanner for installed and third-party hooks |
 | `validate-config` | Validate `sync-hooks.json` schema and routes |
