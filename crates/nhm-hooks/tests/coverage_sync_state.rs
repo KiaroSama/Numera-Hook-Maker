@@ -97,7 +97,12 @@ fn push_advice_uses_tracked_changes_and_identity_report_hides_addresses() {
         get_git_workflow_reminder(&input)
     };
     fs::write(root.path().join("scratch.txt"), "untracked").unwrap();
-    assert!(reminder("git push").is_empty());
+    let clean_push = reminder("git push");
+    assert!(
+        clean_push.contains("Snyk") && clean_push.contains("Semgrep"),
+        "{clean_push}"
+    );
+    assert!(!clean_push.contains("uncommitted change"), "{clean_push}");
     fs::write(file, "second").unwrap();
     assert!(reminder("git status && git push").contains("1 uncommitted change"));
     assert!(reminder("git switch -c fixture").contains("advisory default branch"));
