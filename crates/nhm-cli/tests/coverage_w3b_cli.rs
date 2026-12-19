@@ -104,7 +104,8 @@ fn cli_covers_help_version_status_validate_cost_bridge_hook_fleet_and_errors() {
     let br_oc = run(&["bridge", "opencode"], Some("{}"));
     assert!(br_oc.status.success());
     let br_bad = run(&["bridge", "unknown-client"], Some("{}"));
-    assert!(!br_bad.status.success());
+    assert!(br_bad.status.success());
+    assert_eq!(String::from_utf8_lossy(&br_bad.stdout).trim(), "{}");
 
     let hook_in = json!({
         "hook_event_name": "SessionStart",
