@@ -97,17 +97,17 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let config = read_hook_env_for(HOOK_NAME);
     let line_threshold = parse_env_usize(&config, "LINE_THRESHOLD", 50, 100_000, 800);
 
-    let headline = format!(
-        "FILE SIZE: HARD CEILING {line_threshold} lines/source file; enforce before writing."
-    );
-    let bullet1 = format!(
-        "- Count first: >={} lines CLOSED to new code; cohesive module/wired imports.",
-        line_threshold - 100
-    );
-    let bullet2 = format!("- Extract instead of exceeding {line_threshold}.");
-
     let mut pre_task_guidance: Option<HookOutput> = None;
     if !is_stop {
+        let headline = format!(
+            "FILE SIZE: HARD CEILING {line_threshold} lines/source file; enforce before writing."
+        );
+        // The validated ceiling can be below the 100-line reminder margin.
+        let reminder_threshold = line_threshold as i64 - 100;
+        let bullet1 = format!(
+            "- Count first: >={reminder_threshold} lines CLOSED to new code; cohesive module/wired imports."
+        );
+        let bullet2 = format!("- Extract instead of exceeding {line_threshold}.");
         let mut lines = vec![headline, bullet1, bullet2];
         if event_name != "UserPromptSubmit" {
             lines.push(

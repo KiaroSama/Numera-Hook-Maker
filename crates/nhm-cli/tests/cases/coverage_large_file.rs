@@ -100,3 +100,56 @@ fn bounded_scan_reports_incomplete_without_raising_a_false_overflow() {
     );
     assert!(!stop.stdout.contains("unseen.rs"), "{}", stop.stdout);
 }
+
+#[test]
+fn reminder_preserves_signed_margin_for_supported_thresholds() {
+    for (threshold, expected) in [(Some(50), -50), (Some(99), -1), (Some(100), 0), (None, 700)] {
+        let env = IsolatedEnv::new();
+        let settings = threshold.map_or_else(String::new, |n| format!("LINE_THRESHOLD={n}\n"));
+        config(&env, &settings);
+        let ceiling = threshold.unwrap_or(800);
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            let output = run(&env, event);
+            assert_eq!(
+                output.code, 0,
+                "threshold {ceiling}, {event}: {}",
+                output.stderr
+            );
+            let response = output.stdout_json().expect("hook reminder JSON");
+            let context = response["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .expect("hook reminder");
+            assert!(
+                context.contains(&format!("HARD CEILING {ceiling} lines/source file")),
+                "{context}"
+            );
+            assert!(
+                context.contains(&format!(">={expected} lines CLOSED")),
+                "{context}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stop_observes_the_configured_low_ceiling() {
+    let env = IsolatedEnv::new();
+    config(&env, "LINE_THRESHOLD=50\n");
+    source(&env, "example.rs", 50);
+
+    let start = run(&env, "SessionStart");
+    assert_eq!(start.code, 0, "{}", start.stderr);
+    let at_ceiling = run(&env, "Stop");
+    assert_eq!(at_ceiling.code, 0, "{}", at_ceiling.stderr);
+    assert!(at_ceiling.stdout.trim().is_empty(), "{}", at_ceiling.stdout);
+
+    source(&env, "example.rs", 51);
+    let above_ceiling = run(&env, "Stop");
+    assert_eq!(above_ceiling.code, 0, "{}", above_ceiling.stderr);
+    let response = above_ceiling.stdout_json().expect("hook warning JSON");
+    let warning = response["systemMessage"].as_str().expect("stop warning");
+    assert!(
+        warning.contains("example.rs (51 lines now, 50 at session start)"),
+        "{warning}"
+    );
+}
