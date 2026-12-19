@@ -184,10 +184,11 @@ pub(super) fn unwrap_user_request_tags(raw: &str) -> &str {
     const OPEN: &str = "<USER_REQUEST>";
     const CLOSE: &str = "</USER_REQUEST>";
     let trimmed = raw.trim();
-    if let Some(after_open) = trimmed.strip_prefix(OPEN)
-        && let Some(end_idx) = after_open.find(CLOSE)
-    {
-        return after_open[..end_idx].trim_matches(|c| c == '\r' || c == '\n');
+    if let Some(open_idx) = trimmed.find(OPEN) {
+        let after_open = &trimmed[open_idx + OPEN.len()..];
+        if let Some(end_idx) = after_open.find(CLOSE) {
+            return after_open[..end_idx].trim_matches(|c| c == '\r' || c == '\n');
+        }
     }
     raw
 }

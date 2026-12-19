@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1] - 2026-12-20
+
+### Fixed
+- **Test-Run-Guard `::allow-local-ci` consent parsing (`local_consent.rs`, `bridge/mod.rs`):** accept `::allow-local-ci` on its own line inside multi-line prompts alongside follow-up text, single- or double-quoted paths, case-insensitive scopes (`ALL`/`all`), and trailing `@[...]` attachments; match Windows drive letters case-insensitively, canonical/symlinked roots, and repo subdirectories while still rejecting drive/filesystem roots and mid-sentence prose; route Antigravity and OpenCode transcript records through the `USER_INPUT`/`user` consent path and unwrap `<USER_REQUEST>` even after leading `<CONTEXT_SUMMARY>` blocks; support multi-part Claude text content arrays without annotations.
+- **Test-Run-Guard `cd` scoping & guarded targeted checks (`local_build.rs`):** keep `scoped = true` when `cd`/`pushd`/`Set-Location` stays inside the active project root (preserving `::allow-local-ci` for `cd "<same-project>"; cargo run` while still rejecting external `cd`), and unwrap `run-tests-guarded --file-path ... --arguments-json ...` so V109-allowed targeted `cargo test`, `cargo clippy`, and fast non-Rust checks are no longer blocked by the wrapper.
+- **Large-File-Check low ceilings (PR #43, `#42`):** compute the pre-task reminder margin as signed `i64` so configured `LINE_THRESHOLD` values in `50..99` never underflow.
+
 ## [2.1.0] - 2026-12-20
 
 ### Added

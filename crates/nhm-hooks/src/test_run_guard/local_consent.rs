@@ -3,13 +3,14 @@
 //! Only the latest non-tool user transcript turn bound to the active task's `promptFingerprint`
 //! can authorize `::allow-local-ci "<abs-root>" test|build|ci`.
 
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::LazyLock;
 
 use nhm_core::json_io::field;
-use nhm_core::paths::normalize_path;
+use nhm_core::paths::{is_path_inside, normalize_path, resolve_real_directory_path};
 use nhm_protocol::client::HookInput;
 use nhm_protocol::scope::is_reparse_or_symlink;
 use nhm_protocol::task_identity::{
@@ -21,19 +22,105 @@ use serde_json::Value;
 const CONSENT_TAIL_MAX_BYTES: u64 = 2_097_152;
 
 static RE_ALLOW_LOCAL_CI: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"^::allow-local-ci "([^"\r\n]+)" (test|build|ci|all)\r?\n?$"#).ok()
+    Regex::new(r#"(?i)^::allow-local-ci[ \t]+["']([^"'\r\n]+)["'][ \t]+(test|build|ci|all)(?:[ \t]*$|[ \t]*@\[)"#).ok()
 });
 
 fn unwrap_antigravity_user_request(content: &str) -> &str {
     const OPEN: &str = "<USER_REQUEST>";
     const CLOSE: &str = "</USER_REQUEST>";
     let trimmed = content.trim();
-    if let Some(after_open) = trimmed.strip_prefix(OPEN)
-        && let Some(end_idx) = after_open.find(CLOSE)
-    {
-        return after_open[..end_idx].trim_matches(|c| c == '\r' || c == '\n');
+    if let Some(open_idx) = trimmed.find(OPEN) {
+        let after_open = &trimmed[open_idx + OPEN.len()..];
+        if let Some(end_idx) = after_open.find(CLOSE) {
+            return after_open[..end_idx].trim_matches(|c| c == '\r' || c == '\n');
+        }
     }
     content
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+fn strings_path_eq(a: &str, b: &str) -> bool {
+    if cfg!(windows) || (is_windows_drive_path(a) && is_windows_drive_path(b)) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn paths_equivalent(a: &str, b: &str) -> bool {
+    let norm_a = normalize_path(a);
+    let norm_b = normalize_path(b);
+    if norm_a.is_empty() || norm_b.is_empty() {
+        return false;
+    }
+    if strings_path_eq(&norm_a, &norm_b) {
+        return true;
+    }
+    let real_a = resolve_real_directory_path(&norm_a);
+    let real_b = resolve_real_directory_path(&norm_b);
+    !real_a.is_empty() && !real_b.is_empty() && strings_path_eq(&real_a, &real_b)
+}
+
+fn is_filesystem_root(path: &str) -> bool {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() {
+        return true;
+    }
+    let b = trimmed.as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+fn consent_root_matches(consented_root: &str, project_root: &str) -> bool {
+    let trimmed = consented_root.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let is_abs = Path::new(trimmed).is_absolute() || is_windows_drive_path(trimmed);
+    if !is_abs {
+        return false;
+    }
+    let norm_c = normalize_path(trimmed);
+    let norm_p = normalize_path(project_root);
+    if norm_c.is_empty() || norm_p.is_empty() || is_filesystem_root(&norm_c) {
+        return false;
+    }
+    if paths_equivalent(&norm_c, &norm_p) || is_path_inside(&norm_p, &norm_c) {
+        return true;
+    }
+    let real_c = resolve_real_directory_path(&norm_c);
+    let real_p = resolve_real_directory_path(&norm_p);
+    !real_c.is_empty()
+        && !real_p.is_empty()
+        && !is_filesystem_root(&real_c)
+        && is_path_inside(&real_p, &real_c)
+}
+
+fn extract_consent_for_root(extracted: &str, project_root: &str) -> String {
+    let Some(re) = RE_ALLOW_LOCAL_CI.as_ref() else {
+        return String::new();
+    };
+    let mut best = String::new();
+    for line in extracted.lines() {
+        let Some(caps) = re.captures(line.trim()) else {
+            continue;
+        };
+        if !consent_root_matches(&caps[1], project_root) {
+            continue;
+        }
+        let op = caps[2].to_ascii_lowercase();
+        let normalized = if op == "all" { "ci" } else { op.as_str() };
+        if normalized == "ci" {
+            return "ci".to_owned();
+        }
+        if best.is_empty() {
+            best = normalized.to_owned();
+        }
+    }
+    best
 }
 
 /// Validates V106 task-scoped and repository-scoped `::allow-local-ci "<abs-root>" test|build|ci`
@@ -117,7 +204,7 @@ pub fn get_local_ci_consent(hook_input: Option<&HookInput>, project_root: &str) 
             .and_then(Value::as_str)
             .unwrap_or("");
         let mut agy_prompt: Option<&str> = None;
-        let text_val = if scope.client == "claude" {
+        let text_val = if scope.client != "codex" {
             if kind == "USER_INPUT" {
                 let src = field(Some(&record), "source")
                     .and_then(Value::as_str)
@@ -159,7 +246,8 @@ pub fn get_local_ci_consent(hook_input: Option<&HookInput>, project_root: &str) 
                     || field(Some(&record), "sourceToolAssistantUUID").is_some()
                     || role != "user"
                     || rec_session != scope.session
-                    || !normalize_path(rec_cwd).eq_ignore_ascii_case(&norm_root)
+                    || !(paths_equivalent(rec_cwd, &norm_root)
+                        || is_path_inside(&norm_root, &normalize_path(rec_cwd)))
                 {
                     return String::new();
                 }
@@ -174,46 +262,36 @@ pub fn get_local_ci_consent(hook_input: Option<&HookInput>, project_root: &str) 
             field(payload, "message")
         };
 
-        let extracted = if let Some(p) = agy_prompt {
-            p
+        let extracted: Cow<'_, str> = if let Some(p) = agy_prompt {
+            Cow::Borrowed(p)
         } else {
             match text_val {
-                Some(Value::String(s)) => s.as_str(),
-                Some(Value::Array(parts)) if parts.len() == 1 => {
-                    let p0 = &parts[0];
-                    if field(Some(p0), "type").and_then(Value::as_str) != Some("text")
-                        || field(Some(p0), "annotations").is_some()
-                    {
+                Some(Value::String(s)) => Cow::Borrowed(s.as_str()),
+                Some(Value::Array(parts)) if !parts.is_empty() => {
+                    let mut collected = Vec::new();
+                    for part in parts {
+                        if field(Some(part), "annotations").is_some() {
+                            return String::new();
+                        }
+                        if field(Some(part), "type").and_then(Value::as_str) == Some("text")
+                            && let Some(s) = field(Some(part), "text").and_then(Value::as_str)
+                        {
+                            collected.push(s);
+                        }
+                    }
+                    if collected.is_empty() {
                         return String::new();
                     }
-                    let Some(s) = field(Some(p0), "text").and_then(Value::as_str) else {
-                        return String::new();
-                    };
-                    s
+                    Cow::Owned(collected.join("\n"))
                 }
                 _ => return String::new(),
             }
         };
 
-        if get_task_prompt_fingerprint(extracted) != task.prompt_fingerprint {
+        if get_task_prompt_fingerprint(&extracted) != task.prompt_fingerprint {
             return String::new();
         }
-        if let Some(caps) = RE_ALLOW_LOCAL_CI
-            .as_ref()
-            .and_then(|re| re.captures(extracted))
-        {
-            let consented_root = &caps[1];
-            if Path::new(consented_root).is_absolute()
-                && normalize_path(consented_root).eq_ignore_ascii_case(&norm_root)
-            {
-                return if &caps[2] == "all" {
-                    "ci".to_owned()
-                } else {
-                    caps[2].to_owned()
-                };
-            }
-        }
-        return String::new();
+        return extract_consent_for_root(&extracted, project_root);
     }
 
     String::new()

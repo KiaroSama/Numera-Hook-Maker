@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
 
+use nhm_core::paths::normalize_path;
 use nhm_core::tokens::tokenize_command;
 use nhm_hooks::git_sync_check::extras::get_git_workflow_reminder;
 use nhm_hooks::install_location_check::cargo_policy::get_segment_policy_warnings;
@@ -10,6 +11,8 @@ use nhm_hooks::test_run_guard::local_build::{
     get_local_ci_operation, get_local_heavy_build_finding,
 };
 use nhm_protocol::client::{ClientId, HookInput};
+use nhm_protocol::client_override::push_hook_client_override;
+use nhm_protocol::task_identity::{get_task_prompt_fingerprint, get_task_scope};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -164,4 +167,87 @@ fn v109_git_push_and_mcp_triggers_surface_snyk_semgrep_and_reverse_skill() {
         "msg={}",
         re_out.message
     );
+}
+
+#[test]
+fn v211_cd_same_root_preserves_consent_and_outside_cd_blocks() {
+    let dir = tempdir().unwrap();
+    let root = normalize_path(&dir.path().to_string_lossy());
+    let sub = dir.path().join("crates/app");
+    fs::create_dir_all(&sub).unwrap();
+    let tx = dir.path().join("tx-v211.jsonl");
+    let _cg = push_hook_client_override(Some(ClientId::Claude));
+    let prompt = format!("::allow-local-ci \"{root}\" all\nWhy does cargo run fail?");
+    fs::write(
+        &tx,
+        format!(
+            "{}\n",
+            json!({
+                "type": "user",
+                "sessionId": "v211-cd-test",
+                "cwd": root,
+                "message": {"role": "user", "content": prompt}
+            })
+        ),
+    )
+    .unwrap();
+    let inp = HookInput::from_value(json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": "v211-cd-test",
+        "cwd": root,
+        "transcript_path": tx.to_string_lossy(),
+    }))
+    .unwrap();
+    let scope_val = inp.to_value();
+    let scope = get_task_scope(Some(&scope_val)).expect("task scope");
+    let task_path = std::path::PathBuf::from(&scope.path);
+    fs::create_dir_all(task_path.parent().unwrap()).unwrap();
+    fs::write(
+        &task_path,
+        json!({
+            "schema": 2,
+            "sessionId": "v211-cd-test",
+            "client": "claude",
+            "taskId": "task-v211",
+            "dispatchId": "",
+            "promptFingerprint": get_task_prompt_fingerprint(&prompt),
+            "phase": "working",
+            "blockFingerprints": [],
+            "turnIds": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let same_cd = tokenize_command(&format!("cd \"{root}\"; cargo run"));
+    assert!(
+        get_local_heavy_build_finding(&same_cd, &root, Some(&inp), false, &[]).is_none(),
+        "expected same-root cd + cargo run to be allowed with consent"
+    );
+    let sub_cd = tokenize_command("cd crates/app && cargo run");
+    assert!(
+        get_local_heavy_build_finding(&sub_cd, &root, Some(&inp), false, &[]).is_none(),
+        "expected subdir cd + cargo run to be allowed with consent"
+    );
+    let outside_cd = tokenize_command("cd \"/other/repo\"; cargo run");
+    assert!(
+        get_local_heavy_build_finding(&outside_cd, &root, Some(&inp), false, &[]).is_some(),
+        "expected outside-root cd + cargo run to stay blocked"
+    );
+
+    let guarded_targeted = tokenize_command(
+        r#""Numera Hook Maker.exe" run-tests-guarded --file-path "cargo" --arguments-json '["test","-p","nhm-hooks","--lib"]'"#,
+    );
+    assert!(
+        get_local_heavy_build_finding(&guarded_targeted, &root, None, false, &[]).is_none(),
+        "expected guarded targeted cargo test to be allowed without consent"
+    );
+    let guarded_full = tokenize_command(
+        r#""Numera Hook Maker.exe" run-tests-guarded --file-path "cargo" --arguments-json '["test","--workspace"]'"#,
+    );
+    assert!(
+        get_local_heavy_build_finding(&guarded_full, &root, None, false, &[]).is_some(),
+        "expected guarded workspace cargo test to stay blocked without consent"
+    );
+    let _ = fs::remove_file(&task_path);
 }

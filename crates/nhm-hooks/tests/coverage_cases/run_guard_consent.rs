@@ -243,3 +243,142 @@ fn local_consent_validates_claude_antigravity_and_codex_transcript_turns() {
     .unwrap();
     assert_eq!(get_local_ci_consent(Some(&codex_in), &root), "");
 }
+
+#[test]
+fn local_consent_supports_multiline_antigravity_case_and_multipart_text() {
+    let dir = tempdir().unwrap();
+    let root = normalize_path(&dir.path().to_string_lossy());
+    let sub = dir.path().join("crates/app");
+    fs::create_dir_all(&sub).unwrap();
+    let sub_root = normalize_path(&sub.to_string_lossy());
+    let tx = dir.path().join("tx-multi.jsonl");
+
+    // Helper checks for unwrap with leading <CONTEXT_SUMMARY>.
+    assert_eq!(
+        unwrap_antigravity_user_request(
+            "<CONTEXT_SUMMARY>old</CONTEXT_SUMMARY>\n<USER_REQUEST>\n::allow-local-ci \"/repo\" all\nwhy?\n</USER_REQUEST>"
+        ),
+        "::allow-local-ci \"/repo\" all\nwhy?"
+    );
+
+    // Multi-line prompt with follow-up question, single quotes, uppercase ALL, @[file] suffix, and line-2 consent.
+    let _agy_guard = push_hook_client_override(Some(ClientId::Antigravity));
+    let agy_prompt = format!("::allow-local-ci \"{root}\" all\nچرا cargo run خطا میده؟");
+    let agy_in = HookInput::from_value(json!({
+        "session_id": "cov-consent-agy",
+        "cwd": sub_root,
+        "transcript_path": tx.to_string_lossy(),
+    }))
+    .unwrap();
+    let _ta = write_task(
+        &agy_in,
+        "working",
+        "antigravity",
+        "cov-consent-agy",
+        "",
+        &get_task_prompt_fingerprint(&agy_prompt),
+    )
+    .unwrap();
+    let wrapped = format!(
+        "<CONTEXT_SUMMARY>prior</CONTEXT_SUMMARY>\n<USER_REQUEST>\n{agy_prompt}\n</USER_REQUEST>"
+    );
+    fs::write(
+        &tx,
+        format!(
+            "{}\n",
+            json!({"type":"USER_INPUT","source":"USER_EXPLICIT","content":wrapped})
+        ),
+    )
+    .unwrap();
+    assert_eq!(get_local_ci_consent(Some(&agy_in), &sub_root), "ci");
+
+    // Drive-letter / casing variation on Windows + @[file] suffix + line-2 single-quoted consent.
+    #[cfg(windows)]
+    {
+        let lowered_root = format!("{}{}", root[..1].to_ascii_lowercase(), &root[1..]);
+        let suffix_prompt = format!("first line\n::allow-local-ci '{lowered_root}' ALL@[notes.md]");
+        let _tb = write_task(
+            &agy_in,
+            "working",
+            "antigravity",
+            "cov-consent-agy",
+            "",
+            &get_task_prompt_fingerprint(&suffix_prompt),
+        )
+        .unwrap();
+        let wrapped_suf = format!("<USER_REQUEST>\n{suffix_prompt}\n</USER_REQUEST>");
+        fs::write(
+            &tx,
+            format!(
+                "{}\n",
+                json!({"type":"USER_INPUT","source":"USER_EXPLICIT","content":wrapped_suf})
+            ),
+        )
+        .unwrap();
+        assert_eq!(get_local_ci_consent(Some(&agy_in), &root), "ci");
+    }
+
+    // Prose mid-sentence mention and filesystem root consent are rejected.
+    let prose_prompt = format!("Please do not run ::allow-local-ci \"{root}\" all");
+    assert_eq!(super::extract_consent_for_root(&prose_prompt, &root), "");
+    assert_eq!(
+        super::extract_consent_for_root("::allow-local-ci \"/\" all", &root),
+        ""
+    );
+    assert_eq!(
+        super::extract_consent_for_root(r#"::allow-local-ci "C:\" all"#, &root),
+        ""
+    );
+
+    // Multi-part Claude content array succeeds without annotations, fails with annotations.
+    drop(_agy_guard);
+    let _claude_guard = push_hook_client_override(Some(ClientId::Claude));
+    let part1 = format!("::allow-local-ci \"{root}\" build");
+    let combined = format!("{part1}\nfollow-up");
+    let claude_in = HookInput::from_value(json!({
+        "session_id": "cov-consent-multi",
+        "cwd": root,
+        "transcript_path": tx.to_string_lossy(),
+    }))
+    .unwrap();
+    let _tm = write_task(
+        &claude_in,
+        "working",
+        "claude",
+        "cov-consent-multi",
+        "",
+        &get_task_prompt_fingerprint(&combined),
+    )
+    .unwrap();
+    fs::write(
+        &tx,
+        format!(
+            "{}\n",
+            json!({
+                "type":"user","sessionId":"cov-consent-multi","cwd":root,
+                "message":{"role":"user","content":[
+                    {"type":"text","text":part1},
+                    {"type":"text","text":"follow-up"}
+                ]}
+            })
+        ),
+    )
+    .unwrap();
+    assert_eq!(get_local_ci_consent(Some(&claude_in), &root), "build");
+
+    fs::write(
+        &tx,
+        format!(
+            "{}\n",
+            json!({
+                "type":"user","sessionId":"cov-consent-multi","cwd":root,
+                "message":{"role":"user","content":[
+                    {"type":"text","text":part1,"annotations":["x"]},
+                    {"type":"text","text":"follow-up"}
+                ]}
+            })
+        ),
+    )
+    .unwrap();
+    assert_eq!(get_local_ci_consent(Some(&claude_in), &root), "");
+}

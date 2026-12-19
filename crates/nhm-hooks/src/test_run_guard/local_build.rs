@@ -1,8 +1,10 @@
 //! Local CI/build/test ban, bare `cargo clean`, `+stable` toolchain ban, and headed
 //! `agent-desktop` guard (`_localbuildguard.ps1`).
 
+use std::path::Path;
 use std::sync::LazyLock;
 
+use nhm_core::paths::is_path_inside;
 use nhm_core::tokens::{program_name, split_command_segments, tokenize_command};
 use nhm_protocol::client::HookInput;
 use regex::Regex;
@@ -151,6 +153,56 @@ fn is_fast_targeted_non_rust_check(program: &str, arguments: &[String]) -> bool 
     }
 }
 
+fn guarded_inner_is_targeted_fast_check(tokens: &[String]) -> bool {
+    let mut file_path = "";
+    let mut args_json = "";
+    let mut i = 0usize;
+    while i + 1 < tokens.len() {
+        match tokens[i].to_ascii_lowercase().as_str() {
+            "--file-path" | "-filepath" => {
+                file_path = tokens[i + 1].trim_matches(|c| c == '"' || c == '\'');
+                i += 2;
+            }
+            "--arguments-json" | "-argumentsjson" => {
+                args_json = tokens[i + 1].trim_matches(|c| c == '"' || c == '\'');
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if file_path.is_empty() || args_json.is_empty() {
+        return false;
+    }
+    let Ok(args) = serde_json::from_str::<Vec<String>>(args_json) else {
+        return false;
+    };
+    let prog = program_name(file_path);
+    if prog == "cargo" {
+        let mut sub_idx = 0usize;
+        while sub_idx < args.len() {
+            let arg = args[sub_idx].as_str();
+            if arg.starts_with('+') {
+                return false;
+            }
+            if matches!(arg, "--config" | "--color" | "-Z" | "-C") {
+                sub_idx += 2;
+                continue;
+            }
+            if !arg.starts_with('-') {
+                break;
+            }
+            sub_idx += 1;
+        }
+        if sub_idx >= args.len() {
+            return false;
+        }
+        let sub = args[sub_idx].as_str();
+        let options = &args[sub_idx + 1..];
+        return sub == "clippy" || (matches!(sub, "test" | "t") && is_targeted_cargo_test(options));
+    }
+    is_fast_targeted_non_rust_check(&prog, &args)
+}
+
 /// Classifies a single command invocation as `"ci"`, `"test"`, `"build"`, or `""`.
 pub fn get_local_ci_operation(
     program: &str,
@@ -184,6 +236,9 @@ pub fn get_local_ci_operation(
         .cloned()
         .collect();
     if test_segment_is_guarded(tokens) {
+        if guarded_inner_is_targeted_fast_check(tokens) {
+            return "";
+        }
         return "test";
     }
     if is_fast_targeted_non_rust_check(program, arguments) {
@@ -601,6 +656,67 @@ fn get_local_heavy_build_segment(
     }]
 }
 
+fn segment_leaves_project_scope(segment: &[String], project_root: &str) -> bool {
+    if !test_local_ci_context_change(segment) {
+        return false;
+    }
+    if segment
+        .iter()
+        .any(|t| RE_GIT_CONTEXT_VAR.as_ref().is_some_and(|re| re.is_match(t)))
+    {
+        return true;
+    }
+    let prog = program_name(&segment[0]);
+    if !matches!(
+        prog.as_str(),
+        "cd" | "chdir" | "pushd" | "set-location" | "push-location"
+    ) || project_root.trim().is_empty()
+    {
+        return true;
+    }
+    let mut targets: Vec<&str> = Vec::new();
+    for tok in &segment[1..] {
+        let lower = tok.to_ascii_lowercase();
+        if matches!(lower.as_str(), "-path" | "-literalpath" | "/d" | "--") {
+            continue;
+        }
+        if let Some(val) = lower
+            .strip_prefix("-path:")
+            .or_else(|| lower.strip_prefix("-literalpath:"))
+        {
+            let offset = tok.len() - val.len();
+            targets.push(tok[offset..].trim());
+            continue;
+        }
+        if tok.starts_with('-') {
+            return true;
+        }
+        targets.push(tok.trim());
+    }
+    if targets.len() != 1 || targets[0].is_empty() {
+        return true;
+    }
+    let raw = targets[0].trim_matches(|c| c == '"' || c == '\'').trim();
+    if raw.is_empty() {
+        return true;
+    }
+    let b = raw.as_bytes();
+    let is_abs = Path::new(raw).is_absolute()
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/'));
+    let resolved = if is_abs {
+        raw.to_owned()
+    } else {
+        Path::new(project_root)
+            .join(raw)
+            .to_string_lossy()
+            .into_owned()
+    };
+    !is_path_inside(&resolved, project_root)
+}
+
 /// Inspects all command segments for local CI/build/test, bare cargo clean, `+stable`, or `--headed`.
 pub fn get_local_heavy_build_finding(
     tokens: &[String],
@@ -615,7 +731,7 @@ pub fn get_local_heavy_build_finding(
     let expanded = expand_semicolon_tokens(tokens);
 
     for segment in split_command_segments(&expanded) {
-        if test_local_ci_context_change(&segment) {
+        if segment_leaves_project_scope(&segment, project_root) {
             scoped = false;
         }
         for mut hit in get_local_heavy_build_segment(&segment, headed_approved, extra_fragments, 0)
