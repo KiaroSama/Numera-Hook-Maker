@@ -37,7 +37,24 @@ fn config_install_dry_run_reads_env_without_writing_settings() {
 
     let transcript = String::from_utf8(transcript).unwrap();
     assert!(transcript.contains("Select hook number"));
-    assert!(transcript.contains("Install these configured registrations"));
+    assert!(!transcript.contains("Install these configured registrations"));
+    assert!(!config.exists());
+    assert_eq!(project.path().read_dir().unwrap().count(), 0);
+
+    // Non-dry-run prompts for confirmation and leaves files untouched when declined.
+    let mut confirm_in = Cursor::new("3\n1\nn\n0\n");
+    let mut confirm_tx = Vec::new();
+    run_custom_hook_menu(
+        &mut confirm_in,
+        &mut confirm_tx,
+        tools.path(),
+        &config,
+        false,
+        "fixture",
+    )
+    .unwrap();
+    let confirm_tx = String::from_utf8(confirm_tx).unwrap();
+    assert!(confirm_tx.contains("Install these configured registrations now?"));
     assert!(!config.exists());
     assert_eq!(project.path().read_dir().unwrap().count(), 0);
 }
@@ -163,7 +180,13 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
     .unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
     let profile = &doc["profiles"][0];
-    assert_eq!(profile["id"], "fixture-group");
+    assert!(
+        profile["id"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("sync-group-")),
+        "unexpected profile id: {}",
+        profile["id"]
+    );
     assert_eq!(profile["name"], "Fixture Group");
     let routes = profile["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 2);
@@ -481,9 +504,9 @@ fn wizard_management_actions_cover_status_back_update_and_sync_group_back() {
     .unwrap();
     assert_eq!(upd, StepOutcome::Done);
 
-    // Sync group single-step back: empty name reprompt -> name -> 2 projects -> clients(0) -> projects(0) -> name(0) -> menu(0)
+    // Sync group single-step back: empty name reprompt -> name -> 2 projects -> clients(0) -> projects(0) -> name(0) -> available(0) -> menu(0)
     let sync_input = format!(
-        "1\n2\n\nGroupA\n{}\n{}\ndone\n0\n0\n0\n0\n",
+        "1\n2\n\nGroupA\n{}\n{}\ndone\n0\n0\n0\n0\n0\n",
         p1.display(),
         p2.display()
     );

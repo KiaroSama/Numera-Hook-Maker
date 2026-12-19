@@ -48,7 +48,11 @@ fn text_boundary_matching_and_sync_root_filtering_work_without_false_positives()
     )
     .unwrap();
     let roots = get_sync_config_roots(&cfg);
-    assert_eq!(roots, vec!["/keep/a", "/keep/b", "/keep/c"]);
+    let expected: Vec<String> = ["/keep/a", "/keep/b", "/keep/c"]
+        .into_iter()
+        .map(trim_trailing_dir_sep)
+        .collect();
+    assert_eq!(roots, expected);
 }
 
 #[test]
