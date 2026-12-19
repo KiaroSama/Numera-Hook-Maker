@@ -99,6 +99,46 @@ fn validate_config_repo_trust_and_report_cost_cli_roundtrip() {
 }
 
 #[test]
+fn status_scan_finds_projects_under_ordinary_build_dist_and_target_folders() {
+    let env = IsolatedEnv::new();
+    for parent in ["build", "dist", "target", "node_modules"] {
+        let settings = env.project.join(parent).join("project").join(".claude");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(
+            settings.join("settings.json"),
+            json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":"inert-status-fixture"}]}]}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let result_path = env.root.join("status.json");
+    let out = env.run(
+        &[
+            "status",
+            "--scan-root",
+            env.project.to_str().unwrap(),
+            "--result-path",
+            result_path.to_str().unwrap(),
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+            "--no-persist",
+        ],
+        "",
+        None,
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    assert_eq!(result["overall"], "ok");
+    assert_eq!(result["counts"]["settingsFiles"], 3);
+    assert_eq!(result["counts"]["logicalHooks"], 3);
+    assert_eq!(result["coverage"]["prunedDirectories"], 1);
+    assert_eq!(result["coverage"]["prunedNames"], json!(["node_modules"]));
+    assert_eq!(result["recordsAdded"], 0);
+    assert!(!std::path::Path::new(result["registryPath"].as_str().unwrap()).exists());
+}
+
+#[test]
 fn status_scan_ci_evidence_and_run_tests_guarded_work_via_cli() {
     let env = IsolatedEnv::new();
     init_git_repo(&env.project);
@@ -248,4 +288,328 @@ fn wizard_scripted_menus_thin_launchers_and_embedded_logo_match_spec() {
 
     let ico = fs::read(root.join("assets").join("logo.ico")).expect("assets/logo.ico");
     assert!(ico.len() > 22 && ico[0..4] == [0x00, 0x00, 0x01, 0x00]);
+}
+
+#[test]
+fn report_cost_preserves_legacy_numeric_duration_strings() {
+    let env = IsolatedEnv::new();
+    let transcript = env.root.join("sample.jsonl");
+    fs::write(
+        &transcript,
+        json!({
+            "subtype": "stop_hook_summary",
+            "hookInfos": [
+                {"command":"pwsh -File \"C:/fixture/Rules-Check.ps1\"", "durationMs":" 2.5e2 "},
+                {"command":"pwsh -File \"C:/fixture/Rules-Check.ps1\"", "durationMs":50},
+                {"command":"pwsh -File \"C:/fixture/Rules-Check.ps1\"", "durationMs":"unknown"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let args = [
+        "report-cost",
+        "--transcript-path",
+        transcript.to_str().unwrap(),
+        "--json",
+    ];
+    let result = env.run(&args, "", None);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let output = result
+        .stdout_json()
+        .unwrap_or_else(|| panic!("{}", result.stdout));
+    assert_eq!(output["FilesRead"], 1);
+    assert_eq!(output["Rows"][0]["MedianMs"].as_f64(), Some(150.0));
+    assert_eq!(output["Rows"][0]["NoDuration"], 1);
+}
+
+fn run_launcher_fixture(
+    env: &IsolatedEnv,
+    executable: &str,
+    caller: &std::path::Path,
+    extra: &std::collections::BTreeMap<&str, &str>,
+) -> crate::common::NhlOutput {
+    env.run_with_env(
+        &[
+            "run-tests-guarded",
+            "--file-path",
+            executable,
+            "--working-directory",
+            env.project.to_str().unwrap(),
+            "--result-path",
+            env.root.join("launcher.json").to_str().unwrap(),
+            "--timeout-seconds",
+            "6",
+        ],
+        "",
+        Some(caller),
+        extra,
+    )
+}
+
+fn write_test_launcher(path: &std::path::Path, marker: &str, code: i32) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if cfg!(windows) {
+        fs::write(
+            path,
+            format!("@echo off\r\necho {marker}\r\nexit /b {code}\r\n"),
+        )
+        .unwrap();
+    } else {
+        fs::write(
+            path,
+            format!("#!/bin/sh\nprintf '%s\\n' '{marker}'\nexit {code}\n"),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn guarded_launcher_resolves_project_relative_path_then_caller() {
+    let env = IsolatedEnv::new();
+    let executable = if cfg!(windows) {
+        "tést dir/fixture.cmd"
+    } else {
+        "tést dir/fixture"
+    };
+    let project_tool = env.project.join(executable);
+    write_test_launcher(&project_tool, "project-target", 0);
+    write_test_launcher(&env.root.join(executable), "caller-target", 0);
+    let extra = std::collections::BTreeMap::new();
+
+    let result = run_launcher_fixture(&env, executable, &env.root, &extra);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert!(result.stdout.contains("project-target"));
+    fs::remove_file(project_tool).unwrap();
+
+    let result = run_launcher_fixture(&env, executable, &env.root, &extra);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert!(result.stdout.contains("caller-target"));
+}
+
+#[cfg(windows)]
+#[test]
+fn guarded_launcher_finds_bare_cmd_shim_and_preserves_receipt_exit() {
+    let env = IsolatedEnv::new();
+    let dir = env.root.join("fixture PATH with spaces");
+    write_test_launcher(&dir.join("nhm-fixture-shim.cmd"), "cmd-marker", 7);
+    let dirs = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+    let extra = std::collections::BTreeMap::from([
+        ("PATH", dirs.to_str().unwrap()),
+        ("PATHEXT", ".PS1;.EXE;.CMD"),
+    ]);
+
+    for executable in ["nhm-fixture-shim.cmd", "nhm-fixture-shim"] {
+        let result = run_launcher_fixture(&env, executable, &env.root, &extra);
+        assert_eq!(result.code, 7, "{}", result.stderr);
+        assert!(result.stdout.contains("cmd-marker"));
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(env.root.join("launcher.json")).unwrap()).unwrap();
+        assert_eq!(receipt["exitCode"], 7);
+        assert_eq!(receipt["overall"], "failed");
+    }
+}
+
+#[test]
+fn guarded_runner_exports_the_same_worker_ceiling_it_records() {
+    const KEY: &str = "HOOKMAKER_MAX_TEST_WORKERS";
+    let env = IsolatedEnv::new();
+    let (exe, flag, script) = if cfg!(windows) {
+        (
+            "cmd.exe",
+            "/C",
+            "echo worker-cap:%HOOKMAKER_MAX_TEST_WORKERS%",
+        )
+    } else {
+        (
+            "sh",
+            "-c",
+            "printf 'worker-cap:%s\n' \"$HOOKMAKER_MAX_TEST_WORKERS\"",
+        )
+    };
+    let state = env.root.join("timing-state");
+    let mut previous = Vec::new();
+    for (ambient, requested) in [("8", "1"), ("1", "8"), ("1", "4")] {
+        let receipt = env.root.join(format!("worker-{ambient}-{requested}.json"));
+        let out = env.run_with_env(
+            &[
+                "run-tests-guarded",
+                "--file-path",
+                exe,
+                "--arguments",
+                flag,
+                "--arguments",
+                script,
+                "--working-directory",
+                env.project.to_str().unwrap(),
+                "--result-path",
+                receipt.to_str().unwrap(),
+                "--max-workers",
+                requested,
+                "--timeout-seconds",
+                "15",
+            ],
+            "",
+            None,
+            &std::collections::BTreeMap::from([
+                (KEY, ambient),
+                ("HOOKMAKER_STATE_DIR", state.to_str().unwrap()),
+            ]),
+        );
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let doc: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+        assert_eq!(doc["workerBudget"], 1);
+        assert_eq!(doc["overall"], "ok");
+        assert_eq!(doc["exitCode"], 0);
+        let timing = state.join(format!(
+            "TestTiming-{}-{}.json",
+            doc["projectKey"].as_str().unwrap(),
+            doc["commandFingerprint"].as_str().unwrap()
+        ));
+        let sidecar = timing.with_extension("json.lock");
+        assert!(sidecar.is_file());
+        let history: serde_json::Value =
+            serde_json::from_slice(&fs::read(timing).unwrap()).unwrap();
+        let samples = history["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), previous.len() + 1);
+        assert_eq!(&samples[..previous.len()], &previous);
+        assert_eq!(samples.last().unwrap()["workerCeiling"], 1);
+        assert_eq!(samples.last().unwrap()["runId"], doc["runId"]);
+        previous = samples.clone();
+        assert!(
+            out.stdout.lines().any(|line| line.trim() == "worker-cap:1"),
+            "ambient cap {ambient}, requested cap {requested}: {}",
+            out.stdout
+        );
+    }
+}
+
+#[test]
+fn guarded_progress_file_preserves_idle_and_wall_limits() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let env = IsolatedEnv::new();
+    let marker = env.project.join("fixture-progress.txt");
+    // Build before any guarded timers start. A native, quiet executable avoids
+    // shell/profile startup differences across hosted architectures.
+    let source = env.root.join("quiet-child.rs");
+    let child = env
+        .root
+        .join(format!("quiet-child{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        &source,
+        r#"fn main() {
+            let ready = std::env::args_os().nth(1).expect("ready marker");
+            std::fs::write(ready, "ready").expect("write ready marker");
+            std::thread::sleep(std::time::Duration::from_secs(6));
+        }"#,
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let build = std::process::Command::new(rustc)
+        .arg(&source)
+        .arg("-o")
+        .arg(&child)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "native fixture build: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run = |label: &str, wall: &str| {
+        let receipt = env.root.join(format!("progress-{label}.json"));
+        let ready = env.root.join(format!("ready-{label}.txt"));
+        let mut args = vec![
+            "run-tests-guarded",
+            "--file-path",
+            child.to_str().unwrap(),
+            "--arguments",
+            ready.to_str().unwrap(),
+        ];
+        args.extend([
+            "--working-directory",
+            env.project.to_str().unwrap(),
+            "--result-path",
+            receipt.to_str().unwrap(),
+            "--idle-timeout-seconds",
+            "3",
+            "--timeout-seconds",
+            wall,
+            "--progress-file",
+            marker.to_str().unwrap(),
+        ]);
+        let out = env.run(&args, "", None);
+        let doc: serde_json::Value = serde_json::from_slice(
+            &fs::read(&receipt).unwrap_or_else(|e| panic!("{label}: {e}; {}", out.stderr)),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&ready)
+                .unwrap_or_else(|e| panic!("{label}: child never became ready: {e}; {doc}")),
+            "ready",
+        );
+        (out.code, doc)
+    };
+
+    // Model a heartbeat producer independently from shell startup. The thread
+    // writes and closes the exact monitored path, and must stop even if the run errs.
+    let with_heartbeat = |label: &str, wall: &str| {
+        thread::scope(|scope| {
+            let (stop, signal) = mpsc::channel::<()>();
+            let marker = &marker;
+            let writer = scope.spawn(move || {
+                let mut writes = 0;
+                for i in 0..100 {
+                    if signal.recv_timeout(Duration::from_millis(200))
+                        != Err(mpsc::RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                    fs::write(marker, format!("heartbeat {i}")).unwrap();
+                    writes += 1;
+                }
+                writes
+            });
+            let receipt = run(label, wall);
+            drop(stop);
+            let writes = writer.join().unwrap();
+            assert!(
+                writes >= 2,
+                "{label}: expected repeated file updates, got {writes}"
+            );
+            receipt
+        })
+    };
+
+    let (code, receipt) = with_heartbeat("active", "15");
+    assert_eq!(code, 0, "{receipt}");
+    assert!(
+        receipt["elapsedSeconds"].as_f64().unwrap() > 3.0,
+        "{receipt}"
+    );
+    assert_eq!(receipt["stdoutBytes"], 0);
+    assert_eq!(receipt["stderrBytes"], 0);
+    assert!(marker.is_file());
+    let (code, receipt) = run("stale", "15");
+    assert_eq!(code, 124, "{receipt}");
+    assert_eq!(receipt["terminateReason"], "idleTimeout");
+    fs::remove_file(&marker).unwrap();
+    let (code, receipt) = run("missing", "15");
+    assert_eq!(code, 124, "{receipt}");
+    assert_eq!(receipt["terminateReason"], "idleTimeout");
+    let (code, receipt) = with_heartbeat("wall", "4");
+    assert_eq!(code, 124, "{receipt}");
+    assert_eq!(receipt["terminateReason"], "wallTimeout");
+    assert!(marker.is_file());
 }

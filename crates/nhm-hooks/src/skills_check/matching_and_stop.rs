@@ -307,9 +307,9 @@ pub(super) fn match_prompt_skills(
         if !test_skill_candidate(p) {
             continue;
         }
-        let special_12 = special_plugin_rules
-            .iter()
-            .any(|(inv, re)| p.invocation == *inv && re.is_some_and(|r| r.is_match(&stripped)));
+        let special_12 = special_plugin_rules.iter().any(|(inv, re)| {
+            p.invocation.eq_ignore_ascii_case(inv) && re.is_some_and(|r| r.is_match(&stripped))
+        });
         let s = if p.leaf.eq_ignore_ascii_case("rust-anything")
             || p.name.eq_ignore_ascii_case("rust-anything")
         {
@@ -401,4 +401,57 @@ pub(super) fn match_prompt_skills(
     library.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.cmp(&b.name)));
     library.truncate(5);
     (installed, library)
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+    use crate::skills_check::discovery_core::new_discovered_skill;
+
+    #[test]
+    fn mixed_case_comic_skill_remains_in_a_crowded_shortlist() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let package = "Numera-Comic-Builder";
+        let skill = sandbox.path().join("storyteller");
+        std::fs::create_dir(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: Numera-Comic-Builder\ndescription: Illustrated storytelling\n---\n",
+        )
+        .unwrap();
+        let plugin =
+            new_discovered_skill(package, &skill, "claude-plugin", "", true, "claude", false);
+        assert_eq!(
+            plugin.invocation,
+            "Numera-Comic-Builder:Numera-Comic-Builder"
+        );
+        let index = SkillIndex {
+            plugin: vec![plugin],
+            ..SkillIndex::default()
+        };
+        let local = (0..6)
+            .map(|idx| {
+                let name = format!("english-comic-reference-{idx}");
+                (
+                    name.clone(),
+                    LocalSkillEntry {
+                        name,
+                        sources: vec!["project".to_owned()],
+                        hashes: Vec::new(),
+                        status: "enabled".to_owned(),
+                        explicit: "0".to_owned(),
+                    },
+                )
+            })
+            .collect();
+        let (offered, _) = match_prompt_skills(
+            "Turn this novel into an English comic",
+            &local,
+            &index,
+            &HashSet::new(),
+        );
+        assert_eq!(offered.len(), 6);
+        assert_eq!(offered[0].name, "Numera-Comic-Builder:Numera-Comic-Builder");
+        assert_eq!(offered[0].score, 12);
+    }
 }

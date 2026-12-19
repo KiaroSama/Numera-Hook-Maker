@@ -11,16 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const PRUNED_DIR_NAMES: &[&str] = &[
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "__pycache__",
-    ".venv",
-    "venv",
-    ".cargo",
-];
+// Build, dist and target are not proof of a cache: a real project can live
+// under one of them. Keep those names visible to the status inventory.
+pub const PRUNED_DIR_NAMES: &[&str] = &["node_modules", "__pycache__", ".venv", "venv", ".cargo"];
 
 #[derive(Debug, Clone)]
 pub struct GlobalSettingsCandidate {

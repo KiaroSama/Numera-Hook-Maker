@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chrono::Utc;
-use nhm_core::json_io::write_json_file_atomic;
+use nhm_core::json_io::FileLockGuard;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use serde_json::Value;
 
@@ -25,44 +25,24 @@ use sync_paths::{
     test_sync_path_chain, test_sync_state_path,
 };
 
-fn resolve_sync_paths() -> (PathBuf, PathBuf) {
+fn resolve_sync_config() -> PathBuf {
     if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
         && !root.trim().is_empty()
     {
-        let root_path = PathBuf::from(root.trim());
-        let script = root_path
-            .join("hooks")
-            .join("Cross-Project-.ai-Knowledge-Sync")
-            .join("Cross-Project-.ai-Knowledge-Sync.ps1");
-        let cfg = root_path.join("sync-hooks.json");
-        return (script, cfg);
+        return PathBuf::from(root.trim()).join("sync-hooks.json");
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let cfg_here = dir.join("sync-hooks.json");
         if cfg_here.is_file() {
-            return (
-                dir.join("hooks")
-                    .join("Cross-Project-.ai-Knowledge-Sync")
-                    .join("Cross-Project-.ai-Knowledge-Sync.ps1"),
-                cfg_here,
-            );
+            return cfg_here;
         }
         if let Some(parent) = dir.parent() {
-            return (
-                parent
-                    .join("hooks")
-                    .join("Cross-Project-.ai-Knowledge-Sync")
-                    .join("Cross-Project-.ai-Knowledge-Sync.ps1"),
-                parent.join("sync-hooks.json"),
-            );
+            return parent.join("sync-hooks.json");
         }
     }
-    (
-        PathBuf::from("Cross-Project-.ai-Knowledge-Sync.ps1"),
-        PathBuf::from("sync-hooks.json"),
-    )
+    PathBuf::from("sync-hooks.json")
 }
 
 fn read_json_opt(path: &str) -> Option<Value> {
@@ -74,9 +54,9 @@ fn read_json_opt(path: &str) -> Option<Value> {
     serde_json::from_str(trimmed).ok()
 }
 
-fn write_state_atomic(state: &route_state::SyncState, path: &str) -> Result<(), String> {
+fn write_state_atomic(state: &route_state::SyncState, lock: &FileLockGuard) -> Result<(), String> {
     let val = serde_json::to_value(state).map_err(|e| e.to_string())?;
-    write_json_file_atomic(val, path.to_owned())?;
+    lock.write_json_atomic(val)?;
     Ok(())
 }
 
@@ -91,9 +71,8 @@ pub fn acknowledge_review(
     if profile.trim().is_empty() || route.trim().is_empty() {
         return Err("-Profile/-Route needed.".to_owned());
     }
-    let (default_script, default_cfg) = resolve_sync_paths();
+    let default_cfg = resolve_sync_config();
     let cfg_path = config_path.unwrap_or(&default_cfg);
-    let _ = default_script;
     if !cfg_path.is_file() {
         return Ok(String::new());
     }
@@ -118,7 +97,7 @@ pub fn acknowledge_review(
         &ctx.route_id,
         &ctx.source_root,
     );
-    let _lock = enter_route_state_lock(&state_path)?;
+    let lock = enter_route_state_lock(&state_path)?;
     if !test_sync_route_current(cfg_path, ctx) {
         return Err(
             "The sync route configuration changed. Start a new event to review.".to_owned(),
@@ -222,12 +201,12 @@ pub fn acknowledge_review(
     let quick_fp = get_quick_snapshot(&eligible);
     let accepted_count = accepted.len();
     set_applied_snapshot(&mut state, &quick_fp, &applied_fp, accepted);
+    write_state_atomic(&state, &lock)?;
     if accepted_count < snapshot.files.len()
         && let Ok(stamp) = get_scan_stamp_path(&state_path)
     {
         let _ = fs::remove_file(stamp);
     }
-    write_state_atomic(&state, &state_path)?;
     Ok("Review acknowledged.".to_owned())
 }
 
@@ -255,7 +234,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     if event_name.trim().is_empty() {
         return silent_out(event_name, client);
     }
-    let (script_path, cfg_path) = resolve_sync_paths();
+    let cfg_path = resolve_sync_config();
+    let Ok(binary_path) = std::env::current_exe() else {
+        return silent_out(event_name, client);
+    };
     if !cfg_path.is_file() {
         return silent_out(event_name, client);
     }
@@ -278,8 +260,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return silent_out(event_name, client);
     }
 
-    let script_str = script_path.to_string_lossy().into_owned();
-    let cfg_str = cfg_path.to_string_lossy().into_owned();
+    let binary_str = binary_path.to_string_lossy();
+    let cfg_path = std::path::absolute(&cfg_path).unwrap_or(cfg_path);
+    let cfg_str = cfg_path.to_string_lossy();
     let session_id = input.session_id_str();
 
     let mut messages = Vec::new();
@@ -303,7 +286,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             &ctx.route_id,
             &ctx.source_root,
         );
-        let Ok(_lock) = enter_route_state_lock(&state_path) else {
+        let Ok(lock) = enter_route_state_lock(&state_path) else {
             continue;
         };
         if !test_sync_route_current(&cfg_path, ctx)
@@ -408,7 +391,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     .filter_map(|f| serde_json::to_value(f).ok())
                     .collect();
                 set_applied_snapshot(&mut state, &quick_fp, &snapshot.fingerprint, snap_files);
-                let _ = write_state_atomic(&state, &state_path);
+                if write_state_atomic(&state, &lock).is_err() {
+                    continue;
+                }
             }
         } else {
             if same_session
@@ -421,7 +406,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 continue;
             }
             let Some(page) = route_state::new_review_page(
-                &script_str,
+                &binary_str,
                 &cfg_str,
                 ctx,
                 &snapshot,
@@ -436,7 +421,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 && pend.review_fingerprint == page.fingerprint
             {
                 pend.source_quick_fingerprint = quick_fp;
-                let _ = write_state_atomic(&state, &state_path);
+                if write_state_atomic(&state, &lock).is_err() {
+                    continue;
+                }
                 let _ = set_route_scan_stamp(&state_path);
                 continue;
             }
@@ -455,7 +442,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             });
             state.last_notified_session_id = session_id.to_owned();
             state.last_notified_at_utc = Utc::now().to_rfc3339();
-            let _ = write_state_atomic(&state, &state_path);
+            if write_state_atomic(&state, &lock).is_err() {
+                continue;
+            }
             remaining_chars =
                 remaining_chars.saturating_sub(page.message.encode_utf16().count() + 4);
             remaining_paths = remaining_paths.saturating_sub(page.paths.len());

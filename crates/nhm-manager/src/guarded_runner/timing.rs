@@ -1,12 +1,11 @@
 //! Bounded worker budget calculation and rolling timing history persistence.
 
 use chrono::{SecondsFormat, Utc};
-use nhm_core::json_io::write_json_file_atomic;
+use nhm_core::json_io::acquire_file_lock;
 use serde_json::{Value, json};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
 
 pub const TIMING_MAX_SAMPLES: usize = 30;
 
@@ -58,24 +57,11 @@ pub fn add_timing_sample(state_dir: &Path, sample: &TimingSample<'_>) {
         return;
     }
     let path = state_dir.join(format!("TestTiming-{project_key}-{command_fp}.json"));
-    let lock_path = state_dir.join(format!("TestTiming-{project_key}-{command_fp}.json.lock"));
-
-    let mut acquired = false;
-    for _ in 0..40 {
-        if OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-            .is_ok()
-        {
-            acquired = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
-    if !acquired {
+    // An existing sidecar may be unlocked. Hold one advisory lock across the full
+    // transaction and leave the sidecar in place for other writers.
+    let Ok(lock) = acquire_file_lock(&path, 2000) else {
         return;
-    }
+    };
 
     let mut samples: Vec<Value> = fs::read_to_string(&path)
         .ok()
@@ -98,9 +84,59 @@ pub fn add_timing_sample(state_dir: &Path, sample: &TimingSample<'_>) {
         samples.drain(0..drop_n);
     }
 
-    let _ = write_json_file_atomic(
-        json!({ "schema": 1, "samples": samples }),
-        path.to_string_lossy().into_owned(),
-    );
-    let _ = fs::remove_file(lock_path);
+    let _ = lock.write_json_atomic(json!({ "schema": 1, "samples": samples }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_history_preserves_concurrent_appends_and_caps_the_oldest_samples() {
+        let state = tempfile::tempdir().unwrap();
+        let state = state.path();
+        let path = state.join("TestTiming-project-command.json");
+        let sidecar = state.join("TestTiming-project-command.json.lock");
+        fs::write(&sidecar, "").unwrap();
+        let initial: Vec<_> = (0..30).map(|id| json!({"runId": id.to_string()})).collect();
+        fs::write(&path, json!({"schema":1,"samples":initial}).to_string()).unwrap();
+
+        let start = &std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for run_id in ["first", "second"] {
+                scope.spawn(move || {
+                    start.wait();
+                    add_timing_sample(
+                        state,
+                        &TimingSample {
+                            project_key: "project",
+                            command_fp: "command",
+                            run_id,
+                            elapsed_seconds: 1.2,
+                            outcome: "ok",
+                            worker_ceiling: 1,
+                            suite_label: "fixture",
+                        },
+                    );
+                });
+            }
+        });
+
+        let history: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let samples = history["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), TIMING_MAX_SAMPLES);
+        assert_eq!(samples[0]["runId"], "2");
+        assert_eq!(samples[27]["runId"], "29");
+        assert!(
+            samples[28..]
+                .iter()
+                .any(|sample| sample["runId"] == "first")
+        );
+        assert!(
+            samples[28..]
+                .iter()
+                .any(|sample| sample["runId"] == "second")
+        );
+        assert!(sidecar.is_file());
+    }
 }

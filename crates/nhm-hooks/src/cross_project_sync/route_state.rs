@@ -342,6 +342,9 @@ pub fn get_state_paths(
 }
 
 pub fn convert_to_sync_command_argument(value: &str) -> String {
+    if !cfg!(windows) {
+        return format!("'{}'", value.replace('\'', "'\\''"));
+    }
     let needs_b64 = value.chars().any(|c| {
         c.is_control()
             || matches!(
@@ -392,14 +395,15 @@ fn base64_encode(bytes: &[u8]) -> String {
 }
 
 pub fn get_acknowledgement_command(
-    hook_script_path: &str,
+    binary_path: &str,
     config_path: &str,
     ctx: &RouteContext,
     fingerprint: &str,
 ) -> String {
+    let invoke = if cfg!(windows) { "& " } else { "" };
     format!(
-        "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {} -Acknowledge -ProjectRoot {} -Profile {} -Route {} -ConfigPath {} -ContentFingerprint '{fingerprint}'",
-        convert_to_sync_command_argument(hook_script_path),
+        "{invoke}{} hook Cross-Project-.ai-Knowledge-Sync --acknowledge --project-root {} --profile {} --route {} --config-path {} --content-fingerprint '{fingerprint}'",
+        convert_to_sync_command_argument(binary_path),
         convert_to_sync_command_argument(&ctx.destination_root),
         convert_to_sync_command_argument(&ctx.profile_id),
         convert_to_sync_command_argument(&ctx.route_id),
@@ -426,7 +430,7 @@ pub fn set_applied_snapshot(
 }
 
 pub fn new_review_page(
-    hook_script_path: &str,
+    binary_path: &str,
     config_path: &str,
     ctx: &RouteContext,
     snapshot: &ContentSnapshot,
@@ -480,9 +484,13 @@ pub fn new_review_page(
     }
     message.push_str(&format!("\n```\n{route_json}\n```"));
     let opening = "\n```\n";
-    let tail = "\n```\nReview, even no import:\n~~~\n";
+    let tail = if cfg!(windows) {
+        "\n```\nAfter review, acknowledge in PowerShell (even with no import):\n~~~\n"
+    } else {
+        "\n```\nAfter review, acknowledge in your shell (even with no import):\n~~~\n"
+    };
     let closing = "\n~~~";
-    let zero_ack = get_acknowledgement_command(hook_script_path, config_path, ctx, &"0".repeat(64));
+    let zero_ack = get_acknowledgement_command(binary_path, config_path, ctx, &"0".repeat(64));
     let reserve = message.encode_utf16().count()
         + opening.len()
         + tail.len()
@@ -520,7 +528,7 @@ pub fn new_review_page(
         return None;
     }
     let fp = get_review_fingerprint(&snapshot.fingerprint, &paths);
-    let ack = get_acknowledgement_command(hook_script_path, config_path, ctx, &fp);
+    let ack = get_acknowledgement_command(binary_path, config_path, ctx, &fp);
     let full_msg = format!(
         "{message}{opening}{}{tail}{ack}{closing}",
         rows.trim_end_matches('\n')

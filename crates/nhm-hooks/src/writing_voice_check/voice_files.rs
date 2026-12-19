@@ -152,12 +152,14 @@ pub fn get_voice_comment_prose(path: &str, added: &str) -> String {
     }
     if let Some(re) = RE_LINE_COMMENT.as_ref() {
         for caps in re.captures_iter(added) {
-            let marker = caps.get(1).map_or("", |m| m.as_str());
-            let body = caps.get(2).map_or("", |m| m.as_str());
-            if marker == "#" && body.starts_with('!') {
+            // Only an adjacent `#!` is a shebang. A separated `# !`
+            // is ordinary prose in the legacy hook.
+            if caps.get(1).is_some_and(|marker| {
+                marker.as_str() == "#" && added[marker.end()..].starts_with('!')
+            }) {
                 continue;
             }
-            parts.push(body.to_owned());
+            parts.push(caps.get(2).map_or("", |m| m.as_str()).to_owned());
         }
     }
     parts.join("\n")

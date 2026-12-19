@@ -386,7 +386,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let pointer_path = specify_dir.join("feature.json");
     if pointer_path.is_file()
         && let Ok(raw) = fs::read_to_string(&pointer_path)
-        && let Ok(pointer) = serde_json::from_str::<Value>(&raw)
+        && let Ok(pointer) =
+            serde_json::from_str::<Value>(raw.strip_prefix('\u{feff}').unwrap_or(&raw))
         && let Some(named_raw) = pointer.get("feature_directory").and_then(Value::as_str)
         && !named_raw.trim().is_empty()
     {
@@ -457,7 +458,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             && let Ok(text) = fs::read_to_string(&tasks_path)
             && let Ok(re) = Regex::new(r"(?m)^\s*- \[ \]")
         {
-            open_tasks = re.find_iter(&text).count() as i64;
+            open_tasks = re
+                .find_iter(text.strip_prefix('\u{feff}').unwrap_or(&text))
+                .count() as i64;
         }
     }
 

@@ -106,8 +106,22 @@ pub fn run_hook_command(args: &HookArgs, tool_root: &std::path::Path) -> i32 {
     let mut boundary_val = input.to_value();
     nhm_protocol::task_identity::register_user_task_boundary(&mut boundary_val);
 
-    match dispatch_hook(&args.name, &input, client) {
-        Ok(output) => match write_hook_result(&output, Some(&input)) {
+    let is_custom = key.starts_with(nhm_manager::custom_hooks::PREFIX);
+    let output = if is_custom {
+        nhm_manager::custom_hooks::CustomHook::load(tool_root, &key).and_then(|custom| {
+            if custom.uses_git_sync() {
+                dispatch_hook("Git-Sync-Check", &input, client)
+                    .map(|out| out.with_hook_name(&key))
+                    .map_err(|e| e.to_string())
+            } else {
+                custom.output(tool_root, &input, client)
+            }
+        })
+    } else {
+        dispatch_hook(&args.name, &input, client).map_err(|e| e.to_string())
+    };
+    match output {
+        Ok(output) => match write_hook_result(&output, (!is_custom).then_some(&input)) {
             Ok(outcome) => outcome.exit_code,
             Err(e) => {
                 eprintln!("Failed writing hook output: {e}");

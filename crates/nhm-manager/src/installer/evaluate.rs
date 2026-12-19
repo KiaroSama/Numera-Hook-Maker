@@ -11,6 +11,7 @@ use crate::path_canonical::trim_trailing_dir_sep;
 use crate::registry::model::{ClientSubrecord, InstallRecord};
 use crate::registry::validate::get_canonical_client_settings_path;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -40,7 +41,7 @@ pub struct RecordEvaluation {
     pub state: RecordUpdateState,
     pub detail: String,
     pub clients_to_repair: Vec<String>,
-    pub migrated_events: Option<Vec<String>>,
+    pub migrated_events: BTreeMap<String, Vec<String>>,
     pub missing_bridges: bool,
 }
 
@@ -54,7 +55,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
                 state: RecordUpdateState::Unreachable,
                 detail: format!("project root missing: {}", record.target_project_root),
                 clients_to_repair: Vec::new(),
-                migrated_events: None,
+                migrated_events: BTreeMap::new(),
                 missing_bridges: false,
             };
         }
@@ -63,7 +64,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
     let binary_path = resolve_binary_command_path(Some(tool_root));
     let entry = find_catalog_entry(&record.friendly_name);
     let mut clients_to_repair = Vec::new();
-    let mut migrated_events: Option<Vec<String>> = None;
+    let mut migrated_events = BTreeMap::new();
     let mut reasons = Vec::new();
 
     for client_id in record.installed_client_names() {
@@ -71,7 +72,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
             continue;
         };
         if let Some(m) = find_retired_default_migration(&record.friendly_name, &sub.events) {
-            migrated_events = Some(m.target_events);
+            migrated_events.insert(client_id.clone(), m.target_events);
             clients_to_repair.push(client_id.clone());
             reasons.push(format!("{client_id}: event migration v{}", m.rule.version));
             continue;
@@ -119,7 +120,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
         false
     };
 
-    if migrated_events.is_some() {
+    if !migrated_events.is_empty() {
         RecordEvaluation {
             state: RecordUpdateState::PendingMigration,
             detail: reasons.join("; "),
@@ -135,7 +136,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
             state: RecordUpdateState::Stale,
             detail: reasons.join("; "),
             clients_to_repair,
-            migrated_events: None,
+            migrated_events: BTreeMap::new(),
             missing_bridges,
         }
     } else {
@@ -143,7 +144,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
             state: RecordUpdateState::Current,
             detail: String::new(),
             clients_to_repair: Vec::new(),
-            migrated_events: None,
+            migrated_events: BTreeMap::new(),
             missing_bridges: false,
         }
     }

@@ -346,14 +346,15 @@ pub(super) fn get_review_request_lines(
         "MIGRATION",
         "TROUBLESHOOTING",
     ];
-    let impact_dirs: HashSet<String> = impact_files
-        .iter()
-        .filter_map(|p| {
-            Path::new(p)
-                .parent()
-                .map(|d| d.to_string_lossy().into_owned())
-        })
-        .collect();
+    // The legacy report compares proximity case-insensitively. Fold only
+    // ranking keys; the displayed and tracked file paths keep their casing.
+    let directory_key = |path: &str| {
+        Path::new(path)
+            .parent()
+            .map(|dir| dir.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    let impact_dirs: HashSet<String> = impact_files.iter().map(|p| directory_key(p)).collect();
     let (mut ranked, mut rest) = (Vec::new(), Vec::new());
     for doc in list_tracked_files(dirs)
         .into_iter()
@@ -368,10 +369,7 @@ pub(super) fn get_review_request_lines(
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_uppercase();
-        let doc_dir = Path::new(&doc)
-            .parent()
-            .map(|d| d.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let doc_dir = directory_key(&doc);
         if conventional.iter().any(|c| stem.starts_with(c)) || impact_dirs.contains(&doc_dir) {
             ranked.push(doc);
         } else {
@@ -462,3 +460,7 @@ pub(super) fn get_ci_green_head(
     }
     String::new()
 }
+
+#[cfg(test)]
+#[path = "../../tests/parity_cases/docs_review_ranking.rs"]
+mod parity_review_ranking;
