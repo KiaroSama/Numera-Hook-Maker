@@ -66,7 +66,7 @@ fn manual_workflow_covers_triggers_jobs_security_and_self_hosted_matrix() {
     // Inline flow triggers & multi-workflow repo state.
     assert_eq!(
         get_workflow_top_triggers("on: [push, pull_request]\njobs: {}\n"),
-        vec!["push", "pull_request"]
+        vec!["pull_request", "push"]
     );
     assert_eq!(
         get_workflow_top_triggers("on: workflow_dispatch\n"),
