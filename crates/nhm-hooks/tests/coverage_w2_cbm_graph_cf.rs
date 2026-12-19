@@ -137,8 +137,9 @@ fn write_fake_gh(bin_dir: &Path, payload_json: &str, exit_code: i32) {
     fs::create_dir_all(bin_dir).unwrap();
     #[cfg(windows)]
     {
+        fs::write(bin_dir.join("gh_payload.json"), payload_json).unwrap();
         let script = if exit_code == 0 {
-            format!("@echo off\r\necho {payload_json}\r\nexit /b 0\r\n")
+            "@echo off\r\ntype \"%~dp0gh_payload.json\"\r\nexit /b 0\r\n".to_owned()
         } else {
             format!("@echo off\r\nexit /b {exit_code}\r\n")
         };
@@ -283,7 +284,10 @@ fn cbm_read_and_update_checks_cover_absent_indexed_block_stale_and_cooldown() {
             HookResultKind::Silent
         );
 
-        // Stale DB (3 hours older than app.rs) emits Context advisory once, then cooldown silences.
+        // Stale DB (3 hours older than tracked Git work) emits Context advisory once, then cooldown silences.
+        git_ok(&proj, &["init", "-b", "main"]);
+        git_ok(&proj, &["add", "app.rs"]);
+        git_ok(&proj, &["commit", "-m", "work"]);
         set_mtime_hours_ago(db_path, 3);
         let s1 = cbm_update_check::execute(&sub_in, Some(ClientId::Claude));
         assert_eq!(s1.kind, HookResultKind::Context);
