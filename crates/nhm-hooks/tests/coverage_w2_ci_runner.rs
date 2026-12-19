@@ -196,6 +196,7 @@ mod unix_wsl {
         extra_bin: &Path,
         wsl_dir: &Path,
     ) {
+        fs::create_dir_all(root.join("tmp")).unwrap();
         let old = env::var_os("PATH").unwrap_or_default();
         let joined =
             env::join_paths(std::iter::once(extra_bin.to_path_buf()).chain(env::split_paths(&old)))

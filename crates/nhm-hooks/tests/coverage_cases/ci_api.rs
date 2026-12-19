@@ -78,7 +78,7 @@ fn runtime_ctx_caches_git_api_and_auth_without_subprocesses() {
     assert!(c.test_gh_authenticated());
 
     let missing = run_command_bounded("definitely-missing-nhm-bin", &[], None, 1, &[]);
-    assert!(!missing.0 && missing.1 == 1 && missing.2.is_empty());
+    assert!(!missing.0 && missing.1 == 127 && missing.2.is_empty());
     let missing_raw = run_command_raw("definitely-missing-nhm-bin", &[], None, 1);
     assert!(!missing_raw.0 && missing_raw.1 == 1);
     let missing_txt = run_command_raw_text("definitely-missing-nhm-bin", &[], None, 1);

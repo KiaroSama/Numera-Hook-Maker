@@ -42,21 +42,28 @@ fn write_gh_shim(bin_dir: &Path, mode: &str) {
     fs::create_dir_all(bin_dir).unwrap();
     #[cfg(windows)]
     {
-        let script = match mode {
-            "unauth" => "@echo off\r\nif \"%1\"==\"auth\" exit /b 1\r\nexit /b 1\r\n".to_owned(),
-            "prs" => concat!(
-                "@echo off\r\n",
-                "if \"%1\"==\"auth\" exit /b 0\r\n",
-                "type \"%~dp0prs.json\"\r\n",
-                "exit /b 0\r\n"
-            )
-            .to_owned(),
-            "empty" => {
-                "@echo off\r\nif \"%1\"==\"auth\" exit /b 0\r\necho []\r\nexit /b 0\r\n".to_owned()
+        let src = bin_dir.join("gh_shim.rs");
+        let code = match mode {
+            "unauth" => "fn main() { std::process::exit(1); }\n",
+            "prs" => {
+                "fn main() { let args: Vec<String> = std::env::args().collect(); if args.get(1).map(String::as_str) == Some(\"auth\") { std::process::exit(0); } let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf(); print!(\"{}\", std::fs::read_to_string(dir.join(\"prs.json\")).unwrap()); }\n"
             }
-            _ => "@echo off\r\nif \"%1\"==\"auth\" exit /b 0\r\nexit /b 1\r\n".to_owned(),
+            "empty" => {
+                "fn main() { let args: Vec<String> = std::env::args().collect(); if args.get(1).map(String::as_str) == Some(\"auth\") { std::process::exit(0); } println!(\"[]\"); }\n"
+            }
+            _ => {
+                "fn main() { let args: Vec<String> = std::env::args().collect(); if args.get(1).map(String::as_str) == Some(\"auth\") { std::process::exit(0); } std::process::exit(1); }\n"
+            }
         };
-        fs::write(bin_dir.join("gh.cmd"), script).unwrap();
+        fs::write(&src, code).unwrap();
+        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let st = Command::new(rustc)
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(bin_dir.join("gh.exe"))
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success(), "compiling fake gh.exe failed");
     }
     #[cfg(not(windows))]
     {

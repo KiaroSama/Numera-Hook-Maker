@@ -245,7 +245,7 @@ pub fn run_command_bounded(
         cmd.env(k, v);
     }
     let Ok(mut child) = cmd.spawn() else {
-        return (false, 1, Vec::new());
+        return (false, 127, Vec::new());
     };
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     loop {

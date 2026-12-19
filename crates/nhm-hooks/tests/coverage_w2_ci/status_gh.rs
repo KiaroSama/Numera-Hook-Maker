@@ -60,42 +60,56 @@ exit 1
     }
     #[cfg(windows)]
     {
-        let py = r#"import os, pathlib, sys
-args = sys.argv[1:]
-d = pathlib.Path(os.environ["NHM_FAKE_GH_DIR"])
-if len(args) >= 2 and args[0] == "auth" and args[1] == "status":
-    f = d / "auth_rc"
-    sys.exit(int(f.read_text(encoding="utf-8").strip()) if f.is_file() else 0)
-if len(args) >= 2 and args[0] == "api":
-    ep = args[1]
-    if len(args) >= 4 and args[2] == "--jq" and args[3] == ".commit.sha":
-        tip_call = d / "tip_call"
-        tip2 = d / "tip2"
-        if tip_call.exists() and tip2.is_file():
-            sys.stdout.write(tip2.read_text(encoding="utf-8"))
-            rc_f = d / "tip2_rc"
-            sys.exit(int(rc_f.read_text(encoding="utf-8").strip()) if rc_f.is_file() else 0)
-        tip_call.write_text("", encoding="utf-8")
-        tip = d / "tip"
-        if tip.is_file():
-            sys.stdout.write(tip.read_text(encoding="utf-8"))
-            rc_f = d / "tip_rc"
-            sys.exit(int(rc_f.read_text(encoding="utf-8").strip()) if rc_f.is_file() else 0)
-        sys.exit(1)
-    key = "".join("_" if c in "/?=&:" else c for c in ep)
-    jf = d / f"{key}.json"
-    if jf.is_file():
-        sys.stdout.write(jf.read_text(encoding="utf-8"))
-        sys.exit(0)
-    sys.exit(1)
-sys.exit(1)
+        let code = r#"
+use std::{env, fs, path::Path, process};
+fn rc_of(p: &Path) -> i32 {
+    fs::read_to_string(p).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+}
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let d_s = env::var("NHM_FAKE_GH_DIR").unwrap_or_default();
+    let d = Path::new(&d_s);
+    if args.get(0).map(String::as_str) == Some("auth") && args.get(1).map(String::as_str) == Some("status") {
+        process::exit(rc_of(&d.join("auth_rc")));
+    }
+    if args.get(0).map(String::as_str) == Some("api") {
+        let ep = args.get(1).map(String::as_str).unwrap_or("");
+        if args.get(2).map(String::as_str) == Some("--jq") && args.get(3).map(String::as_str) == Some(".commit.sha") {
+            let tip_call = d.join("tip_call");
+            let tip2 = d.join("tip2");
+            if tip_call.exists() && tip2.is_file() {
+                print!("{}", fs::read_to_string(&tip2).unwrap_or_default());
+                process::exit(rc_of(&d.join("tip2_rc")));
+            }
+            let _ = fs::write(&tip_call, "");
+            let tip = d.join("tip");
+            if tip.is_file() {
+                print!("{}", fs::read_to_string(&tip).unwrap_or_default());
+                process::exit(rc_of(&d.join("tip_rc")));
+            }
+            process::exit(1);
+        }
+        let key: String = ep.chars().map(|c| if "/?=&:".contains(c) { '_' } else { c }).collect();
+        let jf = d.join(format!("{key}.json"));
+        if jf.is_file() {
+            print!("{}", fs::read_to_string(&jf).unwrap_or_default());
+            process::exit(0);
+        }
+        process::exit(1);
+    }
+    process::exit(1);
+}
 "#;
-        fs::write(bin.join("gh_shim.py"), py).unwrap();
-        fs::write(
-            bin.join("gh.cmd"),
-            "@echo off\r\npython \"%~dp0gh_shim.py\" %*\r\n",
-        )
-        .unwrap();
+        let src = bin.join("gh_shim.rs");
+        fs::write(&src, code).unwrap();
+        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let st = std::process::Command::new(rustc)
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(bin.join("gh.exe"))
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success(), "compiling fake gh.exe failed");
     }
 }
 

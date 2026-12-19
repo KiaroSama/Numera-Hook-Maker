@@ -138,12 +138,19 @@ fn write_fake_gh(bin_dir: &Path, payload_json: &str, exit_code: i32) {
     #[cfg(windows)]
     {
         fs::write(bin_dir.join("gh_payload.json"), payload_json).unwrap();
-        let script = if exit_code == 0 {
-            "@echo off\r\ntype \"%~dp0gh_payload.json\"\r\nexit /b 0\r\n".to_owned()
-        } else {
-            format!("@echo off\r\nexit /b {exit_code}\r\n")
-        };
-        fs::write(bin_dir.join("gh.cmd"), script).unwrap();
+        let src = bin_dir.join("gh_shim.rs");
+        let code = format!(
+            "fn main() {{ if {exit_code} == 0 {{ if let Ok(exe) = std::env::current_exe() {{ if let Some(dir) = exe.parent() {{ if let Ok(s) = std::fs::read_to_string(dir.join(\"gh_payload.json\")) {{ print!(\"{{s}}\"); }} }} }} }} std::process::exit({exit_code}); }}\n"
+        );
+        fs::write(&src, code).unwrap();
+        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let st = Command::new(rustc)
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(bin_dir.join("gh.exe"))
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(st.success(), "compiling fake gh.exe failed");
     }
     #[cfg(not(windows))]
     {

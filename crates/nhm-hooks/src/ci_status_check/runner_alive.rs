@@ -497,14 +497,14 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
     let mut found = Vec::new();
     let mut stop_distro = String::new();
     for distro in running {
-        let (bok, bcode, blines) = run_command_bounded(
+        let (_bok, bcode, blines) = run_command_bounded(
             "wsl.exe",
             &["-d", &distro, "-e", "pgrep", "-f", &busy_pat],
             None,
             5,
             &[("WSL_UTF8", "1")],
         );
-        if !bok || bcode > 1 {
+        if !(0..=1).contains(&bcode) {
             return unverified;
         }
         if blines
@@ -513,14 +513,14 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
         {
             return idle_none;
         }
-        let (pok, pcode, plines) = run_command_bounded(
+        let (_pok, pcode, plines) = run_command_bounded(
             "wsl.exe",
             &["-d", &distro, "-e", "pgrep", "-f", &path],
             None,
             5,
             &[("WSL_UTF8", "1")],
         );
-        if !pok || pcode > 1 {
+        if !(0..=1).contains(&pcode) {
             return unverified;
         }
         let distro_pids: Vec<i64> = plines

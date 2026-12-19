@@ -101,6 +101,7 @@ fn state_key_for(cwd: &str) -> String {
 }
 
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path, extra_env: &[(&str, &Path)]) {
+    fs::create_dir_all(root.join("tmp")).unwrap();
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
         .env(sentinel, root)
@@ -417,7 +418,7 @@ fn cli_wait_deadline_wait_terminal_and_api_helpers_cross_platform() {
     assert_eq!(json_id_or_str(Some(&json!(true))), "");
     assert_eq!(json_id_or_str(Some(&json!(7))), "7");
     let (nok, ncode, _) = run_command_bounded("nonexistent-nhm-cmd-xyz", &[], None, 1, &[]);
-    assert!(!nok && ncode == 1);
+    assert!(!nok && ncode == 127);
     let (rok, rcode, rlines) = run_command_raw("git", &["--version"], None, 5);
     assert!(rok && rcode == 0 && !rlines.is_empty());
     let (tok, tcode, ttext) = run_command_raw_text("git", &["--version"], None, 5);
