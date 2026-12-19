@@ -340,12 +340,20 @@ fn cli_wait_deadline_wait_terminal_and_api_helpers_cross_platform() {
     // Wait terminal resolution when receipt is already closed with different outcome.
     let state_path = state.join("state.txt");
     let mut ctx = make_ctx(&state, &cwd, "sess-wt");
-    assert!(save_ci_state(
+    assert!(!save_ci_state(
         &state_path,
         &sha,
         REPO,
         "verified",
         "ci-green",
+        None
+    ));
+    assert!(save_ci_state(
+        &state_path,
+        &sha,
+        REPO,
+        "verified",
+        "no-ci",
         None
     ));
     let wt = WaitTerminalTarget {
@@ -362,12 +370,19 @@ fn cli_wait_deadline_wait_terminal_and_api_helpers_cross_platform() {
 
     // Claim + close transition directly through update_ci_wait_receipt.
     let wp2 = get_ci_wait_path(&state, "Other/Repo", &sha);
-    let started = Utc::now();
+    let pid_u32 = std::process::id();
+    let started = nhm_core::process_tree::get_process_snapshot(5)
+        .and_then(|snap| {
+            snap.into_iter()
+                .find(|e| e.process_id == pid_u32)
+                .and_then(|e| e.creation_date)
+        })
+        .unwrap_or_else(Utc::now);
     let claimed = update_ci_wait_receipt(
         &wp2,
         &sha,
         WaitAction::Claim {
-            owner_pid: i64::from(std::process::id()),
+            owner_pid: i64::from(pid_u32),
             owner_started: started,
         },
     );
@@ -376,7 +391,7 @@ fn cli_wait_deadline_wait_terminal_and_api_helpers_cross_platform() {
         &wp2,
         &sha,
         WaitAction::Close {
-            owner_pid: i64::from(std::process::id()),
+            owner_pid: i64::from(pid_u32),
             owner_started: Some(started),
             outcome: "failed",
         },
@@ -447,8 +462,19 @@ fn cli_wait_deadline_wait_terminal_and_api_helpers_cross_platform() {
 
 #[test]
 fn blocker_empty_runs_and_recheck_branches_cross_platform() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let state = dir.path().join("state");
+    const CHILD: &str = "NHM_COV_W2_CI_BLOCKER";
+    let Some(sandbox) = env::var_os(CHILD) else {
+        let dir = tempfile::TempDir::new().unwrap();
+        run_isolated(
+            "blocker_empty_runs_and_recheck_branches_cross_platform",
+            CHILD,
+            dir.path(),
+            &[],
+        );
+        return;
+    };
+    let sandbox_path = Path::new(&sandbox);
+    let state = state_dir_for(sandbox_path);
     fs::create_dir_all(&state).unwrap();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let sha7 = &sha[..7];
@@ -457,7 +483,7 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
         .unwrap();
 
     // No workflows -> silent no-ci.
-    let no_wf = dir.path().join("no-wf");
+    let no_wf = sandbox_path.join("no-wf");
     fs::create_dir_all(&no_wf).unwrap();
     let no_wf_str = no_wf.to_string_lossy().into_owned();
     let state_path = state.join("s.txt");
@@ -490,11 +516,11 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
     assert!(fs::read_to_string(&state_path).unwrap().contains("no-ci"));
 
     // Security-only workflow -> unproven Block.
-    let sec_wf = dir.path().join("sec-wf");
+    let sec_wf = sandbox_path.join("sec-wf");
     write(
         &sec_wf,
-        ".github/workflows/gitleaks.yml",
-        "name: Gitleaks\non: [push]\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n",
+        ".github/workflows/codeql.yml",
+        "name: CodeQL\non: push\npermissions: {}\njobs:\n  analyze:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    permissions:\n      contents: read\n      security-events: write\n    steps:\n      - uses: actions/checkout@v4\n      - uses: github/codeql-action/init@v3\n        with:\n          languages: python\n          build-mode: none\n      - uses: github/codeql-action/analyze@v3\n",
     );
     let sec_str = sec_wf.to_string_lossy().into_owned();
     ctx.git_cache.insert(
@@ -513,7 +539,11 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
         cwd: &sec_str,
         ..bctx
     };
-    let out_sec = handle_empty_runs_branch(&input, &mut ctx, &bctx_sec, &empty_target).unwrap();
+    let sec_input = HookInput::from_value(
+        json!({"session_id": "sess-blk-sec", "hook_event_name": "Stop", "cwd": sec_str}),
+    )
+    .unwrap();
+    let out_sec = handle_empty_runs_branch(&sec_input, &mut ctx, &bctx_sec, &empty_target).unwrap();
     assert_eq!(out_sec.kind, HookResultKind::Block);
     assert!(
         out_sec.message.contains("security-only"),
@@ -522,7 +552,7 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
     );
 
     // Manual compliant workflow -> pending Block ("final dispatch missing").
-    let man_wf = dir.path().join("man-wf");
+    let man_wf = sandbox_path.join("man-wf");
     write(
         &man_wf,
         ".github/workflows/ci.yml",
@@ -558,7 +588,11 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
         cwd: &man_str,
         ..bctx
     };
-    let out_man = handle_empty_runs_branch(&input, &mut ctx, &bctx_man, &empty_target).unwrap();
+    let man_input = HookInput::from_value(
+        json!({"session_id": "sess-blk-man", "hook_event_name": "Stop", "cwd": man_str}),
+    )
+    .unwrap();
+    let out_man = handle_empty_runs_branch(&man_input, &mut ctx, &bctx_man, &empty_target).unwrap();
     assert_eq!(out_man.kind, HookResultKind::Block);
     assert!(
         out_man.message.contains("final dispatch missing"),
