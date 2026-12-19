@@ -173,8 +173,9 @@ fn w6b_install_location_cuda_python_pip_and_execute_edges() {
         let ext_f = get_install_findings(&pip_ext, &pip_ext, &cwd, &mut Vec::new());
         assert_eq!(ext_f.len(), 1);
 
+        let ext_py_root = root.join("ExternalPy").join("python.exe");
         let pip_user = vec![
-            s(r"C:\ExternalPy\python.exe"),
+            ext_py_root.to_string_lossy().into_owned(),
             s("-m"),
             s("pip"),
             s("install"),
