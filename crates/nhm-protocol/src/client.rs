@@ -164,7 +164,14 @@ impl HookInput {
 
     /// Converts this `HookInput` back into a `serde_json::Value` object.
     pub fn to_value(&self) -> Value {
-        serde_json::to_value(self).unwrap_or_else(|_| Value::Object(Map::new()))
+        let mut val = serde_json::to_value(self).unwrap_or_else(|_| Value::Object(Map::new()));
+        if !self.has_last_assistant_message
+            && self.last_assistant_message.is_none()
+            && let Some(obj) = val.as_object_mut()
+        {
+            obj.remove("last_assistant_message");
+        }
+        val
     }
 
     /// Reads and parses hook input JSON from stdin. Returns `None` when empty or invalid JSON.
