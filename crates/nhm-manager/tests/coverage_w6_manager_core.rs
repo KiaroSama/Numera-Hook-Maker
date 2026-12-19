@@ -119,7 +119,8 @@ fn validate_managed_record_and_path_helpers_cover_all_branches() {
     assert!(!is_valid_sha256_hex(&format!("{VALID_HEX}0")));
     assert!(!is_valid_sha256_hex(&format!("g{}", &VALID_HEX[1..])));
 
-    let failures: [(&str, fn(&mut InstallRecord, &str, &str)); 13] = [
+    type RecordMut = fn(&mut InstallRecord, &str, &str);
+    let failures: [(&str, RecordMut); 13] = [
         ("discovered record", |r, _, _| {
             r.record_type = "discovered".to_owned()
         }),

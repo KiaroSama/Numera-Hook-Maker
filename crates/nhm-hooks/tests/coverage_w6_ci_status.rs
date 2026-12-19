@@ -17,7 +17,7 @@ use nhm_hooks::ci_status_check::wait_state::{
 };
 use nhm_hooks::ci_status_check::workload::get_ci_run_snapshot;
 use nhm_hooks::ci_status_check::workload_eval::CiRunSnapshot;
-use nhm_protocol::client::{ClientId, HookResultKind};
+use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -342,9 +342,6 @@ fn w6_ci_reviewed_schema2_closure_branch_equiv_skipped_and_schema3() {
     let doc_lit = format!(":(literal){DOC}");
     let wf_row = format!("100644 blob {WF_BLOB}\t{WF}");
     let doc_row = format!("100644 blob {DOC_BLOB}\t{DOC}");
-    let rev = |raw: &str, rt: bool| {
-        convert_from_ci_reviewed_policy(&mut ctx, raw, &cwd, REPO, SHA, "main", rt)
-    };
     let doc_row_42 = format!("100644 blob {DOC_BLOB}      42\t{DOC}");
     let doc_row_50 = format!("100644 blob {DOC_BLOB}      50\t{DOC}");
     let wf_l = format!("100644 blob {WF_BLOB}     120\t{WF}");
@@ -410,13 +407,26 @@ fn w6_ci_reviewed_schema2_closure_branch_equiv_skipped_and_schema3() {
             ]
         }]
     });
-    let exp2 = rev(&s2.to_string(), false).unwrap();
+    let exp2 =
+        convert_from_ci_reviewed_policy(&mut ctx, &s2.to_string(), &cwd, REPO, SHA, "main", false)
+            .unwrap();
     assert_eq!(exp2.workflows.len(), 1);
     assert_eq!(exp2.source_fingerprint.len(), 64);
 
     let mut bad_cl = s2;
     bad_cl["closure"]["inventory"]["count"] = json!(2);
-    assert!(rev(&bad_cl.to_string(), false).is_none());
+    assert!(
+        convert_from_ci_reviewed_policy(
+            &mut ctx,
+            &bad_cl.to_string(),
+            &cwd,
+            REPO,
+            SHA,
+            "main",
+            false
+        )
+        .is_none()
+    );
 
     cache_git(
         &mut ctx,
@@ -450,6 +460,11 @@ fn w6_ci_reviewed_schema2_closure_branch_equiv_skipped_and_schema3() {
         }]
     });
     let s3_raw = s3.to_string();
-    assert!(rev(&s3_raw, false).is_none());
-    assert!(rev(&s3_raw, true).is_some());
+    assert!(
+        convert_from_ci_reviewed_policy(&mut ctx, &s3_raw, &cwd, REPO, SHA, "main", false)
+            .is_none()
+    );
+    assert!(
+        convert_from_ci_reviewed_policy(&mut ctx, &s3_raw, &cwd, REPO, SHA, "main", true).is_some()
+    );
 }

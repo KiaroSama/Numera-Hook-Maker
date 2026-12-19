@@ -2,6 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use chrono::{Duration, Utc};
+use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::paths::normalize_path;
 use nhm_core::process_tree::get_process_snapshot;
 use nhm_hooks::git_sync_check;
