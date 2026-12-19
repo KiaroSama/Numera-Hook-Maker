@@ -139,8 +139,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             "WRITING VOICE: Persian (both): {persian_keys}; Russian: `anthropic-skills:great-russian`; English: `humanizer:humanizer`. Read global-writing-voice-rules.md FULL; load before prose. {PERSIAN_FORMAT_NOTE}"
         );
         match input.source.as_deref().unwrap_or("") {
-            "compact" => msg.push_str(" Session compacted: reload voice skill now."),
-            "resume" => msg.push_str(" Session resumed: reload voice skill now."),
+            source if source.eq_ignore_ascii_case("compact") => {
+                msg.push_str(" Session compacted: reload voice skill now.")
+            }
+            source if source.eq_ignore_ascii_case("resume") => {
+                msg.push_str(" Session resumed: reload voice skill now.")
+            }
             _ => {}
         }
         return message_output(

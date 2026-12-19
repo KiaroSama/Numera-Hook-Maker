@@ -355,3 +355,44 @@ fn sync_notice_native_acknowledgment_persists_review_and_advances_pages() {
     assert!(review("failed-save-session").is_empty());
     assert!(!state_path.with_extension("scan").exists());
 }
+
+#[test]
+fn writing_voice_reloads_on_mixed_case_resume_and_compact_sources() {
+    let env = IsolatedEnv::new();
+    for (source, expected) in [
+        (
+            "COMPACT",
+            Some("Session compacted: reload voice skill now."),
+        ),
+        ("Resume", Some("Session resumed: reload voice skill now.")),
+        ("startup", None),
+        (" compact ", None),
+    ] {
+        let input = json!({
+            "cwd": env.project,
+            "hook_event_name": "SessionStart",
+            "source": source,
+            "session_id": format!("voice-reload-{source:?}")
+        });
+        let result = env.run(
+            &["hook", "Writing-Voice-Check", "--client", "claude"],
+            &input.to_string(),
+            None,
+        );
+        assert_eq!(result.code, 0, "{}", result.stderr);
+        assert!(result.stdout.contains("WRITING VOICE"), "{}", result.stdout);
+        if let Some(notice) = expected {
+            assert!(
+                result.stdout.contains(notice),
+                "{source}: {}",
+                result.stdout
+            );
+        } else {
+            assert!(
+                !result.stdout.contains("reload voice skill now"),
+                "{source}: {}",
+                result.stdout
+            );
+        }
+    }
+}
