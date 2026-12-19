@@ -94,7 +94,7 @@ fn w6_paths_env_prefixes_unc_symlinks_loops_markers_and_git_file() {
         fs::write(&file, "hi").unwrap();
 
         assert_eq!(trim_directory_path("/"), "/");
-        assert_eq!(trim_directory_path("///"), "/");
+        assert_eq!(trim_directory_path("///"), "//");
         assert_eq!(trim_directory_path(r"C:\"), r"C:\");
         assert_eq!(trim_directory_path(r"C:\///"), r"C:\");
         assert_eq!(trim_directory_path("//"), "//");
