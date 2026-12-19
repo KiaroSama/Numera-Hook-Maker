@@ -232,6 +232,10 @@ fn rules_inventory_reports_changes_and_selects_the_active_client_policy() {
     fs::write(rules.join("new.md"), "# Current\n").unwrap();
     fs::remove_file(rules.join("retired.md")).unwrap();
     let changed = run_rules(&env, "claude", session_start.clone());
+    let report: serde_json::Value = serde_json::from_str(&changed).unwrap();
+    let context = report["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("rules inventory context");
     for (marker, file) in [
         ("NEW", "new.md"),
         ("CHANGED", "styles.md"),
@@ -239,10 +243,9 @@ fn rules_inventory_reports_changes_and_selects_the_active_client_policy() {
     ] {
         let expected = format!("- {marker}: ");
         assert!(
-            changed
-                .split(&expected)
-                .nth(1)
-                .is_some_and(|tail| { tail.split("\\n").next().unwrap_or("").contains(file) }),
+            context
+                .lines()
+                .any(|line| line.starts_with(&expected) && line.contains(file)),
             "{expected}{file}: {changed}",
         );
     }
