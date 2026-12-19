@@ -74,3 +74,14 @@ timeout fields, preserving the Stop registration's precedence and the
 correct count at or beyond the threshold. In an isolated fixture the
 legacy report used 0.2 seconds and counted one sample at or above it;
 the previous Rust code incorrectly selected another event's 12-second limit.
+
+### Docs-Freshness tracked-document ranking
+
+With a one-item shortlist and tracked `a-notes.md`, `guides/ideas.md`, and
+`z-other.md`, the pinned PowerShell 7.5.4 function recommends
+`guides/ideas.md` for both `guides/module.rs` and `GUIDES/module.rs`; it
+keeps `a-notes.md` first for an unrelated directory. Rust previously put
+the unrelated root note first for the differently cased path. The native
+test uses a disposable Git index and checks all three exact output lines.
+Only ranking comparison keys are case-folded: tracked/displayed paths,
+review scopes, acknowledgment validation, and other decisions are unchanged.
