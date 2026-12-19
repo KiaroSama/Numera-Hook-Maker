@@ -44,8 +44,8 @@ pub struct CompletionLedger {
 }
 
 fn same_canonical_path(a: &Path, b: &Path) -> bool {
-    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
-    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
     normalize_path(&ca.to_string_lossy())
         .eq_ignore_ascii_case(&normalize_path(&cb.to_string_lossy()))
 }
@@ -342,9 +342,9 @@ impl CompletionLedger {
             "result"
         };
         let prefix = format!("TestRunGuard-{expected_kind}-{}", self.project_key);
-        let parent = Path::new(&rec.path).parent()?.to_string_lossy();
+        let parent = Path::new(&rec.path).parent()?;
         let leaf = Path::new(&rec.path).file_name()?.to_string_lossy();
-        if !same_canonical_path(Path::new(&parent.as_ref()), &self.state_dir)
+        if !same_canonical_path(parent, &self.state_dir)
             || !leaf.starts_with(&prefix)
             || !leaf.ends_with(".json")
         {
