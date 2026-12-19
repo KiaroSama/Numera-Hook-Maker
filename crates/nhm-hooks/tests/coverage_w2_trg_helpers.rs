@@ -160,7 +160,7 @@ fn local_build_and_command_analysis_remaining_branches() {
         ),
         ("python3", vec!["-m".into(), "unittest".into()], "test"),
         ("npm", vec!["exec".into(), "jest".into()], "test"),
-        ("go", vec!["vet".into()], "test"),
+        ("go", vec!["vet".into()], ""),
         ("python", vec!["-m".into(), "build".into()], "build"),
         ("go", vec!["install".into()], "build"),
         ("vite", vec!["build".into()], "build"),

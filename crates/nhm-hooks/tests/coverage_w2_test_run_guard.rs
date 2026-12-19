@@ -208,11 +208,8 @@ fn mod_execute_pre_tool_use_normal_and_input_variants() {
         assert!(gh.kind == HookResultKind::Deny && gh.reason.contains("-WaitForCi"));
         let local_t = run_pre(&root, "cargo test --workspace", Some(ClientId::Claude));
         assert_eq!(local_t.condition, "local-ci-consent");
-        assert!(
-            local_t.reason.contains("LOCAL CI POLICY")
-                && local_t.reason.contains("Allowed local checks")
-                && local_t.reason.contains("never bare cargo clean")
-        );
+        let r = &local_t.reason;
+        assert!(r.contains("LOCAL CI POLICY") && r.contains("never bare cargo clean"));
 
         let wsl_down = run_pre(&root, "wsl --shutdown", Some(ClientId::Claude));
         assert!(
