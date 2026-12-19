@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use nhm_core::json_io::{add_carryover_note, get_carryover_text};
 use nhm_core::mcp_disable::{
     HarnessDisablePaths, get_project_disabled_mcp_servers,
     get_project_disabled_mcp_servers_with_paths, test_mcp_server_disabled,
