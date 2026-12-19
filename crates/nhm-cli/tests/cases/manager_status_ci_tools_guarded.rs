@@ -99,6 +99,46 @@ fn validate_config_repo_trust_and_report_cost_cli_roundtrip() {
 }
 
 #[test]
+fn status_scan_finds_projects_under_ordinary_build_dist_and_target_folders() {
+    let env = IsolatedEnv::new();
+    for parent in ["build", "dist", "target", "node_modules"] {
+        let settings = env.project.join(parent).join("project").join(".claude");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(
+            settings.join("settings.json"),
+            json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":"inert-status-fixture"}]}]}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let result_path = env.root.join("status.json");
+    let out = env.run(
+        &[
+            "status",
+            "--scan-root",
+            env.project.to_str().unwrap(),
+            "--result-path",
+            result_path.to_str().unwrap(),
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+            "--no-persist",
+        ],
+        "",
+        None,
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    assert_eq!(result["overall"], "ok");
+    assert_eq!(result["counts"]["settingsFiles"], 3);
+    assert_eq!(result["counts"]["logicalHooks"], 3);
+    assert_eq!(result["coverage"]["prunedDirectories"], 1);
+    assert_eq!(result["coverage"]["prunedNames"], json!(["node_modules"]));
+    assert_eq!(result["recordsAdded"], 0);
+    assert!(!std::path::Path::new(result["registryPath"].as_str().unwrap()).exists());
+}
+
+#[test]
 fn status_scan_ci_evidence_and_run_tests_guarded_work_via_cli() {
     let env = IsolatedEnv::new();
     init_git_repo(&env.project);
