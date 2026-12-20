@@ -4,7 +4,7 @@ use crate::catalog::{effective_timeout_seconds, expected_matcher, find_catalog_e
 use crate::installer::migration::find_retired_default_migration;
 use crate::installer::native_git::{build_pre_push_wrapper_body, compare_pre_push_wrapper_body};
 use crate::installer::settings::{
-    build_hook_command_with_profile, handler_belongs_to_install, read_or_create_settings_object,
+    handler_belongs_to_install, read_or_create_settings_object, registration_command,
     resolve_binary_command_path,
 };
 use crate::path_canonical::trim_trailing_dir_sep;
@@ -163,16 +163,31 @@ fn check_client_subrecord_drift(
     if !settings_path.is_file() {
         return Some("settings file missing".to_owned());
     }
-    let doc = read_or_create_settings_object(settings_path).ok()?;
+    let doc = match read_or_create_settings_object(settings_path) {
+        Ok(doc) => doc,
+        Err(e) => return Some(e),
+    };
     let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) else {
         return Some("hooks section missing".to_owned());
     };
 
-    let expected_cmd = build_hook_command_with_profile(
+    // Keep registrations written before record IDs were embedded valid.
+    let command_id = if record.scope == "project" && sub.command.contains(" --record-id ") {
+        crate::registry::model::derive_install_record_id(
+            &record.friendly_name,
+            &record.target_project_root,
+            &record.profile,
+        )
+    } else {
+        String::new()
+    };
+    let expected_cmd = registration_command(
         binary_path,
         &record.friendly_name,
         client_id,
         &record.profile,
+        &record.config_path,
+        &command_id,
     );
     let expected_timeout = effective_timeout_seconds(entry, Some(sub.timeout));
     if sub.command.trim() != expected_cmd || sub.timeout < expected_timeout {
@@ -185,6 +200,25 @@ fn check_client_subrecord_drift(
         return Some("legacy runtimeRoot needs upgrade".to_owned());
     }
 
+    for (event, groups) in hooks_obj {
+        if !sub.events.contains(event)
+            && groups.as_array().is_some_and(|list| {
+                list.iter()
+                    .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+                    .flatten()
+                    .any(|handler| {
+                        handler_belongs_to_install(
+                            handler,
+                            &record.friendly_name,
+                            &record.internal_name,
+                            &record.profile,
+                        )
+                    })
+            })
+        {
+            return Some(format!("unexpected registration for '{event}'"));
+        }
+    }
     for ev in &sub.events {
         let Some(groups) = hooks_obj.get(ev).and_then(Value::as_array) else {
             return Some(format!("missing event '{ev}'"));
@@ -207,7 +241,13 @@ fn check_client_subrecord_drift(
                     count_owned += 1;
                     let cmd = h.get("command").and_then(Value::as_str).unwrap_or("");
                     let to = h.get("timeout").and_then(Value::as_u64).unwrap_or(0);
-                    if cmd == expected_cmd && to == expected_timeout && group_matcher == exp_matcher
+                    if cmd == expected_cmd
+                        && to == expected_timeout
+                        && group_matcher == exp_matcher
+                        && h.get("type").and_then(Value::as_str) == Some("command")
+                        && (client_id != "codex"
+                            || h.get("commandWindows").and_then(Value::as_str)
+                                == Some(expected_cmd.as_str()))
                     {
                         found_exact = true;
                     }

@@ -57,6 +57,24 @@ pub fn build_hook_command_with_profile(
     }
 }
 
+pub(crate) fn registration_command(
+    binary: &str,
+    hook: &str,
+    client: &str,
+    profile: &str,
+    config: &str,
+    record_id: &str,
+) -> String {
+    let mut cmd = build_hook_command_with_profile(binary, hook, client, profile);
+    if find_catalog_entry(hook).is_some_and(|entry| entry.is_sync_engine) && !config.is_empty() {
+        cmd.push_str(&format!(" --config-path \"{}\"", config.replace('\\', "/")));
+    }
+    if !record_id.is_empty() {
+        cmd.push_str(&format!(" --record-id {record_id}"));
+    }
+    cmd
+}
+
 /// Formats statusMessage displayed by Codex / Claude registrations.
 pub fn build_status_message(hook_name: &str, profile: &str) -> String {
     if find_catalog_entry(hook_name).is_some_and(|e| e.is_sync_engine) {
@@ -87,10 +105,10 @@ pub fn parse_nhm_command(cmd: &str) -> Option<(String, String)> {
     {
         let hook = caps.get(1)?.as_str().to_owned();
         let profile = PROFILE_RE
-            .get_or_init(|| Regex::new(r#"(?i)--?profile\s+"?([^"\s]+)"?"#).ok())
+            .get_or_init(|| Regex::new(r#"(?i)\s--?profile\s+(?:"([^"]+)"|([^\s"]+))"#).ok())
             .as_ref()
             .and_then(|p| p.captures(trimmed))
-            .and_then(|c| c.get(1))
+            .and_then(|c| c.get(1).or_else(|| c.get(2)))
             .map(|m| m.as_str().to_owned())
             .unwrap_or_default();
         return Some((hook, profile));
@@ -106,10 +124,10 @@ pub fn parse_nhm_command(cmd: &str) -> Option<(String, String)> {
         let leaf = caps.get(2)?.as_str();
         let hook = leaf.strip_suffix(".ps1").unwrap_or(leaf).to_owned();
         let profile = PROFILE_RE
-            .get_or_init(|| Regex::new(r#"(?i)--?profile\s+"?([^"\s]+)"?"#).ok())
+            .get_or_init(|| Regex::new(r#"(?i)\s--?profile\s+(?:"([^"]+)"|([^\s"]+))"#).ok())
             .as_ref()
             .and_then(|p| p.captures(trimmed))
-            .and_then(|c| c.get(1))
+            .and_then(|c| c.get(1).or_else(|| c.get(2)))
             .map(|m| m.as_str().to_owned())
             .unwrap_or_default();
         return Some((hook, profile));
@@ -214,6 +232,8 @@ pub struct SettingsRegistrationSpec<'a> {
     pub friendly_name: &'a str,
     pub source_name: &'a str,
     pub profile_id: &'a str,
+    pub config_path: &'a str,
+    pub record_id: &'a str,
     pub events: &'a [String],
     pub binary_path: &'a str,
     pub timeout: u64,
@@ -255,7 +275,14 @@ pub fn upsert_client_settings_registration(
         prune_event_handlers(hooks_obj, &ev, friendly_name, source_name, profile_id);
     }
 
-    let cmd = build_hook_command_with_profile(binary_path, friendly_name, client_id, profile_id);
+    let cmd = registration_command(
+        binary_path,
+        friendly_name,
+        client_id,
+        profile_id,
+        spec.config_path,
+        spec.record_id,
+    );
     let status = build_status_message(friendly_name, profile_id);
     let handler = if client_id == "codex" {
         json!({
@@ -478,6 +505,8 @@ mod tests {
                         friendly_name: name,
                         source_name: name,
                         profile_id: "",
+                        config_path: "",
+                        record_id: "",
                         events,
                         binary_path: "nhm",
                         timeout: 90,

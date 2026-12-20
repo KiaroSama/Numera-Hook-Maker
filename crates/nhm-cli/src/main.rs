@@ -1,21 +1,22 @@
 //! Single binary entrypoint for `Numera Hook Maker`.
 
 pub mod branding;
+mod fleet_cli;
 mod hook_cli;
 mod verify_binary;
 
 use clap::{Args, Parser, Subcommand};
+use fleet_cli::{UpdateFleetArgs, run_update};
 use hook_cli::{HookArgs, run_hook_command};
 use nhm_core::selection::parse_menu_selection;
 use nhm_manager::ci_tools::{
     CiEvidenceRequest, CiReviewRequest, CostReportOptions, TrustAction, run_ci_input_evidence,
     run_ci_workload_review, run_cost_report, run_repository_trust, validate_sync_config_file,
 };
-use nhm_manager::fleet::{FleetSummary, preview_fleet_update, run_fleet_update};
 use nhm_manager::guarded_runner::{GuardedRunRequest, run_tests_guarded};
 use nhm_manager::installer::bridges::execute_upstream_bridge_event;
 use nhm_manager::installer::install::{InstallRequest, install_hook};
-use nhm_manager::installer::repair::repair_hook_by_id;
+use nhm_manager::installer::repair::repair_selected;
 use nhm_manager::path_canonical::trim_trailing_dir_sep;
 use nhm_manager::registry::model::InstallRecord;
 use nhm_manager::registry::storage::read_install_registry;
@@ -27,7 +28,6 @@ use nhm_manager::status::{
 use nhm_manager::uninstaller::discovered::uninstall_discovered_record;
 use nhm_manager::uninstaller::uninstall::{UninstallRequest, uninstall_hook};
 use nhm_manager::wizard::{WizardOptions, run_wizard};
-use serde_json::json;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -127,19 +127,6 @@ struct UninstallDiscoveredArgs {
 }
 
 #[derive(Debug, Args)]
-struct UpdateFleetArgs {
-    #[arg(long)]
-    tool_root: Option<PathBuf>,
-    #[arg(long)]
-    config_path: Option<PathBuf>,
-    #[arg(long)]
-    json: bool,
-    /// Apply changes; omit for a read-only preview.
-    #[arg(long)]
-    apply: bool,
-}
-
-#[derive(Debug, Args)]
 struct StatusArgs {
     #[arg(long)]
     scan_root: Option<PathBuf>,
@@ -157,6 +144,11 @@ struct StatusArgs {
 
 #[derive(Debug, Args)]
 struct RepairArgs {
+    /// Preview one installed client unless --apply is supplied.
+    #[arg(long)]
+    client: Option<String>,
+    #[arg(long)]
+    apply: bool,
     #[arg(long)]
     record_id: String,
     #[arg(long)]
@@ -211,8 +203,8 @@ struct ReportCostArgs {
     project_root: Option<PathBuf>,
     #[arg(long)]
     transcript_path: Option<PathBuf>,
-    #[arg(long, default_value_t = 3)]
-    newest: usize,
+    #[arg(long, default_value_t = 3, value_parser=clap::value_parser!(u16).range(1..=1000))]
+    newest: u16,
     #[arg(long)]
     json: bool,
 }
@@ -430,16 +422,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some(Commands::UpdateFleet(a)) => {
-            let tr = default_tool_root(a.tool_root.as_ref());
-            let summary = if a.apply {
-                run_fleet_update(&tr, a.config_path.as_deref())
-            } else {
-                preview_fleet_update(&tr)
-            };
-            print_fleet_summary(&summary, a.json, a.apply);
-            if summary.failed > 0 { 1 } else { 0 }
-        }
+        Some(Commands::UpdateFleet(a)) => run_update(a),
         Some(Commands::Status(a)) => {
             let tr = default_tool_root(a.tool_root.as_ref());
             let scan_root = a
@@ -471,8 +454,17 @@ fn main() -> ExitCode {
         }
         Some(Commands::Repair(a)) => {
             let tr = default_tool_root(a.tool_root.as_ref());
-            match repair_hook_by_id(&tr, &a.record_id) {
-                Ok(rep) => {
+            match repair_selected(
+                &tr,
+                &a.record_id,
+                a.client.as_deref(),
+                a.apply || a.client.is_none(),
+            ) {
+                Ok(None) => {
+                    println!("Selected binding found. Use --apply to repair it.");
+                    0
+                }
+                Ok(Some(rep)) => {
                     if let Some(ref e) = rep.error {
                         eprintln!("{e}");
                     }
@@ -538,7 +530,7 @@ fn main() -> ExitCode {
             match run_cost_report(&CostReportOptions {
                 project_root: a.project_root,
                 transcript_path: a.transcript_path,
-                newest: a.newest,
+                newest: usize::from(a.newest),
                 json: a.json,
             }) {
                 Ok((_out, rendered)) => {
@@ -666,53 +658,6 @@ fn main() -> ExitCode {
         1u8
     };
     ExitCode::from(clamped)
-}
-
-fn print_fleet_summary(s: &FleetSummary, as_json: bool, apply: bool) {
-    let mode = if apply { "apply" } else { "preview" };
-    if as_json {
-        println!(
-            "{}",
-            json!({
-                "mode": mode,
-                "totalManaged": s.total_managed,
-                "current": s.current,
-                "stale": s.stale,
-                "pendingMigration": s.pending_migration,
-                "unreachable": s.unreachable,
-                "skipped": s.skipped,
-                "updated": s.updated,
-                "failed": s.failed,
-                "bridgesSynced": s.bridges_synced,
-                "legacyScriptsCleaned": s.legacy_scripts_cleaned,
-                "errors": s.errors,
-            })
-        );
-    } else {
-        println!(
-            "Fleet {mode}: total={} current={} stale={} pendingMigration={} unreachable={} skipped={} updated={} failed={} bridgesSynced={} legacyScriptsCleaned={}",
-            s.total_managed,
-            s.current,
-            s.stale,
-            s.pending_migration,
-            s.unreachable,
-            s.skipped,
-            s.updated,
-            s.failed,
-            s.bridges_synced,
-            s.legacy_scripts_cleaned
-        );
-        if !apply {
-            if s.failed == 0 {
-                println!("No changes made. Use --apply to update the fleet.");
-            } else {
-                println!("No changes made. Resolve the reported errors before applying.");
-            }
-        }
-        for err in &s.errors {
-            eprintln!("ERROR: {err}");
-        }
-    }
 }
 
 fn run_relocate_cli(a: &RelocateArgs) -> i32 {

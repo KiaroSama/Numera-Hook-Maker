@@ -84,6 +84,14 @@ fn resolve_runtime_policy_path() -> PathBuf {
 
 /// Entrypoint for `Ci-Status-Check` Stop / SubagentStop gate.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
+    execute_with_policy(input, client, None)
+}
+
+pub fn execute_with_policy(
+    input: &HookInput,
+    client: Option<ClientId>,
+    policy: Option<PathBuf>,
+) -> HookOutput {
     let receipt = GateReceiptGuard::start(input, HOOK_NAME);
     let event_name = if input.event_name_str().trim().is_empty() {
         "Stop"
@@ -120,7 +128,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let external_state_path = state_dir.join(format!("CiStatusCheck-External-{state_key}.txt"));
     let notice_path = state_dir.join(format!("CiStatusCheck-Notice-{state_key}.txt"));
     let wait_path = get_ci_wait_path(&state_dir, &repo_slug, &sha);
-    let runtime_policy_path = resolve_runtime_policy_path();
+    let runtime_policy_path = policy.unwrap_or_else(resolve_runtime_policy_path);
 
     let bctx = CiBlockContext {
         wait_path: &wait_path,

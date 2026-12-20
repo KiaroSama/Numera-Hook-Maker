@@ -8,9 +8,9 @@ use crate::catalog::{effective_timeout_seconds, find_catalog_entry};
 use crate::installer::bridges::sync_project_upstream_bridges;
 use crate::installer::native_git::install_ignore_pre_push;
 use crate::installer::settings::{
-    SettingsRegistrationSpec, build_hook_command_with_profile, build_status_message,
-    client_runtime_root, migrate_legacy_user_env, normalize_client_ids,
-    resolve_binary_command_path, upsert_client_settings_registration,
+    SettingsRegistrationSpec, build_status_message, client_runtime_root, migrate_legacy_user_env,
+    normalize_client_ids, registration_command, resolve_binary_command_path,
+    upsert_client_settings_registration,
 };
 use crate::path_canonical::{resolve_real_directory_path, trim_trailing_dir_sep};
 use crate::registry::model::{
@@ -99,6 +99,45 @@ fn resolve_client_plans(
     Ok(plans)
 }
 
+fn validate_install(req: &InstallRequest, is_engine: bool) -> Result<String, String> {
+    if req.timeout.is_some_and(|t| !(5..=600).contains(&t)) {
+        return Err("Timeout must be between 5 and 600 seconds.".to_owned());
+    }
+    if !is_engine {
+        return Ok(req.config_path.clone());
+    }
+    let path = if req.config_path.trim().is_empty() {
+        req.tool_root.join("sync-hooks.json")
+    } else {
+        PathBuf::from(&req.config_path)
+    };
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let config = crate::ci_tools::validate_config::read_validated_config(&path)?;
+    if !req.profile.trim().is_empty() {
+        let profile = config["profiles"]
+            .as_array()
+            .and_then(|profiles| {
+                profiles.iter().find(|p| {
+                    p["id"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&req.profile))
+                })
+            })
+            .ok_or_else(|| format!("Profile '{}' was not found in sync config", req.profile))?;
+        if profile["routes"].as_array().is_none_or(Vec::is_empty) {
+            return Err("Selected sync profile has no routes".to_owned());
+        }
+    }
+    let config_path = path.to_string_lossy().into_owned();
+    if [&config_path, &req.profile]
+        .iter()
+        .any(|arg| arg.contains(['"', '\n', '\r', '$', '`', '%']))
+    {
+        return Err("Unsafe characters in sync command argument".into());
+    }
+    Ok(config_path)
+}
+
 fn install_hook_inner(
     req: &InstallRequest,
     bindings: Option<&BTreeMap<&str, ClientRepairBinding<'_>>>,
@@ -128,6 +167,24 @@ fn install_hook_inner(
 
     let friendly_name = entry.map_or_else(|| req.hook_name.clone(), |e| e.internal_name.to_owned());
     let is_sync_engine = entry.is_some_and(|e| e.is_sync_engine);
+    let config_path = match validate_install(req, is_sync_engine) {
+        Ok(path) => path,
+        Err(msg) => {
+            acc.set(
+                "validation",
+                ComponentStatus::Failed,
+                "invalidOptions",
+                &msg,
+            );
+            return InstallReport {
+                overall: acc.write_to_path(req.result_path.as_deref()),
+                record: None,
+                acc,
+                messages,
+                error: Some(msg),
+            };
+        }
+    };
     let scope = if req.scope.eq_ignore_ascii_case("global") {
         "global".to_owned()
     } else {
@@ -241,6 +298,11 @@ fn install_hook_inner(
     let shared_timeout = req.timeout.or(prev_timeout);
     let binary_path = resolve_binary_command_path(Some(&req.tool_root));
 
+    let command_id = if scope == "project" {
+        record_id.as_str()
+    } else {
+        ""
+    };
     let mut subrecords: BTreeMap<String, Option<ClientSubrecord>> = BTreeMap::new();
     let now_utc = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
 
@@ -272,6 +334,8 @@ fn install_hook_inner(
             friendly_name: &friendly_name,
             source_name: &friendly_name,
             profile_id: &req.profile,
+            config_path: &config_path,
+            record_id: command_id,
             events: &plan.supported,
             binary_path: &binary_path,
             timeout: effective_timeout,
@@ -281,11 +345,13 @@ fn install_hook_inner(
                 let cap = get_client_capability(&plan.client_id).ok();
                 let runtime_root =
                     client_runtime_root(&scope, &project_root, &plan.client_id).unwrap_or_default();
-                let cmd = build_hook_command_with_profile(
+                let cmd = registration_command(
                     &binary_path,
                     &friendly_name,
                     &plan.client_id,
                     &req.profile,
+                    &config_path,
+                    command_id,
                 );
                 let mut degraded = Vec::new();
                 if !plan.unsupported.is_empty() {
@@ -406,7 +472,7 @@ fn install_hook_inner(
         scope,
         target_project_root: project_root,
         profile: req.profile.clone(),
-        config_path: req.config_path.clone(),
+        config_path,
         source_manifest: Vec::new(),
         clients: subrecords,
         native_git,

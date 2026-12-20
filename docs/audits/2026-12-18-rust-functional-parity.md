@@ -94,3 +94,25 @@ Rust previously stripped the leading space before classifying the marker,
 then discarded both lines as if they were shebangs. The regression checks
 the extracted prose, detected language, and standalone shebang exclusion
 using strings only; it does not execute either input.
+
+## Fleet and registration follow-up
+
+Compared the same PowerShell reference with Rust `90b3101`. The previous catalog
+and wizard work is already present on that baseline. The follow-up focused on
+observable management behavior.
+
+| PowerShell behavior | Rust regression evidence |
+| --- | --- |
+| Project selection, markers, comparisons and update logs | `fleet_parity.rs` checks preview, isolation of a second project, literal matching, repair readback and exit status. Fleet unit tests check manifest hashes and path containment. |
+| Moved project recovery | A copied registration must make discovery ambiguous. A unique move preserves different Claude and Codex events and timeouts. |
+| Client repair and sync profile selection | CLI tests verify that a preview leaves both clients unchanged, apply repairs one, and an explicit config and profile control runtime routes. |
+| CI review of managed installs | Manager tests exercise a native registration with a shared binary, per-client policy and registration validation. |
+
+Rust Anything 6.3.0 analyzed the PowerShell tree. Dynamic execution blocked
+automatic conversion of 34 units. An isolated PowerShell adapter for marker
+parsing, project selection and missing-marker checks matched the Rust port on
+451 recorded cases and 543 fresh cases (seed 514484328). The PowerShell gate
+skips its built-in held-out step, so the fresh run was separate. The shipped
+code uses native typed records and stricter file containment. The differential
+counts apply to the isolated functions only. Full CLI behavior is tested
+separately. Coverage cannot establish equivalence across every host and hook.

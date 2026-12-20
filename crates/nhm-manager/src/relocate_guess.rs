@@ -61,7 +61,7 @@ fn nearest_existing_ancestor(old_root: &str) -> Option<PathBuf> {
     None
 }
 
-fn collect_folder_record_ids(dir: &Path) -> HashSet<String> {
+pub(crate) fn collect_folder_record_ids(dir: &Path) -> HashSet<String> {
     let mut ids = HashSet::new();
     for rel in HOOK_DIR_REL_PATHS {
         let base = dir.join(rel);
@@ -74,6 +74,12 @@ fn collect_folder_record_ids(dir: &Path) -> HashSet<String> {
                 continue;
             };
             if !meta.is_file() || meta.len() > GUESS_MAX_FILE_BYTES {
+                continue;
+            }
+            if !meta_path
+                .canonicalize()
+                .is_ok_and(|p| dir.canonicalize().is_ok_and(|d| p.starts_with(d)))
+            {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&meta_path) else {

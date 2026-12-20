@@ -230,11 +230,23 @@ fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {
 
 /// Executes `Cross-Project-.ai-Knowledge-Sync` for the given `HookInput`.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
+    execute_binding(input, client, None, "")
+}
+
+/// Use only the installation arguments supplied by the launcher, never stdin fields.
+pub fn execute_binding(
+    input: &HookInput,
+    client: Option<ClientId>,
+    config: Option<&Path>,
+    profile: &str,
+) -> HookOutput {
     let event_name = input.event_name_str();
     if event_name.trim().is_empty() {
         return silent_out(event_name, client);
     }
-    let cfg_path = resolve_sync_config();
+    let cfg_path = config
+        .map(Path::to_path_buf)
+        .unwrap_or_else(resolve_sync_config);
     let Ok(binary_path) = std::env::current_exe() else {
         return silent_out(event_name, client);
     };
@@ -255,7 +267,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     } else {
         input.cwd_str().to_owned()
     };
-    let contexts = get_matching_routes(&cfg, &work_dir, event_name, "", "");
+    let contexts = get_matching_routes(&cfg, &work_dir, event_name, profile, "");
     if contexts.is_empty() {
         return silent_out(event_name, client);
     }

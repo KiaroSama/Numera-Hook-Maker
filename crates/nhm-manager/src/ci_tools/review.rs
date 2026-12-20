@@ -122,6 +122,18 @@ fn bytes_sha256_or_absent(bytes: Option<&[u8]>) -> String {
     }
 }
 
+/// Native installations share an executable. Keep enrollment separate for
+/// each project and client, outside both the binary and the project tree.
+pub fn native_policy_path(tool_root: &Path, id: &str, client: &str) -> Option<PathBuf> {
+    if !matches!(client, "claude" | "codex")
+        || id.len() != 10
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(get_install_state_dir(tool_root).join(format!("ci-policy-{id}-{client}.json")))
+}
+
 fn select_review_target(req: &CiReviewRequest) -> Result<ReviewSelection, &'static str> {
     let record =
         get_install_record_by_id(&req.tool_root, &req.record_id).ok_or("record-missing")?;
@@ -154,6 +166,29 @@ fn select_review_target(req: &CiReviewRequest) -> Result<ReviewSelection, &'stat
         .filter(|s| s.installed)
         .ok_or("client-missing")?;
 
+    let binary = crate::installer::resolve_binary_command_path(Some(&req.tool_root));
+    if paths_equal_platform(&sub.runtime_script, &binary) {
+        let policy_path = native_policy_path(&req.tool_root, &req.record_id, &req.client)
+            .ok_or("identity-changed")?;
+        let directory = get_install_state_dir(&req.tool_root);
+        if !sub.enabled
+            || record.id != req.record_id
+            || !paths_equal_platform(&record.source_script, &binary)
+            || !sub
+                .command
+                .ends_with(&format!(" --record-id {}", record.id))
+            || path_has_reparse_component(&directory)
+        {
+            return Err("identity-changed");
+        }
+        let bytes = serde_json::to_vec(&record).map_err(|_| "identity-changed")?;
+        return Ok(ReviewSelection {
+            record,
+            directory,
+            policy_path,
+            metadata_bytes_hash: sha256_hex(&bytes),
+        });
+    }
     let dir_raw = Path::new(&sub.runtime_script)
         .parent()
         .map(|p| p.to_path_buf())

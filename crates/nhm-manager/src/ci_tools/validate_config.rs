@@ -54,7 +54,7 @@ pub fn validate_sync_config_value(config: &Value) -> SyncConfigValidation {
         if profile_id.is_empty() {
             return SyncConfigValidation::fail("every profile requires a non-empty id");
         }
-        if !profile_ids.insert(profile_id.to_owned()) {
+        if !profile_ids.insert(profile_id.to_lowercase()) {
             return SyncConfigValidation::fail(format!("duplicate profile id: {profile_id}"));
         }
 
@@ -138,6 +138,10 @@ pub fn validate_sync_config_value(config: &Value) -> SyncConfigValidation {
 
 /// Validates a `sync-hooks.json` file on disk (`Validate-Config`).
 pub fn validate_sync_config_file(path: &Path) -> Result<String, String> {
+    read_validated_config(path).map(|_| "Configuration is valid.".to_owned())
+}
+
+pub(crate) fn read_validated_config(path: &Path) -> Result<Value, String> {
     let raw = read_utf8_strict(path, MAX_SYNC_CONFIG_BYTES)
         .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
     let trimmed = raw.trim_start_matches('\u{feff}');
@@ -145,7 +149,7 @@ pub fn validate_sync_config_file(path: &Path) -> Result<String, String> {
         .map_err(|e| format!("Invalid JSON in '{}': {e}", path.display()))?;
     let res = validate_sync_config_value(&parsed);
     if res.ok {
-        Ok("Configuration is valid.".to_owned())
+        Ok(parsed)
     } else {
         let mut chars = res.reason.chars();
         let formatted = match chars.next() {

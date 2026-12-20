@@ -313,34 +313,67 @@ pub fn invoke_project_relocation(
         if clients.iter().any(|c| c == "codex") {
             has_codex = true;
         }
-        let events = rec
-            .clients
-            .values()
-            .flatten()
-            .find_map(|s| (!s.events.is_empty()).then(|| s.events.clone()))
-            .unwrap_or_default();
-        let timeout = rec.clients.values().flatten().map(|s| s.timeout).max();
-
-        let req = InstallRequest {
-            tool_root: tool_root.to_path_buf(),
-            hook_name: rec.friendly_name.clone(),
-            scope: "project".to_owned(),
-            target_project: new_root.to_owned(),
-            events,
-            clients: clients.clone(),
-            timeout,
-            profile: rec.profile.clone(),
-            config_path: rec.config_path.clone(),
-            result_path: None,
-            batch_backup_stamp: batch_stamp.clone(),
-            skip_registry_write: true,
-        };
-        let report = install_hook(&req);
-        if report.overall != OverallResult::Failed {
-            installed += clients.len();
-            replaced += 1;
-            if let Some(new_rec) = report.record {
+        if clients.is_empty() {
+            failures.push(format!("{}: no installed clients", rec.friendly_name));
+            continue;
+        }
+        let mut complete = true;
+        for client in &clients {
+            let Some(sub) = rec
+                .clients
+                .get(client)
+                .and_then(Option::as_ref)
+                .filter(|s| !s.events.is_empty())
+            else {
+                failures.push(format!(
+                    "{} / {client}: missing recorded events",
+                    rec.friendly_name
+                ));
+                install_failed += 1;
+                complete = false;
+                continue;
+            };
+            let req = InstallRequest {
+                tool_root: tool_root.to_path_buf(),
+                hook_name: rec.friendly_name.clone(),
+                scope: "project".to_owned(),
+                target_project: new_root.to_owned(),
+                events: sub.events.clone(),
+                clients: vec![client.clone()],
+                timeout: (sub.timeout > 0).then_some(sub.timeout),
+                profile: rec.profile.clone(),
+                config_path: rec.config_path.clone(),
+                result_path: None,
+                batch_backup_stamp: batch_stamp.clone(),
+                skip_registry_write: true,
+            };
+            let report = install_hook(&req);
+            if report.overall == OverallResult::Ok
+                && let Some(new_rec) = report.record
+                && new_rec.installed_client_names().contains(client)
+            {
+                installed += 1;
                 new_records.push(new_rec);
+            } else {
+                install_failed += 1;
+                complete = false;
+                failures.push(format!(
+                    "Failed reinstalling {} / {client} at {new_root}: {}",
+                    rec.friendly_name,
+                    report
+                        .error
+                        .unwrap_or_else(|| "see component logs".to_owned())
+                ));
+            }
+        }
+        if complete {
+            replaced += 1;
+            // There is no old tree to clean after a move. An alias shares the
+            // destination, so uninstalling there would undo the new bindings.
+            if alias_merge || !Path::new(old_root).exists() {
+                dropped += 1;
+                dropped_ids.insert(rec.id.clone());
+                continue;
             }
             let un = uninstall_hook(&UninstallRequest {
                 tool_root: tool_root.to_path_buf(),
@@ -360,22 +393,15 @@ pub fn invoke_project_relocation(
                     failures.push(err);
                 }
             }
-        } else {
-            install_failed += clients.len();
-            failures.push(format!(
-                "Failed reinstalling {} at {}: {}",
-                rec.friendly_name,
-                new_root,
-                report
-                    .error
-                    .unwrap_or_else(|| "see component logs".to_owned())
-            ));
         }
     }
 
     if !new_records.is_empty() || !dropped_ids.is_empty() {
         let saved = with_install_registry_lock(tool_root, || {
             let load = read_install_registry_state(tool_root);
+            if load.state == crate::registry::model::RegistryStateKind::Corrupt {
+                return Err(load.warning);
+            }
             let mut reg = load.registry;
             if !dropped_ids.is_empty() {
                 reg.installs.retain(|entry| {
@@ -391,6 +417,10 @@ pub fn invoke_project_relocation(
         });
         if let Err(err) = saved {
             failures.push(format!("Atomic registry save failed: {err}"));
+            install_failed += installed;
+            installed = 0;
+            dropped = 0;
+            replaced = 0;
         }
     }
 

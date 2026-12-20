@@ -1,5 +1,6 @@
 use super::*;
 use crate::installer::install::{InstallRequest, install_hook};
+use crate::installer::settings::build_hook_command_with_profile;
 use crate::registry::model::{InstallRegistry, RegistryRecord};
 use crate::registry::storage::save_install_registry;
 use std::fs;

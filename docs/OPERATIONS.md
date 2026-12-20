@@ -84,23 +84,36 @@ session transcripts for a project and prints each Stop hook's median, p95 and ma
 how often it reached its registered timeout. It is read-only; the durations come from an
 undocumented client field, so a missing value is counted rather than guessed.
 
-Run `Numera Hook Maker update-fleet` to preview all managed records without
-changing registrations, bridges, configuration or registry files. The summary
-counts current, stale, pending-migration, unreachable and skipped records.
-Use `--json` for machine-readable counts and a `mode` field. Add `--apply`
-to refresh stale and pending records and synchronize bridges on reachable
-projects. `--config-path` selects the optional sync configuration used when
-applying. Applying returns exit code 1 if any update fails. The interactive
-wizard's fleet update runs the apply path directly.
+Run `Numera Hook Maker update-fleet` to preview the fleet. The default and
+`--what-if` leave registrations, configuration, bridges and the registry untouched.
+Use `--json` for counts and the proposed relocations. A requested `--log-path`
+writes an audit log even during preview.
 
-A project root that still exists but is a symbolic link or junction to another folder (or sits
-under one) is the same physical project under a second name. The installer now always records the
-real folder, and the fleet run merges records an older installer left under the link: the dry run
-announces `ALIAS would merge N record(s): <link> -> <real>`, and `--apply` reinstalls each client at
-the real root, drops the link record from the registry only (`Numera Hook Maker uninstall -ForgetAliasRecord`,
-which first proves a record at the real folder carries the same hook, profile and clients, and
-never touches a file), and repoints sync routes to the real root while keeping the link in the
-route's `aliases`. Nothing is deleted through the link.
+- `--only-project <folder-or-root>` limits the operation to matching project records.
+  Names match case-insensitively and can select multiple projects. Use an absolute
+  path to distinguish identically named projects.
+- Repeat `--marker file[:literal]` to require a file beside the runtime and optionally
+  a case-sensitive substring. For native hooks this is the binary directory.
+- `--compare` reports registration drift and checks runtime bytes or the hashes
+  recorded in a legacy manifest. It counts mismatched clients separately.
+- `--apply` repairs stale and pending registrations, synchronizes project bridges
+  and rechecks repairs. `--config-path` overrides the saved sync config for repairs.
+  The exit code is the sum of failures and mismatches capped at 255. Unreachable
+  and skipped records are listed separately. Review them even after a zero exit.
+
+For a missing project, the updater searches up to four levels below the closest
+existing parent. It requires one matching project with a known runtime record ID
+or an exact saved command carrying the ID. Old native registrations without IDs
+still work. Reinstall them before moving or use `relocate` manually. A link or
+junction to a real project is resolved separately. Review the proposed destinations
+before applying. Check Codex approvals in `/hooks` after commands change.
+
+To preview repair for one installed client, run
+`Numera Hook Maker repair --record-id ID --client codex`. Add `--apply` to repair
+that binding. Omitting `--client` retains the immediate whole-record repair behavior.
+Install accepts timeouts from 5 through 600 seconds. A selected sync profile must
+exist and have routes. Its registration retains the profile and absolute config path
+so other profiles in that file stay out of the hook invocation.
 
 ## Getting hook status (`34`)
 

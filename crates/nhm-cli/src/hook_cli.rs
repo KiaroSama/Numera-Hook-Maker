@@ -107,7 +107,27 @@ pub fn run_hook_command(args: &HookArgs, tool_root: &std::path::Path) -> i32 {
     nhm_protocol::task_identity::register_user_task_boundary(&mut boundary_val);
 
     let is_custom = key.starts_with(nhm_manager::custom_hooks::PREFIX);
-    let output = if is_custom {
+    let output = if matches!(
+        key.as_str(),
+        "cross-project-.ai-knowledge-sync" | "cross-project-ai-knowledge-sync"
+    ) {
+        let path =
+            (!args.config_path.trim().is_empty()).then(|| std::path::Path::new(&args.config_path));
+        Ok(cross_project_sync::execute_binding(
+            &input,
+            client,
+            path,
+            &args.profile,
+        ))
+    } else if key == "ci-status-check" && !args.record_id.is_empty() {
+        let policy = nhm_manager::ci_tools::review::native_policy_path(
+            tool_root,
+            &args.record_id,
+            &args.client,
+        )
+        .filter(|path| path.is_file());
+        Ok(ci_status_check::execute_with_policy(&input, client, policy))
+    } else if is_custom {
         nhm_manager::custom_hooks::CustomHook::load(tool_root, &key).and_then(|custom| {
             if custom.uses_git_sync() {
                 dispatch_hook("Git-Sync-Check", &input, client)

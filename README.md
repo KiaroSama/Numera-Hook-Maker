@@ -65,7 +65,7 @@ All wizard actions also run directly from the single binary (or via `.\run.ps1 <
 | `hook <Name> [--client claude\|codex]` | Run one of the 31 built-in hooks directly on hook JSON stdin |
 | `bridge antigravity\|opencode` | Upstream event translator for Antigravity / OpenCode |
 | `install` / `uninstall` / `repair` | Scriptable project or global installation management |
-| `update-fleet` | Read-only fleet preview; add `--apply` for parallel updates and bridge sync (`--config-path` sets optional sync config) |
+| `update-fleet` | Preview updates and moves. Scope with `--only-project`, check with `--marker` and `--compare`, then add `--apply` ([details](docs/OPERATIONS.md)) |
 | `relocate` | Rebase moved/renamed projects with comma/range/default-All selection (`2,4`, `3-6`, `All`) |
 | `status` | Iterative read-only scanner for installed and third-party hooks |
 | `validate-config` | Validate `sync-hooks.json` schema and routes |

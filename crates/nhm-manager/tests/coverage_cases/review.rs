@@ -483,3 +483,46 @@ fn run_ci_workload_review_refuses_unavailable_repo_and_forbidden_policy_fields()
     assert_eq!(out.exit_code, 1);
     assert!(out.message.contains("input-review"), "{}", out.message);
 }
+
+#[test]
+fn native_review_uses_client_specific_paths_without_shared_binary_metadata() {
+    use crate::installer::install::{InstallRequest, install_hook};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request();
+    req.tool_root = tmp.path().join("tool");
+    fs::create_dir_all(req.tool_root.join("bin")).unwrap();
+    let binary = if cfg!(windows) {
+        "Numera Hook Maker.exe"
+    } else {
+        "Numera Hook Maker"
+    };
+    fs::write(req.tool_root.join("bin").join(binary), b"fixture").unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let result = install_hook(&InstallRequest {
+        tool_root: req.tool_root.clone(),
+        hook_name: "Ci-Status-Check".into(),
+        scope: "project".into(),
+        target_project: project.to_string_lossy().into_owned(),
+        events: vec![],
+        clients: vec![],
+        timeout: None,
+        profile: String::new(),
+        config_path: String::new(),
+        result_path: None,
+        batch_backup_stamp: String::new(),
+        skip_registry_write: false,
+    });
+    req.record_id = result.record.unwrap().id;
+    let codex = select_review_target(&req).unwrap();
+    assert_eq!(codex.directory, get_install_state_dir(&req.tool_root));
+    req.client = "claude".into();
+    let claude = select_review_target(&req).unwrap();
+    assert_ne!(codex.policy_path, claude.policy_path);
+    assert_eq!(
+        claude.policy_path,
+        native_policy_path(&req.tool_root, &req.record_id, "claude").unwrap()
+    );
+    assert!(native_policy_path(&req.tool_root, "../outside", "claude").is_none());
+    assert!(native_policy_path(&req.tool_root, &req.record_id, "../other").is_none());
+}

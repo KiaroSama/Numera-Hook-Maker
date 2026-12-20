@@ -1,5 +1,8 @@
 //! High-speed parallel fleet evaluation and updater powered by `rayon`.
 
+mod checks;
+mod moves;
+use crate::audit::ManagementAuditSession;
 use crate::installer::bridges::sync_project_upstream_bridges;
 use crate::installer::evaluate::{
     RecordEvaluation, RecordUpdateState, evaluate_record_update_state,
@@ -14,6 +17,7 @@ use crate::registry::storage::{
 };
 use crate::relocate::rebase_legacy_paths;
 use crate::results::{ComponentStatus, OverallResult};
+pub use checks::{FleetMarker, FleetOptions};
 use chrono::Utc;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashSet};
@@ -27,6 +31,7 @@ pub struct FleetRecordEval {
 
 #[derive(Debug, Clone, Default)]
 pub struct FleetSummary {
+    pub relocations: Vec<(String, String)>,
     pub total_managed: usize,
     pub current: usize,
     pub stale: usize,
@@ -35,6 +40,7 @@ pub struct FleetSummary {
     pub skipped: usize,
     pub updated: usize,
     pub failed: usize,
+    pub mismatched: usize,
     pub bridges_synced: usize,
     /// Retained for CLI JSON compatibility. Automatic migration never deletes legacy files.
     pub legacy_scripts_cleaned: usize,
@@ -106,17 +112,173 @@ fn summarize_evaluations(evals: &[FleetRecordEval], error: Option<String>) -> Fl
 /// Antigravity & OpenCode upstream bridges on every reachable Claude project, and writes
 /// the registry once atomically.
 pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSummary {
-    let (evals, error) = evaluate_loaded_fleet(read_install_registry_state(tool_root), tool_root);
+    update_with_options(tool_root, config_path, true, &FleetOptions::default())
+}
+
+fn load_selected(
+    mut load: InstallRegistryLoadState,
+    moves: &[(String, String)],
+    tool_root: &Path,
+    opts: &FleetOptions,
+) -> (Vec<FleetRecordEval>, Option<String>) {
+    load.registry.installs.retain(|r| {
+        r.as_managed().is_some_and(|m| {
+            checks::selected(m, &opts.only_project)
+                || moves.iter().any(|(old, new)| {
+                    m.target_project_root == *old || m.target_project_root == *new
+                })
+        })
+    });
+    let (mut evals, mut error) = evaluate_loaded_fleet(load, tool_root);
+    if error.is_none() && evals.is_empty() && !opts.only_project.trim().is_empty() {
+        error = Some(format!(
+            "No tracked registration belongs to '{}'",
+            opts.only_project
+        ));
+    }
+    for item in &mut evals {
+        let verdict = crate::registry::validate::validate_managed_record(&item.record);
+        if !verdict.ok
+            || (crate::catalog::find_catalog_entry(&item.record.friendly_name).is_none()
+                && crate::custom_hooks::CustomHook::load(tool_root, &item.record.friendly_name)
+                    .is_err())
+        {
+            item.eval.state = RecordUpdateState::Skipped;
+            item.eval.clients_to_repair.clear();
+            item.eval.detail = if verdict.ok {
+                "Hook source unavailable".to_owned()
+            } else {
+                verdict.reason
+            };
+        }
+        checks::check_markers(item, &opts.markers);
+    }
+    (evals, error)
+}
+
+pub fn update_with_options(
+    tool_root: &Path,
+    config_path: Option<&Path>,
+    apply: bool,
+    opts: &FleetOptions,
+) -> FleetSummary {
+    let mut load = read_install_registry_state(tool_root);
+    if blocked_registry(&load).is_some() {
+        let (evals, error) = load_selected(load, &[], tool_root, opts);
+        return summarize_evaluations(&evals, error);
+    }
+    let moves = match moves::relocate(&load, tool_root, config_path, opts, apply) {
+        Ok(moves) => moves,
+        Err(e) => return summarize_evaluations(&[], Some(e)),
+    };
+    if apply && !moves.is_empty() {
+        load = read_install_registry_state(tool_root);
+    }
+    let (evals, error) = load_selected(load, &moves, tool_root, opts);
     let mut summary = summarize_evaluations(&evals, error);
+    summary.relocations = moves;
     if summary.failed > 0 {
         return summary;
     }
+    // An ordinary preview must leave both the projects and the tool root untouched.
+    let mut audit = (apply || opts.log_path.is_some()).then(|| {
+        if let Some(dir) = opts.log_path.as_deref().and_then(Path::parent) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        ManagementAuditSession::start(tool_root, "Update-Fleet", opts.log_path.as_deref())
+    });
+    if let Some(log) = audit.as_mut() {
+        for item in &evals {
+            for client in item.record.installed_client_names() {
+                let state = match item.eval.state {
+                    RecordUpdateState::Unreachable | RecordUpdateState::Skipped => item.eval.state,
+                    _ if item.eval.migrated_events.contains_key(&client) => {
+                        RecordUpdateState::PendingMigration
+                    }
+                    _ if item.eval.clients_to_repair.contains(&client)
+                        || (item.eval.missing_bridges && client != "codex") =>
+                    {
+                        RecordUpdateState::Stale
+                    }
+                    _ => RecordUpdateState::Current,
+                };
+                log.write_event("update-registration",serde_json::json!({
+                    "recordId":item.record.id,"client":client,"state":state.as_str(),"apply":apply
+                }));
+            }
+        }
+    }
+    if !apply {
+        if opts.compare {
+            checks::verify(&evals, tool_root, &mut summary, true);
+        }
+        return summary;
+    }
+    let repaired: HashSet<_> = evals
+        .iter()
+        .filter(|item| !item.eval.clients_to_repair.is_empty())
+        .map(|item| item.record.id.clone())
+        .collect();
+    apply_updates(tool_root, config_path, evals, &mut summary);
+    if opts.compare || summary.updated > 0 {
+        let (mut fresh, error) = load_selected(
+            read_install_registry_state(tool_root),
+            &summary.relocations,
+            tool_root,
+            opts,
+        );
+        if let Some(error) = error {
+            summary.failed += 1;
+            summary.errors.push(error);
+            summary.updated = 0;
+            return summary;
+        }
+        let mut remaining: HashSet<_> = repaired.iter().map(String::as_str).collect();
+        for item in &fresh {
+            remaining.remove(item.record.id.as_str());
+        }
+        if !remaining.is_empty() {
+            summary.failed += remaining.len();
+            summary
+                .errors
+                .push("A repaired installation is no longer tracked".to_owned());
+        }
+        if !opts.compare {
+            fresh.retain(|item| repaired.contains(&item.record.id));
+        }
+        summary.updated = fresh
+            .iter()
+            .filter(|item| {
+                repaired.contains(&item.record.id) && item.eval.state == RecordUpdateState::Current
+            })
+            .count()
+            .min(summary.updated);
+        checks::verify(&fresh, tool_root, &mut summary, opts.compare);
+        if !opts.compare {
+            summary.failed += summary.mismatched;
+            summary.mismatched = 0;
+        }
+    }
+    if let Some(log) = audit.as_mut() {
+        log.write_event("update-outcome",serde_json::json!({"updated":summary.updated,"failed":summary.failed,"mismatched":summary.mismatched}));
+    }
+    summary
+}
 
+fn apply_updates(
+    tool_root: &Path,
+    config_path: Option<&Path>,
+    evals: Vec<FleetRecordEval>,
+    summary: &mut FleetSummary,
+) {
     let mut project_groups: BTreeMap<String, Vec<FleetRecordEval>> = BTreeMap::new();
     let mut claude_project_roots = HashSet::new();
     let mut reachable_project_roots = HashSet::new();
 
     for item in evals {
+        if item.eval.state == RecordUpdateState::Skipped {
+            continue;
+        }
         if item.record.scope == "project" && Path::new(&item.record.target_project_root).is_dir() {
             reachable_project_roots.insert(item.record.target_project_root.clone());
             if item.record.clients.contains_key("claude")
@@ -152,7 +314,13 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
             let mut fail_count = 0usize;
 
             for mut item in group {
-                rebase_legacy_paths(&mut item.record, tool_root, &cfg_path_ref);
+                let cfg = if config_path.is_none() && Path::new(&item.record.config_path).is_file()
+                {
+                    PathBuf::from(&item.record.config_path)
+                } else {
+                    cfg_path_ref.clone()
+                };
+                rebase_legacy_paths(&mut item.record, tool_root, &cfg);
                 let report = repair_client_bindings(
                     tool_root,
                     &item.record,
@@ -228,25 +396,30 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
         .into_iter()
         .map(PathBuf::from)
         .collect();
-    let bridge_ok: usize = bridge_roots
+    let bridge_results: Vec<_> = bridge_roots
         .into_par_iter()
         .map(|proj| {
             sync_project_upstream_bridges(&proj, &binary_path)
-                .map(|r| usize::from(r.antigravity_written || r.opencode_written))
-                .unwrap_or(0)
+                .map_err(|e| format!("Bridge sync failed for {}: {e}", proj.display()))
         })
-        .sum();
-    summary.bridges_synced = bridge_ok;
+        .collect();
+    for result in bridge_results {
+        match result {
+            Ok(r) => {
+                summary.bridges_synced += usize::from(r.antigravity_written || r.opencode_written)
+            }
+            Err(e) => {
+                summary.failed += 1;
+                summary.errors.push(e);
+            }
+        }
+    }
 
     // Current projects may still need settings migrated. Neither runtime directory
     // demonstrates which scripts are generated or which legacy hooks still use them.
     reachable_project_roots
         .into_par_iter()
         .for_each(|proj| migrate_project_legacy_hook_env(Path::new(&proj)));
-
-    // Normalize any remaining non-updated discovered coverage checks.
-    let _ = RegistryRecord::Managed;
-    summary
 }
 
 #[cfg(test)]

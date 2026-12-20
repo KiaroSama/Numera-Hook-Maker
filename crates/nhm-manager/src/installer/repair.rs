@@ -11,6 +11,16 @@ use crate::registry::storage::read_install_registry;
 use std::path::Path;
 
 pub fn repair_hook_by_id(tool_root: &Path, record_id: &str) -> Result<InstallReport, String> {
+    repair_selected(tool_root, record_id, None, true)?
+        .ok_or_else(|| "Repair was not applied".to_owned())
+}
+
+pub fn repair_selected(
+    tool_root: &Path,
+    record_id: &str,
+    client: Option<&str>,
+    apply: bool,
+) -> Result<Option<InstallReport>, String> {
     let reg = read_install_registry(tool_root);
     let managed = reg
         .installs
@@ -24,7 +34,18 @@ pub fn repair_hook_by_id(tool_root: &Path, record_id: &str) -> Result<InstallRep
         return Err(eval.detail);
     }
 
-    let clients = if eval.clients_to_repair.is_empty() {
+    let clients = if let Some(client) = client {
+        let client = client.to_ascii_lowercase();
+        if !managed
+            .clients
+            .get(&client)
+            .and_then(Option::as_ref)
+            .is_some_and(|s| s.installed && s.enabled)
+        {
+            return Err("Selected client is not installed or is disabled".to_owned());
+        }
+        vec![client]
+    } else if eval.clients_to_repair.is_empty() {
         managed.installed_client_names()
     } else {
         eval.clients_to_repair.clone()
@@ -34,9 +55,28 @@ pub fn repair_hook_by_id(tool_root: &Path, record_id: &str) -> Result<InstallRep
             "Managed install record '{record_id}' has no installed clients."
         ));
     }
-    Ok(repair_client_bindings(
-        tool_root, &managed, &eval, &clients, "", false,
-    ))
+    if !apply {
+        return Ok(None);
+    }
+    let report = repair_client_bindings(tool_root, &managed, &eval, &clients, "", false);
+    if let Some(client) = client {
+        let fresh = crate::registry::storage::get_install_record_by_id(tool_root, record_id)
+            .ok_or("Repaired record is missing")?;
+        let checked = evaluate_record_update_state(&fresh, tool_root);
+        if report.overall != crate::results::OverallResult::Ok
+            || checked.state == RecordUpdateState::Unreachable
+            || checked
+                .clients_to_repair
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(client))
+        {
+            return Err(format!(
+                "Selected client repair failed verification: {}",
+                checked.detail
+            ));
+        }
+    }
+    Ok(Some(report))
 }
 
 /// Reinstall selected managed bindings without deriving one client's choices from another.
