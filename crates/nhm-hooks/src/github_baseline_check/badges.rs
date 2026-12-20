@@ -368,7 +368,7 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
                 && (b.url.to_ascii_lowercase().contains("/style/")
                     || b.url.to_ascii_lowercase().contains("/endpoint")
                     || b.url.contains('?')))
-                || b.hex.is_empty()
+                || (!b.live_flat_square && b.hex.is_empty())
         })
         .count();
     if shape_count > 0 {

@@ -211,5 +211,6 @@ mod tests {
             "npx",
             &vec_s(&["oxlint", "src"])
         ));
+        assert!(!is_fast_targeted_non_rust_check("vp", &vec_s(&["test"])));
     }
 }

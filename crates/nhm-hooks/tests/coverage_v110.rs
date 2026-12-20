@@ -69,6 +69,12 @@ fn v110_github_baseline_badges_and_workflow_linters() {
         .status()
         .is_ok_and(|s| s.success());
     assert!(git_ok, "git init failed");
+    let remote_ok = Command::new("git")
+        .args(["remote", "add", "origin", "https://github.com/o/r.git"])
+        .current_dir(&repo)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(remote_ok, "git remote add failed");
     fs::write(repo.join("Cargo.toml"), "[package]\nname=\"demo\"\n").unwrap();
     fs::write(
         wf_dir.join("ci.yml"),
@@ -336,7 +342,6 @@ fn v110_test_run_guard_allows_fast_linters_and_safe_wrappers() {
     for blocked in [
         "pytest --coverage",
         "npx vitest",
-        "vp test",
         "cargo test --workspace",
         "cargo build --release",
     ] {
