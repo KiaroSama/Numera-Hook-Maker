@@ -21,7 +21,6 @@ use crate::wizard::presentation::{
 };
 use crate::wizard::relocate_flow::run_fix_relocated_projects;
 use nhm_core::selection::parse_menu_selection;
-use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -487,6 +486,19 @@ fn run_status_scan_flow<R: BufRead, W: Write>(
     Ok(StepOutcome::Done)
 }
 
+// Apply the same physical resolution to both paths, including Windows 8.3 names.
+fn removal_project_key(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    let physical = crate::path_canonical::canonical_physical_dir(path);
+    if cfg!(windows) {
+        physical.to_ascii_lowercase()
+    } else {
+        physical
+    }
+}
+
 pub fn run_uninstall_flow<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -517,14 +529,7 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
                     .trim()
                     .to_owned();
                 let reg = read_install_registry(tool_root);
-                let filter_canon = if project_input.is_empty() {
-                    String::new()
-                } else {
-                    fs::canonicalize(&project_input)
-                        .unwrap_or_else(|_| Path::new(&project_input).to_path_buf())
-                        .to_string_lossy()
-                        .into_owned()
-                };
+                let filter_canon = removal_project_key(&project_input);
 
                 matching_ids.clear();
                 groups.clear();
@@ -534,8 +539,7 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
                         RegistryRecord::Discovered(d) => &d.target_project_root,
                     };
                     if !filter_canon.is_empty()
-                        && !Path::new(&crate::path_canonical::canonical_path_key(proj))
-                            .starts_with(crate::path_canonical::canonical_path_key(&filter_canon))
+                        && !Path::new(&removal_project_key(proj)).starts_with(&filter_canon)
                     {
                         continue;
                     }

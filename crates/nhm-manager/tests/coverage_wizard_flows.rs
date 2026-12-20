@@ -213,16 +213,24 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
     assert_eq!(read_install_registry(tools.path()).installs.len(), 2);
 
     for answer in ["n", ""] {
+        let mut confirmation = Vec::new();
         run_uninstall_flow(
             &mut Cursor::new(format!(
                 "{}\n1\n{answer}\n",
-                first.parent().unwrap().display()
+                std::fs::canonicalize(first.parent().unwrap())
+                    .unwrap()
+                    .display()
             )),
-            &mut Vec::new(),
+            &mut confirmation,
             tools.path(),
             "fixture",
         )
         .unwrap();
+        assert!(
+            String::from_utf8(confirmation)
+                .unwrap()
+                .contains("Remove 1 selected hook")
+        );
         assert_eq!(read_install_registry(tools.path()).installs.len(), 2);
     }
     run_uninstall_flow(
