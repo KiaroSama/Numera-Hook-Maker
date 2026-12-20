@@ -536,6 +536,28 @@ pub fn test_guarded_runner_marker(path: &Path) -> bool {
 
 /// Locates the managed or fallback guarded runner (`scripts/Run-Tests-Guarded.ps1` or `Numera Hook Maker` binary).
 pub fn find_guarded_runner(project_root: &str) -> GuardedRunner {
+    let exe_name = if cfg!(windows) {
+        "Numera Hook Maker.exe"
+    } else {
+        "Numera Hook Maker"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && exe.is_file()
+        && exe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| is_nhm_binary_program(&dotnet_to_lower_invariant(stem)))
+    {
+        return GuardedRunner::Binary(exe.to_string_lossy().into_owned());
+    }
+    if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
+        && !root.trim().is_empty()
+    {
+        let p = Path::new(&root).join("bin").join(exe_name);
+        if p.is_file() {
+            return GuardedRunner::Binary(p.to_string_lossy().into_owned());
+        }
+    }
     let mut script_candidates: Vec<PathBuf> = Vec::new();
     let mut walk_starts: Vec<PathBuf> = Vec::new();
     if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
@@ -571,28 +593,6 @@ pub fn find_guarded_runner(project_root: &str) -> GuardedRunner {
         }
     }
 
-    let exe_name = if cfg!(windows) {
-        "Numera Hook Maker.exe"
-    } else {
-        "Numera Hook Maker"
-    };
-    if let Ok(exe) = std::env::current_exe()
-        && exe.is_file()
-        && exe
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|stem| is_nhm_binary_program(&dotnet_to_lower_invariant(stem)))
-    {
-        return GuardedRunner::Binary(exe.to_string_lossy().into_owned());
-    }
-    if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
-        && !root.trim().is_empty()
-    {
-        let p = Path::new(&root).join("bin").join(exe_name);
-        if p.is_file() {
-            return GuardedRunner::Binary(p.to_string_lossy().into_owned());
-        }
-    }
     if !project_root.trim().is_empty() {
         let p = Path::new(project_root).join("bin").join(exe_name);
         if p.is_file() {

@@ -16,3 +16,4 @@ mod manager_install_registry;
 mod manager_relocate_fleet_bridges;
 mod manager_status_ci_tools_guarded;
 mod manager_status_ci_tools_guarded_coverage;
+mod runtime_parity;

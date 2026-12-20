@@ -119,6 +119,18 @@ impl ResultAccumulator {
 
     /// Best-effort result-file emission; a result-file write failure never fails the install.
     pub fn write_to_path(&self, result_path: Option<&Path>) -> OverallResult {
+        self.write_report(result_path, None)
+    }
+
+    pub fn write_uninstall(&self, path: Option<&Path>, id: &str, preview: bool) -> OverallResult {
+        self.write_report(path, Some((id, preview)))
+    }
+
+    fn write_report(
+        &self,
+        result_path: Option<&Path>,
+        removal: Option<(&str, bool)>,
+    ) -> OverallResult {
         let overall = self.overall();
         let Some(path) = result_path else {
             return overall;
@@ -128,13 +140,22 @@ impl ResultAccumulator {
         {
             let _ = fs::create_dir_all(parent);
         }
-        let doc = json!({
+        let mut doc = json!({
             "schema": 1,
             "overall": overall.as_str(),
             "components": self.entries,
             "atUtc": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
         });
-        if let Ok(text) = serde_json::to_string_pretty(&doc) {
+        if let Some((id, dry_run)) = removal {
+            doc["recordId"] = json!(id);
+            doc["dryRun"] = json!(dry_run);
+            // Never clobber settings or an existing file via the report option.
+            if !crate::path_canonical::path_has_reparse_component(path)
+                && let Ok(file) = fs::File::create_new(path)
+            {
+                let _ = serde_json::to_writer_pretty(file, &doc);
+            }
+        } else if let Ok(text) = serde_json::to_string_pretty(&doc) {
             let _ = fs::write(path, text);
         }
         overall

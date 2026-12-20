@@ -38,29 +38,7 @@ fn hookmaker_state_dir() -> Option<PathBuf> {
         .map(|b| b.join("HookMaker").join("state"))
 }
 
-fn resolve_hook_env_path() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
-        && !root.trim().is_empty()
-    {
-        candidates.push(
-            PathBuf::from(root)
-                .join("hooks")
-                .join(HOOK_NAME)
-                .join(".env"),
-        );
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("hooks").join(HOOK_NAME).join(".env"));
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join("hooks").join(HOOK_NAME).join(".env"));
-        }
-    }
-    candidates.into_iter().find(|p| p.is_file())
-}
-
+// Project .env names are user data. Keep their original spelling.
 fn read_env_map(path: &Path) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let Ok(raw) = fs::read_to_string(path) else {
@@ -138,8 +116,10 @@ pub fn evaluate_secrets(
     let cwd = find_git_project_root(raw_cwd);
     let cwd_path = Path::new(&cwd);
 
-    let config_path = resolve_hook_env_path();
-    let config = config_path.as_deref().map(read_env_map).unwrap_or_default();
+    let config_path = crate::common::resolve_hook_env_path(HOOK_NAME);
+    let config: BTreeMap<_, _> = crate::common::read_hook_env_for(HOOK_NAME)
+        .into_iter()
+        .collect();
 
     let cooldown_minutes = parse_bounded_i64(&config, "COOLDOWN_MINUTES", 60, 0, 10080);
     let unused_cooldown_minutes =

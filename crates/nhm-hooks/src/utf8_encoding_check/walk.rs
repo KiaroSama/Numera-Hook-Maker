@@ -1,6 +1,6 @@
 //! Directory walk, `.env` configuration loading, state persistence, and git pre-push evaluation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,44 +68,18 @@ pub(super) fn hookmaker_state_dir() -> Option<PathBuf> {
 }
 
 pub(super) fn load_config() -> (Utf8Config, Instant) {
-    let mut env_dir = None;
-    let mut candidates = Vec::new();
-    if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
-        && !root.trim().is_empty()
+    let raw_map = crate::common::read_hook_env_for(HOOK_NAME);
+    let deadline = if let Some(timeout) = crate::common::runtime_timeout(HOOK_NAME) {
+        HookDeadline::from_timeout_seconds(
+            timeout,
+            nhm_core::budget::DEFAULT_DEADLINE_MARGIN_SECONDS,
+        )
+    } else if let Some(path) = crate::common::resolve_hook_env_path(HOOK_NAME)
+        && let Some(dir) = path.parent()
     {
-        candidates.push(PathBuf::from(root).join("hooks").join(HOOK_NAME));
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("hooks").join(HOOK_NAME));
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join("hooks").join(HOOK_NAME));
-        }
-    }
-    let mut raw_map = HashMap::new();
-    for dir in candidates {
-        let env_path = dir.join(".env");
-        if env_path.is_file() {
-            env_dir = Some(dir);
-            if let Ok(raw) = fs::read_to_string(&env_path) {
-                for line in raw.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() || trimmed.starts_with('#') {
-                        continue;
-                    }
-                    if let Some((k, v)) = trimmed.split_once('=') {
-                        raw_map.insert(k.trim().to_owned(), v.trim().to_owned());
-                    }
-                }
-            }
-            break;
-        }
-    }
-
-    let deadline = match env_dir {
-        Some(dir) => HookDeadline::from_runtime(&dir),
-        None => HookDeadline::uninitialized(),
+        HookDeadline::from_runtime(dir)
+    } else {
+        HookDeadline::uninitialized()
     };
     let hook_deadline = Instant::now() + deadline.remaining_duration();
 

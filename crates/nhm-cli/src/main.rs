@@ -3,6 +3,7 @@
 pub mod branding;
 mod fleet_cli;
 mod hook_cli;
+mod uninstall_cli;
 mod verify_binary;
 
 use clap::{Args, Parser, Subcommand};
@@ -25,12 +26,11 @@ use nhm_manager::results::OverallResult;
 use nhm_manager::status::{
     HookStatusScanRequest, RESULT_BEGIN_MARKER, RESULT_END_MARKER, run_hook_status_scan,
 };
-use nhm_manager::uninstaller::discovered::uninstall_discovered_record;
-use nhm_manager::uninstaller::uninstall::{UninstallRequest, uninstall_hook};
 use nhm_manager::wizard::{WizardOptions, run_wizard};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use uninstall_cli::{UninstallArgs, UninstallDiscoveredArgs};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -100,28 +100,6 @@ struct InstallArgs {
     config_path: String,
     #[arg(long)]
     result_path: Option<PathBuf>,
-    #[arg(long)]
-    tool_root: Option<PathBuf>,
-}
-
-#[derive(Debug, Args)]
-struct UninstallArgs {
-    #[arg(long)]
-    record_id: String,
-    #[arg(long = "clients", value_delimiter = ',')]
-    clients: Vec<String>,
-    #[arg(long)]
-    no_retire_sync_routes: bool,
-    #[arg(long)]
-    result_path: Option<PathBuf>,
-    #[arg(long)]
-    tool_root: Option<PathBuf>,
-}
-
-#[derive(Debug, Args)]
-struct UninstallDiscoveredArgs {
-    #[arg(long)]
-    record_id: String,
     #[arg(long)]
     tool_root: Option<PathBuf>,
 }
@@ -386,42 +364,8 @@ fn main() -> ExitCode {
                 1
             }
         }
-        Some(Commands::Uninstall(a)) => {
-            let tr = default_tool_root(a.tool_root.as_ref());
-            let report = uninstall_hook(&UninstallRequest {
-                tool_root: tr,
-                record_id: a.record_id,
-                clients: a.clients,
-                retire_sync_routes: !a.no_retire_sync_routes,
-                result_path: a.result_path,
-                batch_backup_stamp: String::new(),
-                skip_registry_write: false,
-            });
-            for m in &report.messages {
-                println!("{m}");
-            }
-            if let Some(ref e) = report.error {
-                eprintln!("{e}");
-            }
-            if matches!(report.overall, OverallResult::Ok | OverallResult::Partial) {
-                0
-            } else {
-                1
-            }
-        }
-        Some(Commands::UninstallDiscovered(a)) => {
-            let tr = default_tool_root(a.tool_root.as_ref());
-            match uninstall_discovered_record(&tr, &a.record_id) {
-                Ok(()) => {
-                    println!("Removed discovered hook '{}'.", a.record_id);
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            }
-        }
+        Some(Commands::Uninstall(a)) => a.run(),
+        Some(Commands::UninstallDiscovered(a)) => a.run(),
         Some(Commands::UpdateFleet(a)) => run_update(a),
         Some(Commands::Status(a)) => {
             let tr = default_tool_root(a.tool_root.as_ref());

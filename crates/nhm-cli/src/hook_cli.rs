@@ -73,6 +73,11 @@ pub fn run_hook_command(args: &HookArgs, tool_root: &std::path::Path) -> i32 {
     let key = args.name.trim().to_ascii_lowercase();
 
     if args.git_pre_push {
+        if let Ok(root) = std::env::current_dir()
+            && let Some(dir) = nhm_manager::installer::native_git::native_runtime(&root, &key)
+        {
+            nhm_hooks::common::bind_runtime(&key, dir, 0);
+        }
         return run_git_pre_push(&key);
     }
 
@@ -103,6 +108,16 @@ pub fn run_hook_command(args: &HookArgs, tool_root: &std::path::Path) -> i32 {
         resolve_hook_client_id(Some(&args.client))
     };
 
+    if let Some(client) = client
+        && let Some((dir, timeout)) = nhm_manager::installer::runtime::installed_runtime(
+            tool_root,
+            &args.record_id,
+            &key,
+            client.as_str(),
+        )
+    {
+        nhm_hooks::common::bind_runtime(&key, dir, timeout);
+    }
     let mut boundary_val = input.to_value();
     nhm_protocol::task_identity::register_user_task_boundary(&mut boundary_val);
 

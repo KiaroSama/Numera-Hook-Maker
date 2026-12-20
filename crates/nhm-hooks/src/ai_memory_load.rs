@@ -107,10 +107,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return silent_output(event_name, client);
     }
 
-    let mut truncated = false;
-    if !invalid_utf8 && content.chars().count() > max_chars {
-        content = content.chars().take(max_chars).collect();
-        truncated = true;
+    // PowerShell String.Length and Substring count UTF-16 code units.
+    let truncated = !invalid_utf8 && content.encode_utf16().take(max_chars + 1).count() > max_chars;
+    if truncated {
+        content =
+            String::from_utf16_lossy(&content.encode_utf16().take(max_chars).collect::<Vec<_>>());
     }
 
     if let Some(ref dir) = state_dir

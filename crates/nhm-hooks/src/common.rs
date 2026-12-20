@@ -59,31 +59,50 @@ pub fn hookmaker_state_dir() -> Option<PathBuf> {
     Some(base.join("HookMaker").join("state"))
 }
 
-/// Resolves the active hook directory `.env` settings map (`Read-HookEnv`).
+/// Each native hook invocation runs in its own process. Bind only the verified
+/// registration from the launcher, never a path from the incoming event.
+static RUNTIME: std::sync::OnceLock<(String, PathBuf, u64)> = std::sync::OnceLock::new();
+
+pub fn bind_runtime(hook: &str, directory: PathBuf, timeout: u64) {
+    let _ = RUNTIME.set((hook.to_owned(), directory, timeout));
+}
+
+pub(crate) fn runtime_timeout(hook: &str) -> Option<u64> {
+    RUNTIME
+        .get()
+        .filter(|(name, _, seconds)| name.eq_ignore_ascii_case(hook) && (5..=600).contains(seconds))
+        .map(|(_, _, seconds)| *seconds)
+}
+
+/// Read-HookEnv uses case-insensitive keys, strict UTF-8, and the last assignment.
 pub fn read_hook_env_for(hook_dir_name: &str) -> HashMap<String, String> {
+    resolve_hook_env_path(hook_dir_name)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|raw| parse_hook_env(&raw))
+        .unwrap_or_default()
+}
+
+pub fn parse_hook_env(raw: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Some(path) = resolve_hook_env_path(hook_dir_name) else {
-        return map;
-    };
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return map;
-    };
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            if !key.is_empty() {
-                map.insert(key.to_owned(), v.trim().to_owned());
-            }
+    for line in raw.trim_start_matches('\u{feff}').split(['\n', '\r']) {
+        let line = line.trim();
+        if !line.starts_with('#')
+            && let Some((key, value)) = line.split_once('=')
+            && !key.trim().is_empty()
+        {
+            map.insert(key.trim().to_ascii_uppercase(), value.trim().to_owned());
         }
     }
     map
 }
 
-fn resolve_hook_env_path(hook_dir_name: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_hook_env_path(hook_dir_name: &str) -> Option<PathBuf> {
+    if let Some((name, dir, _)) = RUNTIME.get()
+        && name.eq_ignore_ascii_case(hook_dir_name)
+        && dir.join(".env").is_file()
+    {
+        return Some(dir.join(".env"));
+    }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
         && !root.trim().is_empty()

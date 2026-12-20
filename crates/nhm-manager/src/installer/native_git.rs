@@ -15,6 +15,10 @@ pub const CHAIN_STAGES: &[(&str, &str)] = &[
 ];
 
 pub fn build_pre_push_wrapper_body(binary_path: &str) -> String {
+    build_stage_wrapper(binary_path, &[])
+}
+
+pub(crate) fn build_stage_wrapper(binary_path: &str, stages: &[String]) -> String {
     let exe = binary_path.replace('\\', "/").replace('"', "\\\"");
     let mut lines = vec![
         "#!/bin/sh".to_owned(),
@@ -24,6 +28,9 @@ pub fn build_pre_push_wrapper_body(binary_path: &str) -> String {
         "cat > \"$STDIN_FILE\"".to_owned(),
     ];
     for (hook_name, label) in CHAIN_STAGES {
+        if !stages.is_empty() && !stages.iter().any(|s| s == hook_name) {
+            continue;
+        }
         lines.push(format!(
             "printf '%s\\n' '[Numera Hook Maker] pre-push: {label}' >&2"
         ));
@@ -53,28 +60,17 @@ pub fn install_ignore_pre_push(
         return Ok(None);
     }
 
-    let Some(top_level) = run_git_trimmed(project_root, &["rev-parse", "--show-toplevel"]) else {
+    let Some(hooks_path) = project_hooks_dir(project_root) else {
         return Ok(None);
     };
-    let project_str = project_root.to_string_lossy();
-    let real_top = canonical_physical_dir(&top_level);
-    let real_proj = canonical_physical_dir(&project_str);
-    if !paths_equal_platform(&real_top, &real_proj) {
-        return Ok(None);
-    }
-
-    let Some(hooks_rel) = run_git_trimmed(project_root, &["rev-parse", "--git-path", "hooks"])
-    else {
-        return Ok(None);
-    };
-    let hooks_path = if Path::new(&hooks_rel).is_absolute() {
-        PathBuf::from(hooks_rel)
-    } else {
-        project_root.join(hooks_rel)
-    };
+    let top_level = project_root.to_string_lossy();
     fs::create_dir_all(&hooks_path).map_err(|e| e.to_string())?;
 
     let pre_push = hooks_path.join("pre-push");
+    if crate::path_canonical::path_has_reparse_component(&pre_push) || pre_push.is_symlink() {
+        return Err("Linked pre-push wrapper.".into());
+    }
+    let _guard = nhm_core::json_io::acquire_file_lock(&pre_push, 2000)?;
     let previous = hooks_path.join("pre-push.hookmaker-existing");
     if pre_push.is_file() {
         let current = fs::read_to_string(&pre_push).unwrap_or_default();
@@ -92,7 +88,13 @@ pub fn install_ignore_pre_push(
     let previous_preserved =
         previous.is_file() || prior_native.is_some_and(|prev| prev.previous_hook_preserved);
 
-    let body = build_pre_push_wrapper_body(binary_path);
+    let stages = prior_native
+        .filter(|n| n.expected_stages.iter().any(|s| s == "Ignore-Rules-Check"))
+        .map_or_else(
+            || CHAIN_STAGES.iter().map(|(h, _)| h.to_string()).collect(),
+            |n| n.expected_stages.clone(),
+        );
+    let body = build_stage_wrapper(binary_path, &stages);
     fs::write(&pre_push, body.as_bytes()).map_err(|e| e.to_string())?;
 
     #[cfg(unix)]
@@ -110,7 +112,7 @@ pub fn install_ignore_pre_push(
         repository_root: top_level.replace('\\', "/"),
         hooks_path: hooks_path.to_string_lossy().replace('\\', "/"),
         wrapper_path: pre_push.to_string_lossy().replace('\\', "/"),
-        expected_stages: CHAIN_STAGES.iter().map(|(h, _)| (*h).to_owned()).collect(),
+        expected_stages: stages,
         previous_hook_path: if previous_preserved {
             previous.to_string_lossy().replace('\\', "/")
         } else {
@@ -119,6 +121,47 @@ pub fn install_ignore_pre_push(
         previous_hook_preserved: previous_preserved,
         extra: Default::default(),
     }))
+}
+
+pub(crate) fn project_hooks_dir(project_root: &Path) -> Option<PathBuf> {
+    let top_level = run_git_trimmed(project_root, &["rev-parse", "--show-toplevel"])?;
+    let project_str = project_root.to_string_lossy();
+    let real_top = canonical_physical_dir(&top_level);
+    let real_proj = canonical_physical_dir(&project_str);
+    if !paths_equal_platform(&real_top, &real_proj) {
+        return None;
+    }
+
+    let hooks_rel = run_git_trimmed(project_root, &["rev-parse", "--git-path", "hooks"])?;
+    let hooks_path = if Path::new(&hooks_rel).is_absolute() {
+        PathBuf::from(hooks_rel)
+    } else {
+        project_root.join(hooks_rel)
+    };
+    Some(hooks_path)
+}
+
+pub fn native_runtime(project: &Path, hook: &str) -> Option<PathBuf> {
+    let (name, _) = CHAIN_STAGES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(hook))?;
+    let hooks = project_hooks_dir(project)?;
+    let wrapper = hooks.join("pre-push");
+    if crate::path_canonical::path_has_reparse_component(&wrapper)
+        || !fs::read_to_string(wrapper)
+            .ok()?
+            .lines()
+            .any(|line| line == PRE_PUSH_MARKER)
+    {
+        return None;
+    }
+    ["Numera-Hook-Maker", "Hook-Maker"]
+        .iter()
+        .map(|base| hooks.join(base).join(name))
+        .find(|dir| {
+            dir.join(".env").is_file()
+                && !crate::path_canonical::path_has_reparse_component(&dir.join(".env"))
+        })
 }
 
 fn run_git_trimmed(dir: &Path, args: &[&str]) -> Option<String> {

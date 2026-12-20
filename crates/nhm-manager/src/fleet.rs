@@ -169,6 +169,13 @@ pub fn update_with_options(
     apply: bool,
     opts: &FleetOptions,
 ) -> FleetSummary {
+    let _lifecycle = match apply
+        .then(|| crate::registry::storage::guard_install(tool_root))
+        .transpose()
+    {
+        Ok(guard) => guard,
+        Err(e) => return summarize_evaluations(&[], Some(e)),
+    };
     let mut load = read_install_registry_state(tool_root);
     if blocked_registry(&load).is_some() {
         let (evals, error) = load_selected(load, &[], config_path, tool_root, opts);

@@ -293,6 +293,23 @@ pub fn invoke_project_relocation(
     config_path: &Path,
     alias_merge: bool,
 ) -> RelocationOutcome {
+    let _lifecycle = match crate::registry::storage::guard_install(tool_root) {
+        Ok(guard) => guard,
+        Err(e) => {
+            return RelocationOutcome {
+                old_root: old_root.into(),
+                new_root: new_root.into(),
+                installed: 0,
+                install_failed: records.len(),
+                dropped: 0,
+                drop_failed: 0,
+                replaced: 0,
+                config_change: Default::default(),
+                failures: vec![e],
+                has_codex: false,
+            };
+        }
+    };
     let mut installed = 0usize;
     let mut install_failed = 0usize;
     let mut dropped = 0usize;

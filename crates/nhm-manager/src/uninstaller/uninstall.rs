@@ -1,23 +1,26 @@
-//! Managed hook uninstallation, native git restoration, and upstream bridge cleanup.
-
+//! Managed removal. Inspect all selected targets before changing any registration.
+use super::{checked_file, checked_registry, residue};
 use crate::audit::ManagementAuditSession;
 use crate::installer::bridges::{
     remove_antigravity_bridge_if_unused, remove_opencode_bridge_if_unused,
 };
-use crate::installer::native_git::{LEGACY_PRE_PUSH_MARKER, PRE_PUSH_MARKER};
-use crate::installer::settings::{
-    backup_settings_file, normalize_client_ids, project_has_active_claude_hooks,
-    project_has_active_client_hooks, prune_event_handlers, read_or_create_settings_object,
+use crate::installer::native_git::{
+    build_stage_wrapper, compare_pre_push_wrapper_body, project_hooks_dir,
 };
-use crate::path_canonical::paths_equal_platform;
+use crate::installer::settings::{
+    backup_settings_file, handler_belongs_to_install, normalize_client_ids,
+    project_has_active_claude_hooks, project_has_active_client_hooks, prune_event_handlers,
+    read_or_create_settings_object,
+};
+use crate::path_canonical::{canonical_physical_dir, is_path_alias_of, paths_equal_platform};
 use crate::registry::model::{InstallRecord, InstallRegistry, RegistryRecord};
 use crate::registry::storage::{
-    get_install_registry_dir, read_install_registry, save_install_registry_unlocked,
+    enter_install_lifecycle, record_path, save_install_registry_unlocked,
     with_install_registry_lock,
 };
 use crate::registry::validate::{get_canonical_client_settings_path, validate_managed_record};
 use crate::results::{ComponentStatus, OverallResult, ResultAccumulator};
-use nhm_core::json_io::write_json_file_atomic;
+use nhm_core::json_io::{acquire_file_lock, write_json_file_atomic};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,348 +46,491 @@ pub struct UninstallReport {
     pub error: Option<String>,
 }
 
-/// Uninstalls one managed record (all clients or selected client subset).
-pub fn uninstall_hook(req: &UninstallRequest) -> UninstallReport {
-    let mut acc = ResultAccumulator::default();
-    let mut messages = Vec::new();
-    let mut audit = ManagementAuditSession::start(&req.tool_root, "Uninstall-Hook", None);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalMode {
+    Ordinary,
+    Complete,
+    ForgetUnreadable,
+    ForgetAlias,
+}
 
-    let registry = read_install_registry(&req.tool_root);
-    let Some(mut record) = registry
+pub fn uninstall_hook(req: &UninstallRequest) -> UninstallReport {
+    uninstall_with_options(req, RemovalMode::Ordinary, false)
+}
+
+pub fn uninstall_with_options(
+    req: &UninstallRequest,
+    mode: RemovalMode,
+    preview: bool,
+) -> UninstallReport {
+    let mut report = UninstallReport {
+        overall: OverallResult::Ok,
+        record_removed: false,
+        updated_record: None,
+        acc: ResultAccumulator::default(),
+        messages: Vec::new(),
+        error: None,
+    };
+    if let Err(e) = execute(req, mode, preview, &mut report) {
+        report
+            .acc
+            .set("removal", ComponentStatus::Failed, "removeError", &e);
+        report.error = Some(e);
+    }
+    report.overall =
+        report
+            .acc
+            .write_uninstall(req.result_path.as_deref(), &req.record_id, preview);
+    report
+}
+
+fn execute(
+    req: &UninstallRequest,
+    mode: RemovalMode,
+    preview: bool,
+    report: &mut UninstallReport,
+) -> Result<(), String> {
+    let tool = &req.tool_root;
+    let id = &req.record_id;
+    if mode != RemovalMode::Ordinary
+        && (!req.clients.is_empty() || req.skip_registry_write || !req.retire_sync_routes)
+    {
+        return Err("Incompatible removal options.".into());
+    }
+    let mut reg = checked_registry(tool, id)?;
+    if !reg.installs.iter().any(|r| r.id() == id) {
+        if !req.clients.is_empty() {
+            return Err(format!("Managed record '{id}' not found."));
+        }
+        report.acc.set(
+            "registry",
+            ComponentStatus::Ok,
+            "notFound",
+            "Already removed.",
+        );
+        report
+            .messages
+            .push(format!("Record '{id}' already absent."));
+        return Ok(());
+    }
+    let _guard = if preview || req.skip_registry_write {
+        None
+    } else {
+        let guard = enter_install_lifecycle(tool)?;
+        reg = checked_registry(tool, id)?;
+        Some(guard)
+    };
+    let record = reg
         .installs
         .iter()
-        .find_map(|r| r.as_managed().filter(|m| m.id == req.record_id))
-        .cloned()
-    else {
-        let msg = format!("Managed record '{}' not found.", req.record_id);
-        acc.set("validation", ComponentStatus::Failed, "notFound", &msg);
-        let overall = acc.write_to_path(req.result_path.as_deref());
-        return UninstallReport {
-            overall,
-            record_removed: false,
-            updated_record: None,
-            acc,
-            messages,
-            error: Some(msg),
-        };
-    };
-
-    let verdict = validate_managed_record(&record);
-    if !verdict.ok {
-        acc.set(
-            "validation",
-            ComponentStatus::Failed,
-            "invalidRecord",
-            &verdict.reason,
-        );
-        let overall = acc.write_to_path(req.result_path.as_deref());
-        return UninstallReport {
-            overall,
-            record_removed: false,
-            updated_record: None,
-            acc,
-            messages,
-            error: Some(verdict.reason),
-        };
-    }
-
-    let target_clients = if req.clients.is_empty() {
-        record.installed_client_names()
-    } else {
-        match normalize_client_ids(&req.clients) {
-            Ok(ids) => ids,
-            Err(err) => {
-                acc.set(
-                    "validation",
-                    ComponentStatus::Failed,
-                    "invalidClients",
-                    &err,
-                );
-                let overall = acc.write_to_path(req.result_path.as_deref());
-                return UninstallReport {
-                    overall,
-                    record_removed: false,
-                    updated_record: None,
-                    acc,
-                    messages,
-                    error: Some(err),
-                };
-            }
+        .find(|r| r.id() == id)
+        .and_then(RegistryRecord::as_managed)
+        .ok_or("Expected a managed record.")?;
+    if matches!(
+        mode,
+        RemovalMode::ForgetAlias | RemovalMode::ForgetUnreadable
+    ) {
+        check_forget(record, &reg, mode)?;
+        if !preview {
+            persist(tool, record, None, mode)?;
+            report.record_removed = true;
         }
-    };
-
-    for client_id in &target_clients {
-        let Some(Some(sub)) = record.clients.get(client_id) else {
-            acc.set(client_id, ComponentStatus::Skipped, "notInstalled", "");
-            continue;
-        };
-        let settings_str = get_canonical_client_settings_path(
-            client_id,
-            &record.scope,
-            &record.target_project_root,
-        )
-        .unwrap_or_else(|| sub.settings_path.clone());
-        let settings_path = Path::new(&settings_str);
-        if settings_path.is_file() {
-            match remove_client_handlers(
-                settings_path,
-                &record.friendly_name,
-                &record.internal_name,
-                &record.profile,
-                &req.batch_backup_stamp,
-            ) {
-                Ok(_) => {
-                    acc.set(client_id, ComponentStatus::Ok, "", "");
-                    audit.write_component(client_id, "ok", "");
-                    messages.push(format!(
-                        "Removed {} for {}",
-                        record.friendly_name, client_id
-                    ));
-                }
-                Err(err) => {
-                    acc.set(client_id, ComponentStatus::Failed, "removeError", &err);
-                    audit.write_component(client_id, "failed", "removeError");
-                    continue;
-                }
-            }
+        let reason = if preview {
+            "wouldForget"
+        } else if mode == RemovalMode::ForgetAlias {
+            "aliasForgotten"
         } else {
-            acc.set(client_id, ComponentStatus::Ok, "alreadyAbsent", "");
-        }
-
-        // Remove unshared runtime directory only if no sibling managed record references it.
-        if !sub.runtime_root.is_empty()
-            && !is_runtime_shared(&registry, &record.id, &sub.runtime_root)
-        {
-            let hook_dir = Path::new(&sub.runtime_root).join(&record.friendly_name);
-            if hook_dir.is_dir() {
-                let _ = fs::remove_dir_all(&hook_dir);
-            }
-        }
-        record.clients.remove(client_id);
+            "forgotten"
+        };
+        report
+            .acc
+            .set("registry", ComponentStatus::Ok, reason, "Registry only");
+        report
+            .messages
+            .push(format!("{reason} '{id}' (registry only)"));
+        return Ok(());
     }
-
-    // Native git pre-push restoration when Remove-NativeGit applies.
-    let removing_all = record.installed_client_names().is_empty();
-    if removing_all && let Some(ref native) = record.native_git {
-        match remove_native_pre_push(Path::new(&native.wrapper_path)) {
-            Ok(msg) => {
-                acc.set("nativeGit", ComponentStatus::Ok, "", &msg);
-                record.native_git = None;
-            }
-            Err(err) => {
-                acc.set("nativeGit", ComponentStatus::Failed, "nativeGitError", &err);
-            }
-        }
+    let verdict = validate_managed_record(record);
+    if !verdict.ok {
+        return Err(verdict.reason);
+    }
+    let names = record.installed_client_names();
+    let targets = if req.clients.is_empty() {
+        names.clone()
     } else {
-        acc.set("nativeGit", ComponentStatus::Skipped, "notApplicable", "");
+        normalize_client_ids(&req.clients)?
+    };
+    let removing_all = names.iter().all(|n| targets.contains(n));
+    let mut next = record.clone();
+    let mut selected = Vec::new();
+    for client in targets {
+        if !names.contains(&client) {
+            report
+                .acc
+                .set(&client, ComponentStatus::Skipped, "notInstalled", "");
+            continue;
+        }
+        edit_client(record, &client, &req.batch_backup_stamp, true)?;
+        next.clients.remove(&client);
+        selected.push(client);
     }
-
-    // Sync route retirement if removing last client on an Engine install and requested.
-    if removing_all
+    let companion = removing_all
+        && !req.skip_registry_write
+        && (record.friendly_name == "Utf8-Encoding-Check"
+            || (mode == RemovalMode::Complete && record.friendly_name == "Secrets-Check"))
+        && !reg
+            .installs
+            .iter()
+            .filter_map(RegistryRecord::as_managed)
+            .any(|r| {
+                r.id != record.id
+                    && r.friendly_name == record.friendly_name
+                    && paths_equal_platform(&r.target_project_root, &record.target_project_root)
+                    && !r.installed_client_names().is_empty()
+            })
+        && crate::installer::companion::update(tool, &reg, record, false, true)?;
+    let complete = mode == RemovalMode::Complete;
+    let cleanup_signal = removing_all
+        && record.scope == "project"
+        && record.friendly_name == "Test-Temp-Cleanup"
+        && !req.skip_registry_write;
+    let markers = if complete || cleanup_signal {
+        residue::plan(record, &reg, companion, complete)?
+    } else {
+        vec![]
+    };
+    let native = removing_all && record.native_git.as_ref().is_some_and(|n| n.installed);
+    if native {
+        restore_pre_push(record, true)?;
+    }
+    if complete
+        && record.hook_type == "Engine"
+        && (record.profile.is_empty() || record.config_path.is_empty())
+    {
+        return Err("Complete sync removal requires a saved profile and config.".into());
+    }
+    let sync = removing_all
         && req.retire_sync_routes
         && record.hook_type == "Engine"
-        && !record.config_path.is_empty()
+        && !record.profile.is_empty()
+        && !record.config_path.is_empty();
+    if sync
+        && reg
+            .installs
+            .iter()
+            .filter_map(RegistryRecord::as_managed)
+            .any(|r| {
+                r.id != record.id
+                    && r.hook_type == "Engine"
+                    && r.profile.eq_ignore_ascii_case(&record.profile)
+                    && paths_equal_platform(&r.target_project_root, &record.target_project_root)
+                    && !r.installed_client_names().is_empty()
+            })
     {
-        let _ = retire_sync_routes(
-            Path::new(&record.config_path),
-            &record.target_project_root,
-            &record.profile,
+        return Err("Shared route membership requires review.".into());
+    }
+    if sync {
+        super::sync::retire(record, mode == RemovalMode::Complete, true)?;
+    }
+    let mut audit = (!preview).then(|| ManagementAuditSession::start(tool, "Uninstall-Hook", None));
+    for client in &selected {
+        if let Some(log) = audit.as_mut() {
+            edit_client(record, client, &req.batch_backup_stamp, false)?;
+            log.write_component(client, "ok", "");
+        }
+        let action = if preview { "Would remove" } else { "Removed" };
+        report.acc.set(
+            client,
+            ComponentStatus::Ok,
+            if preview { "wouldRemove" } else { "removed" },
+            "",
+        );
+        report
+            .messages
+            .push(format!("{action} {} for {client}", record.friendly_name));
+    }
+    if companion {
+        if !preview {
+            crate::installer::companion::update(tool, &reg, record, false, false)?;
+        }
+        report
+            .acc
+            .set("chainStage", ComponentStatus::Ok, "retireCompanion", "");
+    }
+    if native {
+        if !preview {
+            restore_pre_push(record, false)?;
+        }
+        report
+            .acc
+            .set("nativeGit", ComponentStatus::Ok, "prePush", "");
+    }
+    if sync {
+        if !preview {
+            super::sync::retire(record, mode == RemovalMode::Complete, false)?;
+        }
+        report
+            .acc
+            .set("sync", ComponentStatus::Ok, "retireRoutes", "");
+    }
+    if complete || cleanup_signal {
+        for path in &markers {
+            if !preview && checked_file(path)? {
+                let _lock = acquire_file_lock(path, 2000)?;
+                if checked_file(path)? {
+                    fs::remove_file(path).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let msg = format!("{} unshared operational marker(s)", markers.len());
+        report
+            .acc
+            .set("state", ComponentStatus::Ok, "complete", &msg);
+        report.messages.push(msg);
+    }
+    if !preview && !selected.is_empty() && record.scope == "project" {
+        cleanup_bridges(Path::new(&record.target_project_root), &selected)?;
+    }
+    if !req.skip_registry_write {
+        if !preview {
+            persist(tool, record, (!removing_all).then_some(&next), mode)?;
+            report.record_removed = removing_all;
+            report.updated_record = (!removing_all).then_some(next);
+        }
+        report.acc.set(
+            "registry",
+            ComponentStatus::Ok,
+            if preview { "wouldUpdate" } else { "updated" },
+            "",
         );
     }
-
-    // Clean Antigravity + OpenCode upstream bridges (and empty standalone manifests) when no hooks remain.
-    if record.scope == "project" && !record.target_project_root.is_empty() {
-        let proj = Path::new(&record.target_project_root);
-        let claude_active = project_has_active_claude_hooks(proj);
-        if !project_has_active_client_hooks(proj, "antigravity") {
-            let standalone = proj.join(".agents").join("numera-hooks.json");
-            if standalone.is_file() {
-                let _ = fs::remove_file(&standalone);
-            }
-            if !claude_active {
-                let _ = remove_antigravity_bridge_if_unused(proj);
-            }
-        }
-        if !project_has_active_client_hooks(proj, "opencode") {
-            let standalone = proj.join(".opencode").join("numera-hooks.json");
-            if standalone.is_file() {
-                let _ = fs::remove_file(&standalone);
-            }
-            if !claude_active {
-                let _ = remove_opencode_bridge_if_unused(proj);
-            }
-        }
+    if let Some(mut log) = audit {
+        log.write_event(
+            "uninstall-outcome",
+            json!({"overall":report.acc.overall().as_str(),"recordRemoved":report.record_removed}),
+        );
     }
-
-    let overall_before_reg = acc.overall();
-    let mut record_removed = false;
-    let mut updated_record = None;
-    if !req.skip_registry_write && overall_before_reg != OverallResult::Failed {
-        match persist_uninstall_registry(&req.tool_root, &record, removing_all) {
-            Ok(()) => {
-                record_removed = removing_all;
-                if !removing_all {
-                    updated_record = Some(record.clone());
-                }
-                acc.set("registry", ComponentStatus::Ok, "", "");
-            }
-            Err(err) => {
-                acc.set(
-                    "registry",
-                    ComponentStatus::TrackingFailed,
-                    "registryWriteFailed",
-                    &err,
-                );
-            }
-        }
-    }
-
-    let overall = acc.write_to_path(req.result_path.as_deref());
-    audit.write_event(
-        "uninstall-outcome",
-        json!({ "overall": overall.as_str(), "recordRemoved": record_removed }),
-    );
-    UninstallReport {
-        overall,
-        record_removed,
-        updated_record,
-        acc,
-        messages,
-        error: None,
-    }
+    Ok(())
 }
 
-fn remove_client_handlers(
-    settings_path: &Path,
-    friendly_name: &str,
-    source_name: &str,
-    profile_id: &str,
-    backup_stamp: &str,
-) -> Result<usize, String> {
-    let _ = backup_settings_file(settings_path, backup_stamp)?;
-    let mut doc = read_or_create_settings_object(settings_path)?;
-    let Some(hooks_obj) = doc.get_mut("hooks").and_then(Value::as_object_mut) else {
-        return Ok(0);
-    };
-    let events: Vec<String> = hooks_obj.keys().cloned().collect();
-    let mut total_removed = 0usize;
-    for ev in events {
-        total_removed +=
-            prune_event_handlers(hooks_obj, &ev, friendly_name, source_name, profile_id);
+fn check_forget(r: &InstallRecord, reg: &InstallRegistry, mode: RemovalMode) -> Result<(), String> {
+    let valid = validate_managed_record(r).ok;
+    if mode == RemovalMode::ForgetUnreadable {
+        return if valid {
+            Err("Readable record. Use normal removal.".into())
+        } else {
+            Ok(())
+        };
     }
-    if total_removed > 0 {
-        write_json_file_atomic(
-            Value::Object(doc),
-            settings_path.to_string_lossy().into_owned(),
-        )?;
-    }
-    Ok(total_removed)
-}
-
-fn is_runtime_shared(reg: &InstallRegistry, self_id: &str, runtime_root: &str) -> bool {
-    reg.installs.iter().any(|r| match r {
-        RegistryRecord::Managed(m) if m.id != self_id => m
-            .clients
-            .values()
-            .flatten()
-            .any(|s| paths_equal_platform(&s.runtime_root, runtime_root)),
-        _ => false,
-    })
-}
-
-fn remove_native_pre_push(wrapper_path: &Path) -> Result<String, String> {
-    if !wrapper_path.is_file() {
-        return Ok("absent".to_owned());
-    }
-    let body = fs::read_to_string(wrapper_path).unwrap_or_default();
-    if !body.contains(PRE_PUSH_MARKER) && !body.contains(LEGACY_PRE_PUSH_MARKER) {
-        return Err("Refusing to remove pre-push hook not owned by Numera Hook Maker.".to_owned());
-    }
-    let previous = PathBuf::from(format!(
-        "{}.hookmaker-existing",
-        wrapper_path.to_string_lossy()
-    ));
-    if previous.is_file() {
-        fs::remove_file(wrapper_path).map_err(|e| e.to_string())?;
-        fs::rename(&previous, wrapper_path).map_err(|e| e.to_string())?;
-        Ok("restoredPrevious".to_owned())
+    let root = &r.target_project_root;
+    let real = canonical_physical_dir(root);
+    let clients = r.installed_client_names();
+    if valid
+        && r.scope == "project"
+        && Path::new(root).is_dir()
+        && is_path_alias_of(root, &real)
+        && !clients.is_empty()
+        && reg
+            .installs
+            .iter()
+            .filter_map(RegistryRecord::as_managed)
+            .any(|other| {
+                other.id != r.id
+                    && other.scope == "project"
+                    && paths_equal_platform(&other.target_project_root, &real)
+                    && validate_managed_record(other).ok
+                    && r.profile == other.profile
+                    && r.friendly_name == other.friendly_name
+                    && clients
+                        .iter()
+                        .all(|client| other.installed_client_names().contains(client))
+                    && (r.native_git.is_none()
+                        || other.native_git.as_ref().is_some_and(|n| n.installed))
+            })
+    {
+        Ok(())
     } else {
-        fs::remove_file(wrapper_path).map_err(|e| e.to_string())?;
-        Ok("removedWrapper".to_owned())
+        Err("Alias has no proven replacement at the physical project root.".into())
     }
 }
 
-fn retire_sync_routes(
-    config_path: &Path,
-    project_root: &str,
-    profile_id: &str,
-) -> Result<bool, String> {
-    if !config_path.is_file() {
-        return Ok(false);
+fn edit_client(
+    record: &InstallRecord,
+    client: &str,
+    stamp: &str,
+    preview: bool,
+) -> Result<(), String> {
+    let sub = record.clients[client].as_ref().ok_or("Missing client.")?;
+    let settings =
+        get_canonical_client_settings_path(client, &record.scope, &record.target_project_root)
+            .filter(|s| paths_equal_platform(s, &sub.settings_path))
+            .ok_or("Unexpected client settings path.")?;
+    let path = Path::new(&settings);
+    if !checked_file(path)? {
+        return Ok(());
     }
-    let mut doc = read_or_create_settings_object(config_path)?;
-    let Some(profiles) = doc.get_mut("profiles").and_then(Value::as_array_mut) else {
-        return Ok(false);
+    let lock = (!preview)
+        .then(|| acquire_file_lock(path, 2000))
+        .transpose()?;
+    let mut doc = read_or_create_settings_object(path)?;
+    let Some(hooks) = doc.get_mut("hooks") else {
+        return Ok(());
     };
-    let mut changed = false;
-    for prof in profiles.iter_mut() {
-        if !profile_id.is_empty() && prof.get("id").and_then(Value::as_str) != Some(profile_id) {
+    let hooks = hooks.as_object_mut().ok_or("Invalid hooks object.")?;
+    let name = &record.friendly_name;
+    let source = &record.internal_name;
+    let profile = &record.profile;
+    for (ev, event) in hooks.iter() {
+        for group in event.as_array().ok_or("Invalid event groups.")? {
+            for handler in group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .ok_or("Invalid handler group.")?
+            {
+                if handler_belongs_to_install(handler, name, source, profile)
+                    && (!sub.events.contains(ev)
+                        || (client == "codex" && handler["statusMessage"] != sub.status_message)
+                        || handler["type"] != "command"
+                        || handler["timeout"].as_u64() != Some(sub.timeout)
+                        || group.get("matcher").and_then(Value::as_str).unwrap_or("")
+                            != crate::catalog::expected_matcher(ev, client, name)
+                        || handler["command"].as_str() != Some(sub.command.as_str())
+                        || ["commandWindows", "command_windows"].iter().any(|key| {
+                            handler
+                                .get(key)
+                                .is_some_and(|v| v.as_str() != Some(sub.command_windows.as_str()))
+                        }))
+                {
+                    return Err(format!(
+                        "Registration for {name} has changed. Review {client} settings."
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(lock) = lock {
+        let events: Vec<_> = hooks.keys().cloned().collect();
+        let count: usize = events
+            .iter()
+            .map(|event| prune_event_handlers(hooks, event, name, source, profile))
+            .sum();
+        if count > 0 {
+            backup_settings_file(path, stamp)?;
+            lock.write_json_atomic(Value::Object(doc))?;
+        }
+    }
+    // The native runtime is one shared binary. Client directories hold user configuration.
+    Ok(())
+}
+
+fn cleanup_bridges(root: &Path, clients: &[String]) -> Result<(), String> {
+    if project_has_active_claude_hooks(root) {
+        return Ok(());
+    }
+    for (client, dir) in [("antigravity", ".agents"), ("opencode", ".opencode")] {
+        if project_has_active_client_hooks(root, client) {
             continue;
         }
-        if let Some(routes) = prof.get_mut("routes").and_then(Value::as_array_mut) {
-            let before = routes.len();
-            routes.retain(|route| {
-                let src = route
-                    .get("source")
-                    .and_then(|s| s.get("root"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let dst = route
-                    .get("destination")
-                    .and_then(|s| s.get("root"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                !paths_equal_platform(src, project_root) && !paths_equal_platform(dst, project_root)
-            });
-            if routes.len() != before {
-                changed = true;
+        let manifest = root.join(dir).join("numera-hooks.json");
+        if crate::path_canonical::path_has_reparse_component(&manifest) {
+            continue;
+        }
+        if clients.iter().any(|c| c == client) && checked_file(&manifest)? {
+            let doc = read_or_create_settings_object(&manifest)?;
+            if doc.keys().all(|k| k == "hooks")
+                && doc
+                    .get("hooks")
+                    .is_none_or(|v| v.as_object().is_some_and(|o| o.is_empty()))
+            {
+                fs::remove_file(&manifest).map_err(|e| e.to_string())?;
             }
         }
+        if client == "antigravity" {
+            remove_antigravity_bridge_if_unused(root)?;
+        } else {
+            remove_opencode_bridge_if_unused(root)?;
+        }
     }
-    if changed {
-        write_json_file_atomic(
-            Value::Object(doc),
-            config_path.to_string_lossy().into_owned(),
-        )?;
-    }
-    Ok(changed)
+    Ok(())
 }
 
-fn persist_uninstall_registry(
-    tool_root: &Path,
-    record: &InstallRecord,
-    remove_record: bool,
+fn restore_pre_push(record: &InstallRecord, preview: bool) -> Result<(), String> {
+    let native = record
+        .native_git
+        .as_ref()
+        .ok_or("Missing native installation.")?;
+    let dir = project_hooks_dir(Path::new(&record.target_project_root))
+        .ok_or("Cannot verify repository hooks directory.")?;
+    let path = dir.join("pre-push");
+    let previous = dir.join("pre-push.hookmaker-existing");
+    if !paths_equal_platform(&native.wrapper_path, &path.to_string_lossy()) {
+        return Err("Unexpected pre-push location.".into());
+    }
+    let _guard = (!preview && dir.is_dir())
+        .then(|| acquire_file_lock(&path, 2000))
+        .transpose()?;
+    let prior = checked_file(&previous)?;
+    if checked_file(&path)? {
+        let body = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        if !record.clients.values().flatten().any(|s| {
+            compare_pre_push_wrapper_body(
+                &build_stage_wrapper(&s.runtime_script, &native.expected_stages),
+                &body,
+            )
+        }) {
+            return Err("Pre-push wrapper has changed. Manual review required.".into());
+        }
+        if prior != native.previous_hook_preserved {
+            return Err("Preserved hook has changed.".into());
+        }
+        if !preview && !prior {
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+    }
+    if prior && !preview {
+        fs::rename(previous, path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn persist(
+    tool: &Path,
+    original: &InstallRecord,
+    next: Option<&InstallRecord>,
+    mode: RemovalMode,
 ) -> Result<(), String> {
-    with_install_registry_lock(tool_root, || {
-        let dir = get_install_registry_dir(tool_root);
-        let single_rec = dir.join(format!("{}.json", record.id));
-        if dir.is_dir() {
-            if remove_record {
-                if single_rec.is_file() {
-                    fs::remove_file(&single_rec).map_err(|e| e.to_string())?;
-                }
+    with_install_registry_lock(tool, || {
+        let id = &original.id;
+        let mut full = checked_registry(tool, id)?;
+        let index = full
+            .installs
+            .iter()
+            .position(|r| r.as_managed() == Some(original))
+            .ok_or("Registry changed during removal.")?;
+        if matches!(
+            mode,
+            RemovalMode::ForgetAlias | RemovalMode::ForgetUnreadable
+        ) {
+            check_forget(original, &full, mode)?;
+        }
+        let path = record_path(tool, id)?;
+        if path.is_file() {
+            if let Some(next) = next {
+                write_json_file_atomic(
+                    serde_json::to_value(next).map_err(|e| e.to_string())?,
+                    path.to_string_lossy().into_owned(),
+                )
+                .map(|_| ())
             } else {
-                let val = serde_json::to_value(record).map_err(|e| e.to_string())?;
-                write_json_file_atomic(val, single_rec.to_string_lossy().into_owned())?;
+                fs::remove_file(path).map_err(|e| e.to_string())
             }
-            return Ok(());
+        } else {
+            if let Some(next) = next {
+                full.installs[index] = RegistryRecord::Managed(next.clone());
+            } else {
+                full.installs.remove(index);
+            }
+            save_install_registry_unlocked(tool, &full)
         }
-        let mut full = read_install_registry(tool_root);
-        if remove_record {
-            full.installs.retain(|r| r.id() != record.id);
-        } else if let Some(slot) = full.installs.iter_mut().find(|r| r.id() == record.id) {
-            *slot = RegistryRecord::Managed(record.clone());
-        }
-        save_install_registry_unlocked(tool_root, &full)
     })
 }

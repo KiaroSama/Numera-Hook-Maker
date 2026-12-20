@@ -64,45 +64,7 @@ fn hookmaker_state_dir() -> Option<PathBuf> {
 }
 
 fn read_hook_env() -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let mut candidates = Vec::new();
-    if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
-        && !root.trim().is_empty()
-    {
-        candidates.push(
-            PathBuf::from(root)
-                .join("hooks")
-                .join(HOOK_NAME)
-                .join(".env"),
-        );
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("hooks").join(HOOK_NAME).join(".env"));
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join("hooks").join(HOOK_NAME).join(".env"));
-        }
-    }
-    let Some(path) = candidates.into_iter().find(|p| p.is_file()) else {
-        return map;
-    };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return map;
-    };
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            if !key.is_empty() {
-                map.insert(key.to_owned(), v.trim().to_owned());
-            }
-        }
-    }
-    map
+    crate::common::read_hook_env_for(HOOK_NAME)
 }
 
 fn run_git(cwd: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {

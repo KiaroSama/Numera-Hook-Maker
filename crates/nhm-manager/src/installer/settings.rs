@@ -376,9 +376,22 @@ pub fn migrate_legacy_user_env(project_root: &Path, client_id: &str, hook_name: 
         .join(hook_name);
     let new_env = new_dir.join(".env");
     let legacy_env = legacy_dir.join(".env");
-    if !new_env.is_file() && legacy_env.is_file() {
-        let _ = fs::create_dir_all(&new_dir);
-        let _ = fs::copy(&legacy_env, &new_env);
+    if !legacy_env.is_file()
+        || new_env.symlink_metadata().is_ok()
+        || crate::path_canonical::path_has_reparse_component(&legacy_env)
+        || crate::path_canonical::path_has_reparse_component(&new_dir)
+    {
+        return;
+    }
+    // A concurrent install or user edit must never be overwritten.
+    if fs::create_dir_all(&new_dir).is_ok()
+        && let Ok(bytes) = fs::read(legacy_env)
+        && let Ok(mut file) = tempfile::NamedTempFile::new_in(&new_dir)
+    {
+        use std::io::Write;
+        if file.write_all(&bytes).is_ok() {
+            let _ = file.persist_noclobber(new_env);
+        }
     }
 }
 

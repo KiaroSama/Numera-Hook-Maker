@@ -116,3 +116,33 @@ skips its built-in held-out step, so the fresh run was separate. The shipped
 code uses native typed records and stricter file containment. The differential
 counts apply to the isolated functions only. Full CLI behavior is tested
 separately. Coverage cannot establish equivalence across every host and hook.
+
+## Runtime and removal follow-up
+
+Rust Anything 6.3.0 analyzed 34 dynamic units at `e285254`. They include the
+31 built-in hook directories, shared hook sources, management scripts and the
+regression directory. The automated whole-application conversion remains
+unverified. Export and exception inventories include test infrastructure.
+
+On Linux, a PowerShell 7.7.1 dispatcher invoked each original script with a
+synthetic event in a disposable project containing `main.rs` and `.ai/memory.md`.
+Rust Anything recorded the same fixture for Claude and Codex. The replay used
+the native CLI, separate temporary state and normalized JSON key order.
+The 62 cases cover one event per client and hook. They compare process output
+and status. They do not measure every file effect, network operation or event.
+
+| Comparison | Result |
+| --- | --- |
+| CLI output and exit status | 55 of 62 matched exactly after key normalization |
+| Decision fields, event identity, presence of nonempty text, stderr presence and exit status | 62 of 62 matched |
+| Different guidance text | Both clients for Mcp-Usage-Check, Test-Plan-Check and Test-Run-Guard, plus Codex Skills-Check. Kept the newer Rust policy messages. |
+| Isolated PowerShell settings and memory excerpt adapters | 639 of 639 recorded cases, including 24 errors compared by class. A further 302 of 302 fresh cases matched with seed 614931. |
+
+The differential adapters are separate from the shipping code. Native CLI tests
+in `runtime_parity.rs` cover per-client configuration, repair, UTF-16 limits,
+global settings on Unix, dry runs, record-only recovery, state retention,
+profile-specific sync recovery and Git companion changes. Manager tests cover
+all built-in state contracts, changed artifacts, command fields and menu
+confirmation. Native operation keeps the shared binary and user-owned files.
+There is no general interpreter for arbitrary user PowerShell, migration of
+historical per-client script copies or crash-atomic transaction across files.

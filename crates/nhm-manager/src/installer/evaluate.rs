@@ -2,7 +2,7 @@
 
 use crate::catalog::{effective_timeout_seconds, expected_matcher, find_catalog_entry};
 use crate::installer::migration::find_retired_default_migration;
-use crate::installer::native_git::{build_pre_push_wrapper_body, compare_pre_push_wrapper_body};
+use crate::installer::native_git::{build_stage_wrapper, compare_pre_push_wrapper_body};
 use crate::installer::settings::{
     handler_belongs_to_install, read_or_create_settings_object, registration_command,
     resolve_binary_command_path,
@@ -89,7 +89,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
         && native.installed
     {
         let wrapper = Path::new(&native.wrapper_path);
-        let expected_body = build_pre_push_wrapper_body(&binary_path);
+        let expected_body = build_stage_wrapper(&binary_path, &native.expected_stages);
         let matches = fs::read_to_string(wrapper)
             .ok()
             .is_some_and(|actual| compare_pre_push_wrapper_body(&expected_body, &actual));
@@ -172,10 +172,14 @@ fn check_client_subrecord_drift(
     };
 
     // Keep registrations written before record IDs were embedded valid.
-    let command_id = if record.scope == "project" && sub.command.contains(" --record-id ") {
+    let command_id = if sub.command.contains(" --record-id ") {
         crate::registry::model::derive_install_record_id(
             &record.friendly_name,
-            &record.target_project_root,
+            if record.scope == "global" {
+                "global"
+            } else {
+                &record.target_project_root
+            },
             &record.profile,
         )
     } else {

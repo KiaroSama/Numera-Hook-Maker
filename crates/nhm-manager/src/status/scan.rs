@@ -180,6 +180,15 @@ fn inspect_project_dir(dir: &Path, state: &mut WalkState) {
     }
 }
 
+/// Bind the whole handler to the event and matcher, including alternate command fields.
+pub(crate) fn handler_fingerprint(event: &str, matcher: &str, handler: &Value) -> String {
+    sha256_hex(
+        serde_json::json!([event, matcher, handler])
+            .to_string()
+            .as_bytes(),
+    )
+}
+
 pub fn read_settings_registrations(
     settings_path: &Path,
     client: &str,
@@ -234,7 +243,6 @@ pub fn read_settings_registrations(
                         ("command", "")
                     };
                 let (friendly, parsed_target, is_nhm) = classify_command(cmd);
-                let fp_src = format!("{event_name}|{htype}|{cmd}");
                 state.registrations.push(RegistrationFinding {
                     client: client.to_owned(),
                     scope: scope.to_owned(),
@@ -250,7 +258,7 @@ pub fn read_settings_registrations(
                     parsed_target,
                     friendly_name: friendly,
                     is_nhm_managed: is_nhm,
-                    handler_fingerprint: sha256_hex(fp_src.as_bytes()),
+                    handler_fingerprint: handler_fingerprint(event_name, matcher, handler),
                     matcher_fingerprint: matcher_fp.clone(),
                 });
             }
@@ -332,7 +340,7 @@ fn inspect_git_hooks(repo_dir: &Path, state: &mut WalkState) {
     }
 }
 
-fn resolve_hooks_dir(repo_dir: &Path) -> PathBuf {
+pub(crate) fn resolve_hooks_dir(repo_dir: &Path) -> PathBuf {
     if let Ok(out) = Command::new("git")
         .arg("-C")
         .arg(repo_dir)

@@ -141,6 +141,32 @@ where
 
 /// Non-blocking cross-process lifecycle lock check returning held `File` guard.
 pub fn enter_install_lifecycle(tool_root: &Path) -> Result<File, String> {
+    let file = lifecycle_file(tool_root)?;
+    file.try_lock_exclusive().map_err(|_| {
+        "Another install or uninstall owns this registry. Retry after it finishes.".to_owned()
+    })?;
+    Ok(file)
+}
+
+/// Parallel installs may share this guard. Removal requires exclusive access.
+pub(crate) fn guard_install(tool_root: &Path) -> Result<File, String> {
+    let file = lifecycle_file(tool_root)?;
+    let start = std::time::Instant::now();
+    loop {
+        match FileExt::try_lock_shared(&file) {
+            Ok(()) => return Ok(file),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && start.elapsed().as_secs() < 120 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Err(e) => return Err(format!("Install lifecycle lock unavailable. {e}")),
+        }
+    }
+}
+
+fn lifecycle_file(tool_root: &Path) -> Result<File, String> {
     let dir = trim_trailing_dir_sep(&get_install_state_dir(tool_root).to_string_lossy());
     let key = short_hash(&dir.to_ascii_lowercase());
     let state_dir = get_install_state_dir(tool_root);
@@ -153,9 +179,6 @@ pub fn enter_install_lifecycle(tool_root: &Path) -> Result<File, String> {
         .truncate(false)
         .open(&path)
         .map_err(|e| e.to_string())?;
-    file.try_lock_exclusive().map_err(|_| {
-        "Another install or uninstall owns this registry; retry after it finishes.".to_owned()
-    })?;
     Ok(file)
 }
 

@@ -302,7 +302,7 @@ fn wizard_flows_cover_uninstall_discovered_and_custom_hook_menu_branches() {
         );
         assert_eq!(
             run_uninstall_flow(
-                &mut Cursor::new(format!("\"{proj_s}\"\n{managed_idx}\n").as_bytes()),
+                &mut Cursor::new(format!("\"{proj_s}\"\n{managed_idx}\ny\n").as_bytes()),
                 &mut Vec::new(),
                 &tool,
                 "w6"
@@ -311,7 +311,7 @@ fn wizard_flows_cover_uninstall_discovered_and_custom_hook_menu_branches() {
         );
         assert_eq!(
             run_uninstall_flow(
-                &mut Cursor::new(format!("{proj_s}\n\n").as_bytes()),
+                &mut Cursor::new(format!("{proj_s}\n\ny\n").as_bytes()),
                 &mut Vec::new(),
                 &tool,
                 "w6"

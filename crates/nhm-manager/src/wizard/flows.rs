@@ -12,7 +12,7 @@ use crate::registry::storage::read_install_registry;
 use crate::results::OverallResult;
 use crate::status::{HookStatusScanRequest, run_hook_status_scan};
 use crate::uninstaller::discovered::uninstall_discovered_record;
-use crate::uninstaller::uninstall::{UninstallRequest, uninstall_hook};
+use crate::uninstaller::uninstall::{RemovalMode, UninstallRequest, uninstall_with_options};
 use crate::wizard::create_hook::{run_create_custom_hook, run_reset_sync_groups};
 use crate::wizard::presentation::{
     PhaseColor, TagHue, format_question_prompt, read_answer, read_yes_no, write_error_line,
@@ -494,7 +494,8 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
     backup_stamp: &str,
 ) -> Result<StepOutcome, &'static str> {
     let mut step = 0usize;
-    let mut matching_ids: Vec<(String, String, bool)> = Vec::new();
+    let mut matching_ids = Vec::new();
+    let mut groups = std::collections::BTreeMap::<String, Vec<usize>>::new();
     let selected: Vec<usize> = loop {
         match step {
             0 => {
@@ -526,30 +527,53 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
                 };
 
                 matching_ids.clear();
+                groups.clear();
                 for rec in &reg.installs {
                     let proj = match rec {
                         RegistryRecord::Managed(m) => &m.target_project_root,
                         RegistryRecord::Discovered(d) => &d.target_project_root,
                     };
                     if !filter_canon.is_empty()
-                        && !proj.eq_ignore_ascii_case(&project_input)
-                        && !proj.eq_ignore_ascii_case(&filter_canon)
+                        && !Path::new(&crate::path_canonical::canonical_path_key(proj))
+                            .starts_with(crate::path_canonical::canonical_path_key(&filter_canon))
                     {
                         continue;
                     }
-                    let is_disc = rec.as_discovered().is_some();
-                    let label = match rec {
+                    let (name, scope, details, mode) = match rec {
                         RegistryRecord::Managed(m) => {
-                            format!("{} [{}]", m.friendly_name, m.target_project_root)
+                            let mode = if m.scope == "project"
+                                && crate::catalog::find_catalog_entry(&m.friendly_name).is_some()
+                                && (m.hook_type != "Engine" || !m.profile.is_empty())
+                            {
+                                RemovalMode::Complete
+                            } else {
+                                RemovalMode::Ordinary
+                            };
+                            let details = format!(
+                                "{} {} {mode:?}",
+                                m.profile,
+                                m.installed_client_names().join(",")
+                            );
+                            (&m.friendly_name, &m.scope, details, mode)
                         }
-                        RegistryRecord::Discovered(d) => {
-                            format!(
-                                "{} [discovered: {}]",
-                                d.friendly_name, d.target_project_root
-                            )
-                        }
+                        RegistryRecord::Discovered(d) => (
+                            &d.friendly_name,
+                            &d.scope,
+                            format!("discovered {}", d.removal_policy),
+                            RemovalMode::Ordinary,
+                        ),
                     };
-                    matching_ids.push((rec.id().to_owned(), label, is_disc));
+                    let project = if scope == "global" { "global" } else { proj };
+                    groups
+                        .entry(project.to_owned())
+                        .or_default()
+                        .push(matching_ids.len() + 1);
+                    matching_ids.push((
+                        rec.id().to_owned(),
+                        format!("{name} [{project}] {details}"),
+                        rec.as_discovered().is_some(),
+                        mode,
+                    ));
                 }
 
                 if matching_ids.is_empty() {
@@ -559,8 +583,15 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
                 step = 1;
             }
             _ => {
-                for (idx, (_, label, _)) in matching_ids.iter().enumerate() {
+                for (idx, (_, label, _, _)) in matching_ids.iter().enumerate() {
                     write_menu_line(idx + 1, label, "");
+                }
+                for (idx, project) in groups.keys().enumerate() {
+                    write_menu_line(
+                        matching_ids.len() + idx + 1,
+                        &format!("Remove all hooks from {project}"),
+                        "",
+                    );
                 }
                 let prompt = format_question_prompt(
                     "Select hook(s) to remove",
@@ -569,33 +600,53 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
                     false,
                 );
                 let raw = read_answer(reader, writer, &prompt)?;
-                match parse_menu_selection(&raw, matching_ids.len()) {
+                match parse_menu_selection(&raw, matching_ids.len() + groups.len()) {
                     Ok(sel) if sel.is_cancel() => step = 0,
-                    Ok(sel) => break sel.indices().to_vec(),
+                    Ok(sel) => {
+                        let mut ids = std::collections::BTreeSet::new();
+                        for &idx in sel.indices() {
+                            if idx <= matching_ids.len() {
+                                ids.insert(idx);
+                            } else if let Some(group) =
+                                groups.values().nth(idx - matching_ids.len() - 1)
+                            {
+                                ids.extend(group);
+                            }
+                        }
+                        break ids.into_iter().collect();
+                    }
                     Err(e) => write_error_line(&e),
                 }
             }
         }
     };
 
+    let question = format!("Remove {} selected hook(s)?", selected.len());
+    if !read_yes_no(reader, writer, &question, false)? {
+        return Ok(StepOutcome::Done);
+    }
     for idx in selected {
-        let (id, label, is_disc) = &matching_ids[idx - 1];
+        let (id, label, is_disc, mode) = &matching_ids[idx - 1];
         if *is_disc {
             match uninstall_discovered_record(tool_root, id) {
                 Ok(()) => write_ok_line(&format!("Removed discovered {label}")),
                 Err(e) => write_error_line(&format!("Failed removing {label}: {e}")),
             }
         } else {
-            let r = uninstall_hook(&UninstallRequest {
-                tool_root: tool_root.to_path_buf(),
-                record_id: id.clone(),
-                clients: Vec::new(),
-                retire_sync_routes: true,
-                result_path: None,
-                batch_backup_stamp: backup_stamp.to_owned(),
-                skip_registry_write: false,
-            });
-            if matches!(r.overall, OverallResult::Ok | OverallResult::Partial) {
+            let r = uninstall_with_options(
+                &UninstallRequest {
+                    tool_root: tool_root.to_path_buf(),
+                    record_id: id.clone(),
+                    clients: Vec::new(),
+                    retire_sync_routes: true,
+                    result_path: None,
+                    batch_backup_stamp: backup_stamp.to_owned(),
+                    skip_registry_write: false,
+                },
+                *mode,
+                false,
+            );
+            if r.overall == OverallResult::Ok {
                 write_ok_line(&format!("Removed {label}"));
             } else {
                 write_error_line(&format!(

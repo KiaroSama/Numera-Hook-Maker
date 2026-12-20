@@ -151,6 +151,22 @@ fn install_hook_inner(
     let mut messages = Vec::new();
     let mut audit = ManagementAuditSession::start(&req.tool_root, "Install-Hook", None);
 
+    let _lifecycle = match (!req.skip_registry_write)
+        .then(|| crate::registry::storage::guard_install(&req.tool_root))
+        .transpose()
+    {
+        Ok(guard) => guard,
+        Err(e) => {
+            acc.set("registry", ComponentStatus::Failed, "lifecycleLock", &e);
+            return InstallReport {
+                overall: acc.write_to_path(req.result_path.as_deref()),
+                record: None,
+                acc,
+                messages,
+                error: Some(e),
+            };
+        }
+    };
     let entry = find_catalog_entry(&req.hook_name);
     let custom = if entry.is_none() {
         crate::custom_hooks::CustomHook::load(&req.tool_root, &req.hook_name).ok()
@@ -303,11 +319,7 @@ fn install_hook_inner(
     let shared_timeout = req.timeout.or(prev_timeout);
     let binary_path = resolve_binary_command_path(Some(&req.tool_root));
 
-    let command_id = if scope == "project" {
-        record_id.as_str()
-    } else {
-        ""
-    };
+    let command_id = record_id.as_str();
     let mut subrecords: BTreeMap<String, Option<ClientSubrecord>> = BTreeMap::new();
     let now_utc = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
 
@@ -328,8 +340,13 @@ fn install_hook_inner(
             continue;
         };
 
-        if scope == "project" {
-            migrate_legacy_user_env(Path::new(&project_root), &plan.client_id, &friendly_name);
+        let base = if scope == "project" {
+            Some(PathBuf::from(&project_root))
+        } else {
+            dirs::home_dir()
+        };
+        if let Some(root) = base {
+            migrate_legacy_user_env(&root, &plan.client_id, &friendly_name);
         }
 
         let settings_path = Path::new(&settings_str);
@@ -510,6 +527,22 @@ fn install_hook_inner(
         acc.set("registry", ComponentStatus::Ok, "deferred", "");
     } else {
         acc.set("registry", ComponentStatus::Skipped, "noClients", "");
+    }
+
+    if !req.skip_registry_write
+        && record.scope == "project"
+        && matches!(
+            record.friendly_name.as_str(),
+            "Secrets-Check" | "Utf8-Encoding-Check"
+        )
+        && !record.installed_client_names().is_empty()
+        && acc.overall() == OverallResult::Ok
+    {
+        let registry = crate::registry::storage::read_install_registry(&req.tool_root);
+        if let Err(err) = super::companion::update(&req.tool_root, &registry, &record, true, false)
+        {
+            acc.set("nativeGit", ComponentStatus::Failed, "companionError", &err);
+        }
     }
 
     if record.profile.is_empty() && is_sync_engine && !record.config_path.is_empty() {

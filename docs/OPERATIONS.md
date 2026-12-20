@@ -4,30 +4,22 @@
 
 ## Runtime files and client settings
 
-The installer copies the hook script, shared files (`_hooklib.ps1`, `_stoplib.ps1`, `_evidencelib.ps1`, `_taskidentity.ps1`), and the hook's `.env` if present into the target. For the sync engine it also copies the routing config and `SYNC-PROJECTS.txt`, which lists the names and paths of all sync groups for the target project. All groups in that project share one engine runtime.
+The Rust installer registers a command that points to the shared binary. Keep the binary
+at that location and use repair or fleet update after moving it. The optional
+`run.ps1` launcher starts the binary. Built-in hooks can run without PowerShell.
 
-Project installs use these locations:
+| Client | Project settings | Per-hook settings |
+| --- | --- | --- |
+| Claude | `.claude/settings.local.json` | `.claude/hooks/Numera-Hook-Maker/<hook>/.env` |
+| Codex | `.codex/hooks.json` | `.codex/hooks/Numera-Hook-Maker/<hook>/.env` |
 
-- `<project>/.claude/hooks/Numera-Hook-Maker/<Friendly-Name>/` for Claude (registered in
-  `<project>/.claude/settings.local.json`, auto-gitignored; the command holds a machine-specific
-  absolute path), and
-- `<project>/.codex/hooks/Numera-Hook-Maker/<Friendly-Name>/` for Codex (registered in
-  `<project>/.codex/hooks.json`; loads only after you trust it via `/hooks`),
-
-where `<Friendly-Name>` is the hook's readable, hyphenated name (e.g. the sync engine lands in
-`Numera-Hook-Maker/Cross-Project-.ai-Knowledge-Sync/`, `Mcp-Usage-Check` in `Numera-Hook-Maker/Mcp-Usage-Check/`),
-
-and the registered command points at that copy. **Moving, renaming, or deleting the Numera Hook Maker
-folder never breaks an installed hook.** The flip side: copies do not auto-update; after
-changing a hook, its `.env`, or a sync group, re-run the install (or the sync-group flow) and
-the copies are refreshed; a re-install *replaces* the hook's old registration (even one that
-pointed into the tool folder) instead of duplicating it. Other content in the settings files is
-preserved, and a timestamped backup is written first; **once per wizard run, not once per hook**.
-The first install in a batch preserves the original file in `settings.local.json.backup-install-<run>`. An uninstall batch uses `-uninstall-<run>`. Outside the wizard, `Numera Hook Maker install` uses a separate backup name per invocation.
-
-Global install works the same way: `Numera Hook Maker install` with no `-TargetProject` copies to
-`~/.claude/hooks/Numera-Hook-Maker/` + `~/.codex/hooks/Numera-Hook-Maker/` and registers in
-`~/.claude/settings.json` and `~/.codex/hooks.json`.
+For `--scope global`, the base is the user's home and Claude registers in
+`.claude/settings.json`. New commands carry a record ID. Repair older registrations
+to bind their settings. The installer copies an existing legacy `Hook-Maker` settings
+file only when the new location is empty. The user's original file stays in place.
+A verified installation takes precedence over tool defaults. Keys ignore case and
+the last assignment wins. The native Git chain looks under the repository's hooks
+directory. Sync registrations use the config path and profile in their command.
 
 Both the wizard and CLI support standalone 4-client selection: `1. All` (Claude + Codex + Antigravity + OpenCode, default), `2. Claude`, `3. Codex`, `4. Antigravity`, and `5. OpenCode`. Multi-select accepts comma-separated lists and hyphen ranges (such as `2,4` or `3-5`). Entering `0` (`back=0`) at any wizard step moves back strictly one step without discarding earlier completed inputs unnecessarily.
 
@@ -165,115 +157,46 @@ between hooks, or outside a recognised hook root is shown but never auto-deleted
 
 ## Uninstalling installed hooks (`35`)
 
-Item **`35` Uninstall installed hooks** removes tracked installations; Numera Hook Maker's own plus
-anything item `34` discovered. It accepts the same `1` / `1,2` / `1,2,3-6` syntax, and shows each
-row's record type and whether removal is possible.
+Enter a project or parent directory to filter installations. Leave it empty to see
+all tracked installations. Select individual numbers, ranges or project groups.
+Selecting a row and its group counts it once. Confirmation defaults to **No**.
+The menu shows which built-in project rows use complete removal.
 
-It asks **which set** before it lists anything, because a machine that has been used for a while
-holds hundreds of installs and one flat list of all of them cannot be picked from:
+Preview each operation first. The optional JSON report needs a fresh file name.
+Preview skips audit logs, backups, registry writes and changes to hooks.
+Replace `ID` with the installation ID.
 
-1. **Only the hooks in one project** (the default); you give a folder, and only installs whose
-   recorded project root is that folder *or inside it* are listed. Global-scope installs are left
-   out. The folder does not have to still exist (so a deleted project can still be untracked),
-   quotes around a pasted path are accepted, and a folder with no tracked install says so and
-   re-offers the choice instead of dropping you out of the screen.
-2. **Every installed hook**; one list of everything tracked.
+```sh
+numera-hook-maker uninstall --record-id ID --what-if --result-path preview.json
+numera-hook-maker uninstall --record-id ID --clients claude
+numera-hook-maker uninstall --record-id ID --complete --what-if
+numera-hook-maker uninstall-discovered --record-id ID --what-if
+```
 
-When the list holds exactly one `Remove all …` row; which a project scope always produces; that
-row is the selection default, so Enter clears the project. The `y/n` confirmation after it still
-defaults to **No**, so pressing Enter twice changes nothing.
+- Ordinary removal can select clients. The last client releases the managed
+  pre-push wrapper and restores the preserved user hook. Use
+  `--no-retire-sync-routes` to keep a selected sync membership.
+- `--complete` applies to an entire managed built-in project installation.
+  It retires exact unshared operational markers. The shared executable, user
+  settings, legacy files, historical evidence and other projects remain.
+  Removing a Secrets or UTF-8 companion updates the owning Git wrapper.
+  Ordinary removal also retires the UTF-8 companion.
+- For sync, complete removal checks the profile and route identities, keeps
+  unrelated routes and moves matching v3 review state and scan stamps under
+  `.cross-project-sync/retired/<record-id>`. The native engine reads the
+  registered config directly. Old PowerShell copies stay untouched.
+- `--forget-unreadable-record` removes only a parsed managed row that fails
+  validation. `--forget-alias-record` requires a physical replacement with
+  the same hook, profile and installed clients. Both support `--what-if`.
+  Unparseable registry files require manual recovery.
+- Discovered removal observes the recorded policy. Refresh older scans to
+  capture full handler fingerprints. A changed handler, matcher or file hash
+  prevents automatic removal. Review external hooks manually.
 
-Two kinds of row are offered:
-
-- **Individual**; one row per logical installation, showing the hook (and profile, for the sync
-  engine), scope, exact project root or `global`, and which clients it is installed for.
-- **Aggregate**; after those, one row per project (`Remove all Numera Hook Maker hooks from project:
-  <path>`) and, when global installs exist, `Remove all global Numera Hook Maker hooks`.
-
-Selecting an aggregate together with one of its own individual rows removes each installation
-exactly once (deduplicated by record id).
-
-**Your hook source files are never deleted.** Select an individual row to remove one hook from one
-project. For canonical managed project hooks the menu uses complete removal: owned client/runtime/native
-artifacts, exact project operational markers and tracking are removed; a sync-engine installation also
-retires that project's selected-profile routes in the canonical configuration and tracked managed
-copies. Peer-to-peer routes and other profiles remain. Only the selected v3 route state and scan stamp move into route-local `retired` recovery. Legacy state, inboxes and applied knowledge stay untouched.
-
-Original receipts, CI provenance consumed by other gates, audit logs, review recovery, shared ledgers,
-session-only evidence and resources with another live owner are retained and reported, not silently
-purged. Custom/discovered hooks have no general external-state cleanup contract: their proven removal
-scope stays explicit. A failed cleanup is incomplete and retains retry tracking; it cannot report a
-complete removal. Complete removal of a separately installed Secrets or UTF-8 hook also retires its
-owned companion stage from the same project's managed native chain, preserving the chain owner,
-remaining stage order and original user-hook bytes. Native install/removal share a wrapper lock;
-a verified recovery preimage remains until cleanup succeeds. A registry-scoped lifecycle lock also prevents install/uninstall overlap: installers wait within the existing 120-second registry ceiling; a busy uninstall refuses before mutation. Nothing is removed until confirmation.
-
-The scriptable equivalent is `Numera Hook Maker uninstall -RecordId <id> -Complete`, optionally with
-`-WhatIf` and `-ResultPath`. Without `-Complete`, the legacy record-only CLI preserves sync membership.
-Complete mode refuses unsupported ownership, global scope, drift and ambiguous paths. Sync peers must
-first carry the current route-revalidation contract through a supported update; removal never silently
-updates their executable code. Routing/list metadata and recorded hashes are adjusted only for the
-retired membership, preserving unrelated drift. No all-machine wipe is implied. Original hook source
-remains available for reinstalling.
-
-**A runtime another record still uses is kept.** When two records of one hook share one installed
-runtime for a client (for example a plain custom-hook record of the sync engine next to its sync-group
-record), removing one takes off only that record's own handlers and its registry row; the runtime
-stays for the other record, and the result says so (`sharedRuntimeKept`, or
-`wouldRemoveHandlersOnly` in a preview). A record without a profile never claims a handler that
-carries one. Surviving registry records retain their original bytes, including timestamp
-precision, formatting and BOM; records whose values actually change are still written and
-verified through the transaction journal.
-
-**A record Numera Hook Maker cannot interpret can still be dropped; as a tracking row only.** If a record
-is damaged past the point where its client list can be read, nothing can prove what it installed, so
-no file is touched. The row is listed as removable with the capability `registry record only
-(nothing on disk)` and removing it drops the registry entry alone; whatever is still installed stays
-installed, and the next status scan finds it again as a discovered hook, which does have a removal
-path. The engine switch is `Numera Hook Maker uninstall -ForgetUnreadableRecord`, and it refuses outright for
-a record that *can* be interpreted; that one has a real uninstall and must use it.
-
-Removing a **discovered** (third-party) hook follows a stricter rule, because Numera Hook Maker did not
-install it and so cannot rely on its own install record:
-
-- The live settings or hook file is re-read and re-fingerprinted first. If anything changed since
-  the scan, nothing is removed for that record; it is kept and reported as needing manual repair.
-- Handlers are matched by exact structural fingerprint plus event/matcher context. Never by
-  filename, friendly name, event alone, array position, or "looks like a Numera Hook Maker path". Every
-  unrelated handler, matcher, event and JSON field in the file is preserved.
-- Removing the registration and deleting the runtime file are **separate decisions**. A file is
-  deleted only when it is the exact recorded target, its hash still matches, it sits inside a
-  recognised hook root (`.claude\hooks`, `.codex\hooks`, or the effective Git hooks directory), it
-  is a proven entrypoint rather than a shared helper, and nothing else still references it.
-  Otherwise the registration goes and the file stays; reported as *registration removed; runtime
-  preserved*.
-- Files outside a recognised hook root are never deleted automatically, and `*.sample` Git hooks are
-  never removed.
-
-Safety properties:
-
-- Ownership is proven by the managed runtime **path**, checked across `command`, `commandWindows`
-  and `command_windows`; never by a bare filename. A handler of yours that merely points at a
-  same-named script elsewhere is preserved.
-- Only the selected record's own per-client runtime directory is removed, and only inside a
-  physically verified boundary. Another hook's runtime, the shared `Numera-Hook-Maker` root while other
-  hooks remain, and anything outside the expected path are all refused.
-- Settings files are written under the same per-file lock, atomic writer and timestamped-backup
-  behavior as installs; unrelated groups, handlers and JSON properties survive untouched.
-- Before anything is touched you get a summary of every installation, scope, client, runtime path,
-  settings path and whether native Git is involved, and it proceeds only on an explicit `y`.
-  Cancelling, declining, going back, quitting or entering an invalid selection performs **no**
-  mutation at all; no backups, no registry write, no file removal.
-- A record is removed from the registry only after its owned cleanup is verified. If an uninstall
-  is partial or ambiguous, the record is **kept** with a precise failure/manual-repair state rather
-  than reporting a success that did not happen. Repeating an uninstall is idempotent.
-- For native Git, the managed wrapper is regenerated around any stages that remain, or your
-  previously preserved `pre-push` hook is restored **byte-for-byte** when no managed stages are
-  left. A wrapper that has drifted or been tampered with is preserved and reported for manual
-  repair rather than overwritten.
-
-As with installs, this uses compensating rollback (runtime directories are set aside and restored
-if a later step fails), **not** machine-crash atomicity; see "Known limitations".
+Review errors before retrying. Settings writes are backed up and atomic per file.
+A failure across multiple files can leave earlier edits applied. The registry row
+stays available for recovery. Retrying an absent managed ID without a client
+selection succeeds.
 
 ### What "up to date" actually means
 

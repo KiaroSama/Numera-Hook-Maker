@@ -212,8 +212,21 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
     assert_eq!(out.matches("Project root path").count(), 2);
     assert_eq!(read_install_registry(tools.path()).installs.len(), 2);
 
+    for answer in ["n", ""] {
+        run_uninstall_flow(
+            &mut Cursor::new(format!(
+                "{}\n1\n{answer}\n",
+                first.parent().unwrap().display()
+            )),
+            &mut Vec::new(),
+            tools.path(),
+            "fixture",
+        )
+        .unwrap();
+        assert_eq!(read_install_registry(tools.path()).installs.len(), 2);
+    }
     run_uninstall_flow(
-        &mut Cursor::new(format!("{}\n1\n", first.display())),
+        &mut Cursor::new(format!("{}\n1\ny\n", first.display())),
         &mut Vec::new(),
         tools.path(),
         "fixture",

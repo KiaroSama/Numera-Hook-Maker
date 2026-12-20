@@ -3,7 +3,7 @@ use crate::registry::model::{
     DISCOVERED_RECORD_SCHEMA_VERSION, DiscoveredClientEvidence, DiscoveredNativeEvidence,
     DiscoveredRecord, DiscoveredRuntimeArtifact, InstallRegistry, RegistryRecord,
 };
-use crate::registry::storage::save_install_registry;
+use crate::registry::storage::{read_install_registry, save_install_registry};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -46,7 +46,8 @@ fn uninstall_discovered_enforces_policies_and_cleans_matching_entries() {
     assert!(uninstall_discovered_record(&tool, "missing").is_err());
 
     let settings = proj.join(".claude/settings.local.json");
-    let target_script = proj.join("bin/legacy.exe");
+    fs::create_dir_all(proj.join(".claude/hooks")).unwrap();
+    let target_script = proj.join(".claude/hooks/legacy.exe");
     fs::write(
         &settings,
         serde_json::to_vec(&json!({
@@ -74,7 +75,7 @@ fn uninstall_discovered_enforces_policies_and_cleans_matching_entries() {
     )
     .unwrap();
 
-    let eligible_file = proj.join("eligible.tmp");
+    let eligible_file = target_script.clone();
     let keep_file = proj.join("keep.tmp");
     fs::write(&eligible_file, b"rm").unwrap();
     fs::write(&keep_file, b"stay").unwrap();
@@ -86,10 +87,15 @@ fn uninstall_discovered_enforces_policies_and_cleans_matching_entries() {
 
     let unavail = make_disc("disc-unavail", &proj, "unavailable");
     let mut full = make_disc("disc-full", &proj, "full");
+    let scanned: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
     full.clients.push(DiscoveredClientEvidence {
         client: "claude".to_owned(),
         settings_path: settings.to_string_lossy().into_owned(),
         registration_status: "registered".to_owned(),
+        handler_fingerprints: ["PreToolUse", "Stop"]
+            .iter()
+            .map(|ev| handler_fingerprint(ev, "*", &scanned["hooks"][ev][0]["hooks"][0]))
+            .collect(),
         parsed_targets: vec![target_script.to_string_lossy().into_owned()],
         ..DiscoveredClientEvidence::default()
     });
@@ -98,6 +104,7 @@ fn uninstall_discovered_enforces_policies_and_cleans_matching_entries() {
         kind: "file".to_owned(),
         classification: "owned".to_owned(),
         delete_eligibility: "eligible".to_owned(),
+        hash: sha256_hex(b"rm"),
         ..DiscoveredRuntimeArtifact::default()
     });
     full.runtime_artifacts.push(DiscoveredRuntimeArtifact {
@@ -112,6 +119,7 @@ fn uninstall_discovered_enforces_policies_and_cleans_matching_entries() {
         hooks_path: proj.join(".git/hooks").to_string_lossy().into_owned(),
         hook_path: wrapper.to_string_lossy().into_owned(),
         hook_name: "pre-push".to_owned(),
+        hook_hash: sha256_hex(&fs::read(&wrapper).unwrap()),
         classification: "hookMakerWrapper".to_owned(),
         ..DiscoveredNativeEvidence::default()
     });
@@ -138,6 +146,21 @@ fn uninstall_discovered_enforces_policies_and_cleans_matching_entries() {
             .unwrap_err()
             .contains("unavailable")
     );
+
+    let prior = fs::read(&settings).unwrap();
+    fs::write(&eligible_file, "edited").unwrap();
+    assert!(uninstall_discovered_record(&tool, "disc-full").is_err());
+    fs::write(&eligible_file, "rm").unwrap();
+    let mut changed = scanned.clone();
+    changed["hooks"]["Stop"][0]["hooks"][0]["commandWindows"] = json!("echo keep");
+    fs::write(&settings, changed.to_string()).unwrap();
+    assert!(uninstall_discovered_record(&tool, "disc-full").is_err());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), changed.to_string());
+    fs::write(&settings, &prior).unwrap();
+    uninstall_discovered_with_preview(&tool, "disc-full", true).unwrap();
+    assert_eq!(fs::read(&settings).unwrap(), prior);
+    assert!(eligible_file.exists() && wrapper.exists());
+    assert_eq!(read_install_registry(&tool).installs.len(), 3);
 
     // full removes matching registrations, eligible artifact, and marked wrapper while keeping unrelated data
     uninstall_discovered_record(&tool, "disc-full").unwrap();

@@ -1,11 +1,13 @@
 //! Installer, upgrader, event-migration, native git wrapper, and upstream bridges.
 
 pub mod bridges;
+pub(crate) mod companion;
 pub mod evaluate;
 pub mod install;
 pub mod migration;
 pub mod native_git;
 pub mod repair;
+pub mod runtime;
 pub mod settings;
 
 pub use bridges::{

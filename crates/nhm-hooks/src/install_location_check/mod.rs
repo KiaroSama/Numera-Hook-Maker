@@ -36,45 +36,11 @@ fn install_state_directory() -> PathBuf {
 }
 
 fn read_query_timeout_seconds() -> u64 {
-    let mut candidates = Vec::new();
-    if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
-        && !root.trim().is_empty()
-    {
-        candidates.push(
-            PathBuf::from(root)
-                .join("hooks")
-                .join(HOOK_NAME)
-                .join(".env"),
-        );
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("hooks").join(HOOK_NAME).join(".env"));
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join("hooks").join(HOOK_NAME).join(".env"));
-        }
-    }
-    let Some(path) = candidates.into_iter().find(|p| p.is_file()) else {
-        return 5;
-    };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return 5;
-    };
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=')
-            && k.trim() == "QUERY_TIMEOUT_SECONDS"
-            && let Ok(val) = v.trim().parse::<u64>()
-            && (1..=8).contains(&val)
-        {
-            return val;
-        }
-    }
-    5
+    crate::common::read_hook_env_for(HOOK_NAME)
+        .get("QUERY_TIMEOUT_SECONDS")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|v| (1..=8).contains(v))
+        .unwrap_or(5)
 }
 
 fn dotnet_to_lower_invariant(s: &str) -> String {

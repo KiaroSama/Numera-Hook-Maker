@@ -42,27 +42,7 @@ fn state_dir() -> Option<PathBuf> {
 }
 
 fn read_speckit_env() -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let Ok(root) = std::env::var("HOOKMAKER_ROOT") else {
-        return map;
-    };
-    let path = PathBuf::from(root)
-        .join("hooks")
-        .join("Speckit-Check")
-        .join(".env");
-    let Ok(raw) = fs::read_to_string(path) else {
-        return map;
-    };
-    for line in raw.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = t.split_once('=') {
-            map.insert(k.trim().to_owned(), v.trim().to_owned());
-        }
-    }
-    map
+    crate::common::read_hook_env_for("Speckit-Check")
 }
 
 fn build_block_output(
