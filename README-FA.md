@@ -7,7 +7,7 @@
 ‏⁧**ابزار تک‌فایلیِ Rust برای ساخت، نصب، پل‌زدن و مدیریت هوک‌های عامل‌های کدنویسی در ویندوز و لینوکس.**⁩
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Hook-Maker/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml)
-[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/KiaroSama/Numera-Hook-Maker/badges/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/KiaroSama/bb7ed37c2b10e456d74adf58f6bc934a/raw/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
 [![Gitleaks](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
 [![مجوز اختصاصی نرم‌افزار](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![آخرین تگ Git](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
