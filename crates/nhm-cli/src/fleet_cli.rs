@@ -59,6 +59,7 @@ fn print_fleet_summary(s: &FleetSummary, as_json: bool, apply: bool, compare: bo
                 "bridgesSynced": s.bridges_synced,
                 "legacyScriptsCleaned": s.legacy_scripts_cleaned,
                 "mismatched":s.mismatched,
+                "comparison":s.comparison,
                 "relocations":s.relocations,
                 "errors": s.errors,
             })
@@ -81,7 +82,17 @@ fn print_fleet_summary(s: &FleetSummary, as_json: bool, apply: bool, compare: bo
             println!("Relocation ({mode}) {old} -> {new}. Re-approve Codex commands in /hooks.");
         }
         if compare {
-            println!("COMPARE mismatched={}", s.mismatched);
+            for (root, c) in &s.comparison {
+                println!(
+                    "{root}: registrations={} files={} missing={} different={} errors={}",
+                    c.registrations, c.files, c.missing, c.different, c.errors
+                );
+            }
+            println!(
+                "COMPARE projects={} mismatched={}",
+                s.comparison.len(),
+                s.mismatched
+            );
         }
         if !apply {
             if s.failed == 0 {

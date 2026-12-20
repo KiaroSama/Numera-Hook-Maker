@@ -103,6 +103,9 @@ fn validate_install(req: &InstallRequest, is_engine: bool) -> Result<String, Str
     if req.timeout.is_some_and(|t| !(5..=600).contains(&t)) {
         return Err("Timeout must be between 5 and 600 seconds.".to_owned());
     }
+    if req.profile.contains(['"', '\n', '\r', '$', '`', '%', '\\']) {
+        return Err("Unsafe characters in hook profile".into());
+    }
     if !is_engine {
         return Ok(req.config_path.clone());
     }
@@ -112,30 +115,32 @@ fn validate_install(req: &InstallRequest, is_engine: bool) -> Result<String, Str
         PathBuf::from(&req.config_path)
     };
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let config = crate::ci_tools::validate_config::read_validated_config(&path)?;
-    if !req.profile.trim().is_empty() {
-        let profile = config["profiles"]
+    validate_sync_binding(&path, &req.profile)?;
+    let config_path = path.to_string_lossy().into_owned();
+    if config_path.contains(['"', '\n', '\r', '$', '`', '%']) {
+        return Err("Unsafe characters in sync command argument".into());
+    }
+    Ok(config_path)
+}
+
+pub(crate) fn validate_sync_binding(path: &Path, profile: &str) -> Result<(), String> {
+    let config = crate::ci_tools::validate_config::read_validated_config(path)?;
+    if !profile.trim().is_empty() {
+        let selected = config["profiles"]
             .as_array()
             .and_then(|profiles| {
                 profiles.iter().find(|p| {
                     p["id"]
                         .as_str()
-                        .is_some_and(|id| id.eq_ignore_ascii_case(&req.profile))
+                        .is_some_and(|id| id.eq_ignore_ascii_case(profile))
                 })
             })
-            .ok_or_else(|| format!("Profile '{}' was not found in sync config", req.profile))?;
-        if profile["routes"].as_array().is_none_or(Vec::is_empty) {
+            .ok_or_else(|| format!("Profile '{}' was not found in sync config", profile))?;
+        if selected["routes"].as_array().is_none_or(Vec::is_empty) {
             return Err("Selected sync profile has no routes".to_owned());
         }
     }
-    let config_path = path.to_string_lossy().into_owned();
-    if [&config_path, &req.profile]
-        .iter()
-        .any(|arg| arg.contains(['"', '\n', '\r', '$', '`', '%']))
-    {
-        return Err("Unsafe characters in sync command argument".into());
-    }
-    Ok(config_path)
+    Ok(())
 }
 
 fn install_hook_inner(

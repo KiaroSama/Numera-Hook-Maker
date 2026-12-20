@@ -15,7 +15,7 @@ use nhm_protocol::bridge::{
     translate_claude_results_to_antigravity, translate_claude_results_to_opencode,
     translate_opencode_to_claude,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -62,11 +62,7 @@ pub fn write_antigravity_bridge(project_root: &Path, binary_path: &str) -> Resul
     fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
     let hooks_path = agents_dir.join("hooks.json");
 
-    let mut root_map = if hooks_path.is_file() {
-        read_or_create_settings_object(&hooks_path).unwrap_or_default()
-    } else {
-        Map::new()
-    };
+    let mut root_map = read_or_create_settings_object(&hooks_path)?;
 
     let exe = binary_path.replace('\\', "/");
     let cmd = format!("\"{exe}\" bridge antigravity");

@@ -37,6 +37,15 @@ fn scoped_update_rechecks_markers_and_preserves_other_projects() {
     let summary = preview.stdout_json().unwrap();
     assert_eq!(summary["totalManaged"], 1);
     assert_eq!(summary["mismatched"], 1);
+    let counts = summary["comparison"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(counts["registrations"], 2);
+    assert_eq!(counts["files"], 2);
+    assert_eq!(counts["missing"], 0);
     assert!(
         fs::read_to_string(log)
             .unwrap()
@@ -193,7 +202,7 @@ fn sync_install_validates_and_runs_only_its_bound_profile_and_config() {
     assert!(cmd.contains("--profile \"pair\" --config-path"));
     assert!(cmd.contains("alternate path.json"));
     let event=json!({"session_id":"sync","cwd":env.project,"hook_event_name":"SessionStart","source":"startup","profile":"pair"}).to_string();
-    let launch = |profile: &str| {
+    let launch = |profile: &str, route: &str| {
         env.run(
             &[
                 "hook",
@@ -202,6 +211,8 @@ fn sync_install_validates_and_runs_only_its_bound_profile_and_config() {
                 "claude",
                 "--profile",
                 profile,
+                "--route",
+                route,
                 "--config-path",
                 path,
             ],
@@ -209,15 +220,57 @@ fn sync_install_validates_and_runs_only_its_bound_profile_and_config() {
             None,
         )
     };
-    let ignored = launch("empty");
+    let ignored = launch("empty", "r");
     assert_eq!(ignored.code, 0);
     assert!(!ignored.stdout.contains("one.md"));
-    let active = launch("pair");
+    assert!(!launch("pair", "other").stdout.contains("one.md"));
+    let active = launch("pair", "r");
     assert!(
         active.stdout.contains("one.md"),
         "{} {}",
         active.stdout,
         active.stderr
+    );
+    fs::write(&config, r#"{"profiles":[]}"#).unwrap();
+    let skipped = env.run(
+        &[
+            "update-fleet",
+            "--apply",
+            "--json",
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+        ],
+        "",
+        None,
+    );
+    assert_eq!(skipped.stdout_json().unwrap()["skipped"], 1);
+    fs::write(&config, cfg.to_string()).unwrap();
+    let new = env.root.join("renamed");
+    fs::rename(&env.project, &new).unwrap();
+    let moved = env.run(
+        &[
+            "update-fleet",
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+            "--apply",
+            "--compare",
+        ],
+        "",
+        Some(&env.root),
+    );
+    assert_eq!(moved.code, 0, "{} {}", moved.stdout, moved.stderr);
+    let cfg: serde_json::Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let destination = cfg["profiles"][1]["routes"][0]["destination"]["root"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        fs::canonicalize(destination).unwrap(),
+        fs::canonicalize(new).unwrap()
+    );
+    let registry = read_install_registry(&env.tool_root);
+    assert_eq!(
+        fs::canonicalize(&registry.installs[0].as_managed().unwrap().config_path).unwrap(),
+        fs::canonicalize(path).unwrap()
     );
 }
 
@@ -286,4 +339,166 @@ fn moved_project_requires_one_match_and_keeps_client_bindings() {
         assert_eq!(sub.events, [event]);
         assert_eq!(sub.timeout, timeout);
     }
+}
+
+#[test]
+fn update_reports_invalid_bridge_without_erasing_other_settings() {
+    let env = IsolatedEnv::new();
+    let tool = env.tool_root.to_str().unwrap();
+    let run = |args: &[&str]| env.run(&[args, &["--tool-root", tool]].concat(), "", None);
+    let install = run(&[
+        "install",
+        "--hook",
+        "Session-Summary-Check",
+        "--clients",
+        "claude",
+        "--target-project",
+        env.project.to_str().unwrap(),
+    ]);
+    assert_eq!(install.code, 0);
+    let bridge = env.project.join(".agents/hooks.json");
+    let malformed = r#"{"other": [ "#;
+    fs::write(&bridge, malformed).unwrap();
+    let result = run(&["update-fleet", "--apply", "--json"]);
+    assert_ne!(result.code, 0);
+    assert!(result.stdout.contains("Bridge sync failed"));
+    assert_eq!(fs::read_to_string(bridge).unwrap(), malformed);
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_repair_refuses_redirected_settings() {
+    let env = IsolatedEnv::new();
+    let tool = env.tool_root.to_str().unwrap();
+    let run = |args: &[&str]| env.run(&[args, &["--tool-root", tool]].concat(), "", None);
+    let install = run(&[
+        "install",
+        "--hook",
+        "Ci-Status-Check",
+        "--clients",
+        "codex",
+        "--target-project",
+        env.project.to_str().unwrap(),
+    ]);
+    assert_eq!(install.code, 0);
+    let reg = read_install_registry(&env.tool_root);
+    let settings = env.project.join(".codex");
+    let other = env.root.join("other");
+    fs::rename(&settings, &other).unwrap();
+    fs::write(other.join("hooks.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(&other, &settings).unwrap();
+    let result = run(&[
+        "repair",
+        "--client",
+        "codex",
+        "--record-id",
+        reg.installs[0].id(),
+        "--apply",
+    ]);
+    assert_ne!(result.code, 0);
+    assert_eq!(fs::read_to_string(other.join("hooks.json")).unwrap(), "{}");
+}
+
+#[test]
+fn registration_drift_is_scoped_and_malformed_settings_survive_failed_repair() {
+    let env = IsolatedEnv::new();
+    let tool = env.tool_root.to_str().unwrap();
+    let run = |args: &[&str]| env.run(&[args, &["--tool-root", tool]].concat(), "", None);
+    let install = |client: &str, event: &str| {
+        run(&[
+            "install",
+            "--hook",
+            "Session-Summary-Check",
+            "--clients",
+            client,
+            "--events",
+            event,
+            "--target-project",
+            env.project.to_str().unwrap(),
+        ])
+    };
+    assert_ne!(install("unknown", "Stop").code, 0);
+    assert_ne!(install("codex", "UnknownEvent").code, 0);
+    assert_eq!(install("codex", "Stop").code, 0);
+    let path = env.project.join(".codex/hooks.json");
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for field in ["commandWindows", "type"] {
+        let mut changed = doc.clone();
+        changed["hooks"]["Stop"][0]["hooks"][0][field] = serde_json::json!("wrong");
+        fs::write(&path, changed.to_string()).unwrap();
+        let preview = run(&["update-fleet", "--compare"]);
+        assert_eq!(preview.code, 1);
+        assert!(preview.stderr.contains("registration drifted"));
+    }
+    let mut extra = doc.clone();
+    extra["hooks"]["SessionStart"] = doc["hooks"]["Stop"].clone();
+    fs::write(&path, extra.to_string()).unwrap();
+    assert!(
+        run(&["update-fleet", "--compare"])
+            .stderr
+            .contains("unexpected registration")
+    );
+    assert_eq!(run(&["update-fleet", "--apply", "--compare"]).code, 0);
+    let refreshed: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(refreshed["hooks"], doc["hooks"]);
+    fs::write(&path, "{broken").unwrap();
+    let failed = run(&["update-fleet", "--apply", "--json"]);
+    assert_ne!(failed.code, 0);
+    assert_eq!(failed.stdout_json().unwrap()["failed"], 1);
+    assert_eq!(fs::read_to_string(path).unwrap(), "{broken");
+}
+
+#[cfg(unix)]
+#[test]
+fn alias_preview_keeps_original_then_apply_tracks_real_project_only() {
+    let env = IsolatedEnv::new();
+    let tool = env.tool_root.to_str().unwrap();
+    let run = |args: &[&str]| {
+        env.run(
+            &[args, &["--tool-root", tool]].concat(),
+            "",
+            Some(&env.root),
+        )
+    };
+    let installed = run(&[
+        "install",
+        "--hook",
+        "Session-Summary-Check",
+        "--target-project",
+        env.project.to_str().unwrap(),
+        "--clients",
+        "codex",
+    ]);
+    assert_eq!(installed.code, 0);
+    let real = env.root.join("real");
+    fs::rename(&env.project, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &env.project).unwrap();
+    let settings = real.join(".codex/hooks.json");
+    let before = fs::read(&settings).unwrap();
+    let preview = run(&["update-fleet", "--what-if"]);
+    assert!(preview.stdout.contains("Relocation (preview)"));
+    assert_eq!(fs::read(&settings).unwrap(), before);
+    let apply = run(&[
+        "update-fleet",
+        "--only-project",
+        "real",
+        "--apply",
+        "--compare",
+    ]);
+    assert_eq!(apply.code, 0, "{} {}", apply.stdout, apply.stderr);
+    let registry = read_install_registry(&env.tool_root);
+    assert_eq!(registry.installs.len(), 1);
+    assert_eq!(
+        registry.installs[0]
+            .as_managed()
+            .unwrap()
+            .target_project_root,
+        real.to_str().unwrap()
+    );
+    assert!(env.project.is_symlink());
+    assert!(
+        fs::read_to_string(settings)
+            .unwrap()
+            .contains("Session-Summary-Check")
+    );
 }

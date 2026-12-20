@@ -157,12 +157,17 @@ pub(super) fn relocate(
             continue;
         }
         if apply {
-            let cfg = config
-                .map(PathBuf::from)
-                .unwrap_or_else(|| tool.join("sync-hooks.json"));
-            let outcome = invoke_project_relocation(&old, &new, &records, tool, &cfg, alias);
-            if !outcome.failures.is_empty() {
-                return Err(outcome.failures.join(", "));
+            // Engines can share a project while using distinct configuration files.
+            let mut by_config: BTreeMap<PathBuf, Vec<InstallRecord>> = BTreeMap::new();
+            for record in records {
+                let cfg = super::repair_config(tool, config, &record);
+                by_config.entry(cfg).or_default().push(record);
+            }
+            for (cfg, bindings) in by_config {
+                let outcome = invoke_project_relocation(&old, &new, &bindings, tool, &cfg, alias);
+                if !outcome.failures.is_empty() {
+                    return Err(outcome.failures.join(", "));
+                }
             }
         }
         occupied.insert(new.to_lowercase());

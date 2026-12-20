@@ -36,13 +36,29 @@ pub fn repair_selected(
 
     let clients = if let Some(client) = client {
         let client = client.to_ascii_lowercase();
-        if !managed
+        let sub = managed
             .clients
             .get(&client)
             .and_then(Option::as_ref)
-            .is_some_and(|s| s.installed && s.enabled)
+            .filter(|s| s.installed && s.enabled)
+            .ok_or("Selected client is not installed or is disabled")?;
+        let expected = crate::registry::validate::get_canonical_client_settings_path(
+            &client,
+            &managed.scope,
+            &managed.target_project_root,
+        )
+        .ok_or("Cannot resolve client settings")?;
+        let path = Path::new(&expected);
+        if !crate::registry::validate::validate_managed_record(&managed).ok
+            || !crate::path_canonical::paths_equal_platform(
+                &sub.settings_path,
+                &expected.replace('\\', "/"),
+            )
+            || crate::path_canonical::path_has_reparse_component(path)
+            || path.is_symlink()
+            || (path.exists() && !path.is_file())
         {
-            return Err("Selected client is not installed or is disabled".to_owned());
+            return Err("Selected client settings no longer match the saved binding".into());
         }
         vec![client]
     } else if eval.clients_to_repair.is_empty() {

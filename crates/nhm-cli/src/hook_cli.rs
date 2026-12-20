@@ -118,6 +118,7 @@ pub fn run_hook_command(args: &HookArgs, tool_root: &std::path::Path) -> i32 {
             client,
             path,
             &args.profile,
+            &args.route,
         ))
     } else if key == "ci-status-check" && !args.record_id.is_empty() {
         let policy = nhm_manager::ci_tools::review::native_policy_path(

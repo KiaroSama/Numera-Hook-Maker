@@ -95,7 +95,8 @@ writes an audit log even during preview.
 - Repeat `--marker file[:literal]` to require a file beside the runtime and optionally
   a case-sensitive substring. For native hooks this is the binary directory.
 - `--compare` reports registration drift and checks runtime bytes or the hashes
-  recorded in a legacy manifest. It counts mismatched clients separately.
+  recorded in a legacy manifest. The comparison groups missing, different and
+  unreadable files by project. It counts mismatched clients separately.
 - `--apply` repairs stale and pending registrations, synchronizes project bridges
   and rechecks repairs. `--config-path` overrides the saved sync config for repairs.
   The exit code is the sum of failures and mismatches capped at 255. Unreachable
@@ -113,7 +114,9 @@ To preview repair for one installed client, run
 that binding. Omitting `--client` retains the immediate whole-record repair behavior.
 Install accepts timeouts from 5 through 600 seconds. A selected sync profile must
 exist and have routes. Its registration retains the profile and absolute config path
-so other profiles in that file stay out of the hook invocation.
+so other profiles in that file stay out of the hook invocation. Use `--route ID`
+to narrow a direct sync hook invocation further. Fleet updates skip registrations
+whose selected profile is missing or has no routes.
 
 ## Getting hook status (`34`)
 

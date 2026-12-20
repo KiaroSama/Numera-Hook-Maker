@@ -17,7 +17,7 @@ use crate::registry::storage::{
 };
 use crate::relocate::rebase_legacy_paths;
 use crate::results::{ComponentStatus, OverallResult};
-pub use checks::{FleetMarker, FleetOptions};
+pub use checks::{Comparison, FleetMarker, FleetOptions};
 use chrono::Utc;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashSet};
@@ -41,6 +41,7 @@ pub struct FleetSummary {
     pub updated: usize,
     pub failed: usize,
     pub mismatched: usize,
+    pub comparison: BTreeMap<String, Comparison>,
     pub bridges_synced: usize,
     /// Retained for CLI JSON compatibility. Automatic migration never deletes legacy files.
     pub legacy_scripts_cleaned: usize,
@@ -118,6 +119,7 @@ pub fn run_fleet_update(tool_root: &Path, config_path: Option<&Path>) -> FleetSu
 fn load_selected(
     mut load: InstallRegistryLoadState,
     moves: &[(String, String)],
+    config_path: Option<&Path>,
     tool_root: &Path,
     opts: &FleetOptions,
 ) -> (Vec<FleetRecordEval>, Option<String>) {
@@ -138,18 +140,23 @@ fn load_selected(
     }
     for item in &mut evals {
         let verdict = crate::registry::validate::validate_managed_record(&item.record);
-        if !verdict.ok
-            || (crate::catalog::find_catalog_entry(&item.record.friendly_name).is_none()
-                && crate::custom_hooks::CustomHook::load(tool_root, &item.record.friendly_name)
-                    .is_err())
+        let entry = crate::catalog::find_catalog_entry(&item.record.friendly_name);
+        let skip_reason = if !verdict.ok {
+            Some(verdict.reason)
+        } else if entry.is_some_and(|e| e.is_sync_engine) {
+            let path = repair_config(tool_root, config_path, &item.record);
+            crate::installer::install::validate_sync_binding(&path, &item.record.profile).err()
+        } else if entry.is_none()
+            && crate::custom_hooks::CustomHook::load(tool_root, &item.record.friendly_name).is_err()
         {
+            Some("Hook source unavailable".to_owned())
+        } else {
+            None
+        };
+        if let Some(reason) = skip_reason {
             item.eval.state = RecordUpdateState::Skipped;
             item.eval.clients_to_repair.clear();
-            item.eval.detail = if verdict.ok {
-                "Hook source unavailable".to_owned()
-            } else {
-                verdict.reason
-            };
+            item.eval.detail = reason;
         }
         checks::check_markers(item, &opts.markers);
     }
@@ -164,7 +171,7 @@ pub fn update_with_options(
 ) -> FleetSummary {
     let mut load = read_install_registry_state(tool_root);
     if blocked_registry(&load).is_some() {
-        let (evals, error) = load_selected(load, &[], tool_root, opts);
+        let (evals, error) = load_selected(load, &[], config_path, tool_root, opts);
         return summarize_evaluations(&evals, error);
     }
     let moves = match moves::relocate(&load, tool_root, config_path, opts, apply) {
@@ -174,7 +181,7 @@ pub fn update_with_options(
     if apply && !moves.is_empty() {
         load = read_install_registry_state(tool_root);
     }
-    let (evals, error) = load_selected(load, &moves, tool_root, opts);
+    let (evals, error) = load_selected(load, &moves, config_path, tool_root, opts);
     let mut summary = summarize_evaluations(&evals, error);
     summary.relocations = moves;
     if summary.failed > 0 {
@@ -224,6 +231,7 @@ pub fn update_with_options(
         let (mut fresh, error) = load_selected(
             read_install_registry_state(tool_root),
             &summary.relocations,
+            config_path,
             tool_root,
             opts,
         );
@@ -265,6 +273,16 @@ pub fn update_with_options(
     summary
 }
 
+fn repair_config(tool: &Path, config: Option<&Path>, record: &InstallRecord) -> PathBuf {
+    if let Some(path) = config {
+        return path.to_path_buf();
+    }
+    if record.hook_type == "Engine" && Path::new(&record.config_path).is_file() {
+        return PathBuf::from(&record.config_path);
+    }
+    tool.join("sync-hooks.json")
+}
+
 fn apply_updates(
     tool_root: &Path,
     config_path: Option<&Path>,
@@ -300,10 +318,6 @@ fn apply_updates(
     }
 
     let stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
-    let cfg_path_ref = config_path
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| tool_root.join("sync-hooks.json"));
-
     let group_list: Vec<Vec<FleetRecordEval>> = project_groups.into_values().collect();
     let per_group_results: Vec<(Vec<InstallRecord>, Vec<String>, usize, usize)> = group_list
         .into_par_iter()
@@ -314,12 +328,7 @@ fn apply_updates(
             let mut fail_count = 0usize;
 
             for mut item in group {
-                let cfg = if config_path.is_none() && Path::new(&item.record.config_path).is_file()
-                {
-                    PathBuf::from(&item.record.config_path)
-                } else {
-                    cfg_path_ref.clone()
-                };
+                let cfg = repair_config(tool_root, config_path, &item.record);
                 rebase_legacy_paths(&mut item.record, tool_root, &cfg);
                 let report = repair_client_bindings(
                     tool_root,

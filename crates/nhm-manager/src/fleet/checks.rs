@@ -119,26 +119,94 @@ pub(super) fn check_markers(item: &mut FleetRecordEval, markers: &[FleetMarker])
     }
 }
 
-fn runtime_matches(sub: &ClientSubrecord, binary: &Path) -> bool {
-    let script = Path::new(&sub.runtime_script);
-    if sub.installed_manifest.is_empty() {
-        // Native registrations point straight at the managed executable.
-        return script.is_file()
-            && (script == binary
-                || (fs::read(script)
-                    .ok()
-                    .zip(fs::read(binary).ok())
-                    .is_some_and(|(a, b)| a == b)));
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct Comparison {
+    pub registrations: usize,
+    pub files: usize,
+    pub missing: usize,
+    pub different: usize,
+    pub errors: usize,
+}
+
+impl Comparison {
+    fn differences(&self) -> usize {
+        self.missing + self.different + self.errors
     }
-    let root = Path::new(&sub.runtime_root);
-    root.is_absolute()
-        && sub.installed_manifest.iter().all(|entry| {
-            contained_file(root, Path::new(&entry.path.replace('\\', "/")))
-                .and_then(|path| fs::read(path).ok())
-                .is_some_and(|bytes| {
-                    nhm_core::hash::sha256_hex(&bytes).eq_ignore_ascii_case(&entry.hash)
-                })
-        })
+
+    fn check(&mut self, sub: &ClientSubrecord, binary: &Path, hook: &str) -> bool {
+        self.registrations += 1;
+        let before = self.differences();
+        if sub.installed_manifest.is_empty() {
+            self.files += 1;
+            let script = Path::new(&sub.runtime_script);
+            if !script.is_file() {
+                self.missing += 1;
+            } else if script != binary {
+                match (fs::read(script), fs::read(binary)) {
+                    (Ok(a), Ok(b)) => self.different += usize::from(a != b),
+                    _ => self.errors += 1,
+                }
+            }
+        } else {
+            self.check_manifest(sub, hook);
+        }
+        self.differences() == before
+    }
+
+    fn check_manifest(&mut self, sub: &ClientSubrecord, hook: &str) {
+        let root = Path::new(&sub.runtime_root);
+        if !root.is_absolute() {
+            self.errors += 1;
+            return;
+        }
+        let mut expected = HashSet::new();
+        for entry in &sub.installed_manifest {
+            self.files += 1;
+            let relative = PathBuf::from(entry.path.replace('\\', "/"));
+            if let Some(file) = contained_file(root, &relative) {
+                match fs::read(file) {
+                    Ok(bytes) => {
+                        self.different += usize::from(
+                            !nhm_core::hash::sha256_hex(&bytes).eq_ignore_ascii_case(&entry.hash),
+                        )
+                    }
+                    Err(_) => self.errors += 1,
+                }
+            } else {
+                self.missing += 1;
+            }
+            expected.insert(relative);
+        }
+        // Legacy installs own one hook folder, never adjacent hooks or user settings.
+        if hook.is_empty() || Path::new(hook).file_name() != Some(hook.as_ref()) {
+            return;
+        }
+        let dir = root.join(hook);
+        if !dir.is_dir() || dir.is_symlink() {
+            return;
+        }
+        for entry in walkdir::WalkDir::new(&dir).follow_root_links(false) {
+            let Ok(entry) = entry else {
+                self.errors += 1;
+                continue;
+            };
+            if !entry.file_type().is_file()
+                || expected.contains(entry.path().strip_prefix(root).unwrap_or(entry.path()))
+            {
+                continue;
+            }
+            if entry.depth() == 1 {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name == ".env"
+                    || (hook == "Ci-Status-Check"
+                        && matches!(name.as_str(), "_ci-policy.json" | "_docs-policy.json"))
+                {
+                    continue;
+                }
+            }
+            self.different += 1;
+        }
+    }
 }
 
 pub(super) fn verify(
@@ -158,12 +226,20 @@ pub(super) fn verify(
         for id in item.record.installed_client_names() {
             let drift = item.eval.clients_to_repair.contains(&id)
                 || (item.eval.missing_bridges && id != "codex");
-            if drift
-                || (compare
-                    && item.record.clients[&id]
-                        .as_ref()
-                        .is_none_or(|sub| !runtime_matches(sub, Path::new(&binary))))
-            {
+            let different = compare
+                && item.record.clients[&id].as_ref().is_some_and(|sub| {
+                    let project = if item.record.scope == "global" {
+                        "<global>"
+                    } else {
+                        &item.record.target_project_root
+                    };
+                    !summary
+                        .comparison
+                        .entry(project.to_owned())
+                        .or_default()
+                        .check(sub, Path::new(&binary), &item.record.friendly_name)
+                });
+            if drift || different {
                 summary.mismatched += 1;
                 summary.errors.push(format!(
                     "{} / {id} / {}: {}",
@@ -227,22 +303,57 @@ mod tests {
             ..Default::default()
         };
         fs::write(&bin, "original").unwrap();
-        assert!(!runtime_matches(&sub, &bin));
+        assert!(!Comparison::default().check(&sub, &bin, ""));
         fs::copy(&bin, &script).unwrap();
-        assert!(runtime_matches(&sub, &bin));
+        assert!(Comparison::default().check(&sub, &bin, ""));
         fs::write(&script, "changed").unwrap();
-        assert!(!runtime_matches(&sub, &bin));
+        assert!(!Comparison::default().check(&sub, &bin, ""));
         sub.installed_manifest.push(ManifestEntry {
             path: "hook.ps1".into(),
             hash: nhm_core::hash::sha256_hex(b"original").to_uppercase(),
         });
-        assert!(!runtime_matches(&sub, &bin));
+        assert!(!Comparison::default().check(&sub, &bin, ""));
         fs::write(&script, "original").unwrap();
-        assert!(runtime_matches(&sub, &bin));
+        assert!(Comparison::default().check(&sub, &bin, ""));
         sub.installed_manifest.push(ManifestEntry {
             path: "missing".into(),
             hash: String::new(),
         });
-        assert!(!runtime_matches(&sub, &bin));
+        assert!(!Comparison::default().check(&sub, &bin, ""));
+    }
+
+    #[test]
+    fn manifest_totals_include_unexpected_files_but_exclude_user_configuration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Ci-Status-Check");
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        for file in [
+            ".env",
+            "_ci-policy.json",
+            "_docs-policy.json",
+            "hook.ps1",
+            "other.ps1",
+            "nested/.env",
+        ] {
+            fs::write(dir.join(file), "content").unwrap();
+        }
+        fs::write(tmp.path().join("sibling"), "other").unwrap();
+        let sub = ClientSubrecord {
+            runtime_root: tmp.path().display().to_string(),
+            installed_manifest: vec![
+                ManifestEntry {
+                    path: "Ci-Status-Check/hook.ps1".into(),
+                    hash: nhm_core::hash::sha256_hex(b"content"),
+                },
+                ManifestEntry {
+                    path: "Ci-Status-Check/missing.ps1".into(),
+                    hash: String::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        let mut c = Comparison::default();
+        assert!(!c.check(&sub, tmp.path(), "Ci-Status-Check"));
+        assert_eq!((c.files, c.different, c.missing, c.errors), (2, 2, 1, 0));
     }
 }
