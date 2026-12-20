@@ -13,6 +13,9 @@ use super::command_analysis::{
     POWERSHELL_PROGRAMS, get_recognized_test_command, test_segment_is_guarded,
 };
 use super::data_blocks::{SHELL_PROGRAMS, is_env_assignment_prefix, remove_inline_data_blocks};
+use super::fast_checks::{
+    guarded_inner_is_targeted_fast_check, is_fast_targeted_non_rust_check, is_targeted_cargo_test,
+};
 use super::local_consent::get_local_ci_consent;
 
 static RE_CIRCLECI_LOCAL: LazyLock<Option<Regex>> =
@@ -73,134 +76,6 @@ pub struct LocalBuildFinding {
 
 fn is_ci_ps1(name: &str) -> bool {
     RE_CI_PS1.as_ref().is_some_and(|re| re.is_match(name))
-}
-
-fn is_targeted_cargo_test(options: &[String]) -> bool {
-    let mut has_workspace = false;
-    let mut has_target_scope = false;
-    let mut i = 0usize;
-    while i < options.len() {
-        let arg = options[i].as_str();
-        if arg == "--" {
-            // Explicit test filter after `--` (excluding bare flags like `--nocapture`).
-            for after in &options[i + 1..] {
-                if !after.starts_with('-') && !after.trim().is_empty() {
-                    return !has_workspace;
-                }
-            }
-            break;
-        }
-        if matches!(arg, "--workspace" | "--all") {
-            has_workspace = true;
-        } else if matches!(arg, "-p" | "--package" | "--test" | "--bin" | "--example") {
-            if i + 1 < options.len() && !options[i + 1].starts_with('-') {
-                has_target_scope = true;
-                i += 1;
-            }
-        } else if arg.starts_with("--package=")
-            || arg.starts_with("--test=")
-            || arg.starts_with("--bin=")
-            || arg.starts_with("--example=")
-            || (arg.starts_with("-p") && arg.len() > 2)
-            || arg == "--lib"
-            || (!arg.starts_with('-') && !arg.trim().is_empty())
-        {
-            has_target_scope = true;
-        }
-        i += 1;
-    }
-    has_target_scope && !has_workspace
-}
-
-fn is_fast_targeted_non_rust_check(program: &str, arguments: &[String]) -> bool {
-    let args_lower: Vec<String> = arguments.iter().map(|a| a.to_ascii_lowercase()).collect();
-    let has_cov_or_full = args_lower.iter().any(|a| {
-        a.contains("--cov")
-            || a == "--coverage"
-            || a == "--all"
-            || a == "all"
-            || a.contains("coverage")
-    });
-    if has_cov_or_full {
-        return false;
-    }
-    match program {
-        "ruff" | "mypy" | "pyright" | "oxlint" | "shellcheck" => true,
-        "tsc" => args_lower.iter().any(|a| a == "--noemit"),
-        "go" => {
-            let sub = args_lower.first().map(String::as_str).unwrap_or("");
-            if sub == "vet" {
-                return true;
-            }
-            sub == "test"
-                && args_lower
-                    .iter()
-                    .skip(1)
-                    .any(|a| !a.starts_with('-') && a != "./...")
-        }
-        "pytest" => args_lower.iter().any(|a| {
-            !a.starts_with('-')
-                && (a.contains(".py") || a.contains("::") || a.contains('/') || a.contains('\\'))
-        }),
-        "vitest" | "jest" => args_lower.iter().any(|a| {
-            !a.starts_with('-')
-                && (a.contains(".test.")
-                    || a.contains(".spec.")
-                    || a.contains('/')
-                    || a.contains('\\'))
-        }),
-        _ => false,
-    }
-}
-
-fn guarded_inner_is_targeted_fast_check(tokens: &[String]) -> bool {
-    let mut file_path = "";
-    let mut args_json = "";
-    let mut i = 0usize;
-    while i + 1 < tokens.len() {
-        match tokens[i].to_ascii_lowercase().as_str() {
-            "--file-path" | "-filepath" => {
-                file_path = tokens[i + 1].trim_matches(|c| c == '"' || c == '\'');
-                i += 2;
-            }
-            "--arguments-json" | "-argumentsjson" => {
-                args_json = tokens[i + 1].trim_matches(|c| c == '"' || c == '\'');
-                i += 2;
-            }
-            _ => i += 1,
-        }
-    }
-    if file_path.is_empty() || args_json.is_empty() {
-        return false;
-    }
-    let Ok(args) = serde_json::from_str::<Vec<String>>(args_json) else {
-        return false;
-    };
-    let prog = program_name(file_path);
-    if prog == "cargo" {
-        let mut sub_idx = 0usize;
-        while sub_idx < args.len() {
-            let arg = args[sub_idx].as_str();
-            if arg.starts_with('+') {
-                return false;
-            }
-            if matches!(arg, "--config" | "--color" | "-Z" | "-C") {
-                sub_idx += 2;
-                continue;
-            }
-            if !arg.starts_with('-') {
-                break;
-            }
-            sub_idx += 1;
-        }
-        if sub_idx >= args.len() {
-            return false;
-        }
-        let sub = args[sub_idx].as_str();
-        let options = &args[sub_idx + 1..];
-        return sub == "clippy" || (matches!(sub, "test" | "t") && is_targeted_cargo_test(options));
-    }
-    is_fast_targeted_non_rust_check(&prog, &args)
 }
 
 /// Classifies a single command invocation as `"ci"`, `"test"`, `"build"`, or `""`.

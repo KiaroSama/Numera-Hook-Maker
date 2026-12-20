@@ -158,7 +158,7 @@ jobs:
               color = "d97706"
           payload = {
               "schemaVersion": 1,
-              "label": "CI coverage",
+              "label": "coverage",
               "message": f"{min_pct:.2f}%",
               "color": color,
           }

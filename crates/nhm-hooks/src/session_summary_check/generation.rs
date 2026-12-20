@@ -47,6 +47,9 @@ static RE_DONE_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static RE_REMAINING_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"^ {0,3}(?:[-+*#]+[ \t]+)?(?:\*{1,2}|_{1,2})?(?:REMAINING|\x{0686}\x{06cc}\s+\x{0645}\x{0648}\x{0646}\x{062f}|\x{0628}\x{0627}\x{0642}\x{06cc}[\s\x{200c}-]*\x{0645}\x{0627}\x{0646}\x{062f}\x{0647})(?:[ \t]*(?:\*{1,2}|_{1,2}))?[ \t]*(?::|[-\x{2013}\x{2014}]|$)[ \t]*(.*)$").ok()
 });
+static RE_INLINE_SUMMARY_JOIN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:[|/;])\s*(?:\*{1,2}|_{1,2})?(?:DONE|REMAINING|\x{0686}\x{06cc}\s+\x{0634}\x{062f}|\x{0627}\x{0646}\x{062c}\x{0627}\x{0645}[\s\x{200c}-]*\x{0634}\x{062f}\x{0647}|\x{0686}\x{06cc}\s+\x{0645}\x{0648}\x{0646}\x{062f}|\x{0628}\x{0627}\x{0642}\x{06cc}[\s\x{200c}-]*\x{0645}\x{0627}\x{0646}\x{062f}\x{0647})(?:\*{1,2}|_{1,2})?(?:[ \t]*(?::|[-\x{2013}\x{2014}])|\s+\S)").ok()
+});
 
 fn invoke_generation_update<F, R>(hook_input: &Value, mutate: F) -> Result<(String, R), String>
 where
@@ -440,10 +443,12 @@ pub fn test_generation_summary_text(text: &str) -> bool {
         }
 
         if heading
-            && test_additional_summary_label(
+            && (test_additional_summary_label(
                 line,
                 r"DONE|\x{0686}\x{06cc}\s+\x{0634}\x{062f}|\x{0627}\x{0646}\x{062c}\x{0627}\x{0645}[\s\x{200c}-]*\x{0634}\x{062f}\x{0647}|REMAINING|\x{0686}\x{06cc}\s+\x{0645}\x{0648}\x{0646}\x{062f}|\x{0628}\x{0627}\x{0642}\x{06cc}[\s\x{200c}-]*\x{0645}\x{0627}\x{0646}\x{062f}\x{0647}",
-            )
+            ) || RE_INLINE_SUMMARY_JOIN
+                .as_ref()
+                .is_some_and(|re| re.is_match(line)))
         {
             return false;
         }

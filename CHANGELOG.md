@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.2.0] - 2026-12-20
+
+### Added
+- **V110 steering rules synchronization across 5 hooks:**
+  - **`Session-Summary-Check`:** require `DONE:` and `REMAINING:` on two separate lines in pre-task reminders and reject inline combined markers (`|`, `/`, `;`, with or without a colon after the second label) in `test_generation_summary_text`.
+  - **`Github-Baseline-Check`:** validate Badge #1 live `CI` label (`label=CI`), Badge #2 live `coverage` label and numeric `%` (rejecting static `>85%`/`>90%` placeholders in URLs, alt text, and on-disk SVGs), live Badge #3 `Gitleaks`, and detect `.github/workflows/` directories missing `actionlint` or `zizmor`.
+  - **`Rules-Check` (`linter_policy.rs`):** flag adding or keeping `eslint`/`prettier` packages or configs in JS/TS repos with mandatory migration guidance (`Oxlint` + `@cloudflare/oxlint-config` + `oxlint-config:migrate-oxlint-config` + `Oxfmt`), and flag Python lint/format alternatives (`flake8`/`black`/`isort`/`pylint`/`autopep8`/`yapf`) pointing to mandatory `Ruff`.
+  - **`Skills-Check`:** route `eslint`, `prettier`, `oxfmt`, `@cloudflare/oxlint-config`, and JS/TS/JSX/TSX lint/format/migration prompts to `oxlint-config:migrate-oxlint-config` via a `LazyLock` matcher while respecting disabled plugin policies.
+  - **`Test-Run-Guard` (`fast_checks.rs`):** extract fast-check helpers out of `local_build.rs` and allow `oxlint`, `oxfmt`, `vp lint`/`fmt`/`check`, `ruff`, `actionlint`, `zizmor`, `shellcheck`, `shfmt`, `hadolint`, `taplo`, `sqlfluff`, `markdownlint-cli2`, `typos`, `cargo-deny`, and safe wrapper invocations (`npx`, `pnpm`, `yarn`, `bunx`, `uv`, `uvx`, `python -m`) while keeping full suites, coverage harnesses, and release builds Cloud-CI only.
+- **Own-repo V110 compliance:** aligned live Badge #1 (`CI`) and Badge #2 (`coverage`) in `README.md`, `README-FA.md`, and `.github/workflows/coverage.yml`, and added SHA-256-pinned `actionlint` (`v1.7.12`) and `zizmor` (`v1.33.1`) checks to `.github/workflows/ci.yml`.
+
 ## [2.1.1] - 2026-12-20
 
 ### Fixed

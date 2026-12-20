@@ -173,7 +173,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         lines.push(language_line);
         lines.push(String::new());
     }
-    lines.push("Session-Summary-Check: advisory, one brief wrap-up at task end (after MCP/Skills/Rules lines), in the user's language. Use separate lines. Use plain everyday language (no unnecessary technical jargon unless requested) and minimal prose. Skip filler; account for each numbered item.".to_owned());
+    lines.push("Session-Summary-Check: advisory, one brief wrap-up at task end (after MCP/Skills/Rules lines), in the user's language. Place DONE: and REMAINING: on two separate lines (never combined on one line or joined with |, /, or ;). Use plain everyday language (no unnecessary technical jargon unless requested) and minimal prose. Skip filler; account for each numbered item.".to_owned());
     lines.push("Published: fix changed claims once, no second wrap-up. Verify memory/Git/exact-SHA CI/docs/tests/cleanup/secrets or state gap.".to_owned());
     lines.push("DONE: verified work/checks/gates.".to_owned());
     lines.push("REMAINING: open required items/blockers/untested paths with reasons. History != open gate.".to_owned());
@@ -229,6 +229,18 @@ mod tests {
         ));
         assert!(test_generation_summary_text(
             "\u{200f}\u{2067}DONE: انجام شد\u{2069}\n\u{200f}\u{2067}REMAINING: موردی نماند\u{2069}"
+        ));
+        assert!(!test_generation_summary_text(
+            "DONE: fixed bug | REMAINING: none"
+        ));
+        assert!(!test_generation_summary_text(
+            "DONE: fixed bug / REMAINING: none"
+        ));
+        assert!(!test_generation_summary_text(
+            "DONE: fixed bug ; REMAINING: none"
+        ));
+        assert!(!test_generation_summary_text(
+            "DONE: fixed bug | REMAINING - none"
         ));
     }
 

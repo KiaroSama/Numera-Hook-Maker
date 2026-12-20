@@ -8,6 +8,12 @@ use regex::Regex;
 static RE_REVERSE_SKILL_PROMPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:reverse[- ]?engineer\w*|decompile|disassembl\w*|ghidra|ida|radare2|rizin|frida|firmware|malware|binary[- ]diff|protocol[- ]reverse|mobile[- ]reverse)\b").ok()
 });
+static RE_OXLINT_PROMPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:oxlint|oxfmt|oxc|eslint|prettier|eslintrc|prettierrc|lint(?:er|ing)?|tsconfig|biome|migrate-oxlint-config)\b|@cloudflare/oxlint-config|\b(?:typescript|javascript|ts|js|jsx|tsx)\b[^\r\n]{0,60}\b(?:lint\w*|format\w*|review\w*|config\w*|strict|migrat\w*|audit\w*|check\w*)\b|\b(?:lint\w*|format\w*|review\w*|audit\w*|migrat\w*)\b[^\r\n]{0,60}\b(?:typescript|javascript|ts|js|jsx|tsx)\b",
+    )
+    .ok()
+});
 
 use super::index_drift::test_skill_candidate;
 use super::{LocalSkillEntry, SkillIndex};
@@ -256,10 +262,7 @@ pub(super) fn is_sofa_prompt(text: &str) -> bool {
 }
 
 pub(super) fn is_oxlint_prompt(text: &str) -> bool {
-    Regex::new(
-        r"(?i)\b(?:oxlint|oxc|eslint|lint(?:er|ing)?|tsconfig|biome)\b|\b(?:typescript|javascript|ts|js)\b[^\r\n]{0,60}\b(?:lint\w*|review\w*|config\w*|strict|migrat\w*|audit\w*|check\w*)\b|\b(?:lint\w*|review\w*|audit\w*)\b[^\r\n]{0,60}\b(?:typescript|javascript|ts|js)\b",
-    )
-    .is_ok_and(|r| r.is_match(text))
+    RE_OXLINT_PROMPT.as_ref().is_some_and(|r| r.is_match(text))
 }
 
 pub(super) fn is_product_review_prompt(text: &str) -> bool {

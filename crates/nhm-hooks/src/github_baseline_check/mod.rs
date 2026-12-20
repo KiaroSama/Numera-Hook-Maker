@@ -209,7 +209,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             r"(?ms)^ {2}push\s*:[^\n]*\n(?: {3,}[^\n]*\n|[ \t\r]*\n)*? {3,}paths(?:-ignore)?\s*:",
         )
         .ok();
+        let re_actionlint = Regex::new(r"(?i)\bactionlint\b").ok();
+        let re_zizmor = Regex::new(r"(?i)\bzizmor\b").ok();
         let mut has_gitleaks_workflow = false;
+        let mut has_actionlint = false;
+        let mut has_zizmor = false;
         for wf in &wf_files {
             let Ok(meta) = fs::metadata(wf) else {
                 continue;
@@ -246,12 +250,33 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     "{name} push-skip defect: Gitleaks secret scan (push) must run green, never skipped (remove push if:/paths:)"
                 ));
             }
+            if re_actionlint.as_ref().is_some_and(|r| r.is_match(&text)) {
+                has_actionlint = true;
+            }
+            if re_zizmor.as_ref().is_some_and(|r| r.is_match(&text)) {
+                has_zizmor = true;
+            }
         }
         if !has_gitleaks_workflow && (has_code || !wf_files.is_empty()) {
             workflow_problems.push(
                 "missing .github/workflows/gitleaks.yml: configure Gitleaks secret scan (push) to run green on every push (never skipped), and place it at README Badge #3"
                     .to_owned(),
             );
+        }
+        if !wf_files.is_empty() {
+            let mut missing_linters = Vec::new();
+            if !has_actionlint {
+                missing_linters.push("actionlint");
+            }
+            if !has_zizmor {
+                missing_linters.push("zizmor");
+            }
+            if !missing_linters.is_empty() {
+                findings.push(format!(
+                    "- Workflow linters missing ({}): add both actionlint and zizmor checks whenever .github/workflows/ exists.",
+                    missing_linters.join(", ")
+                ));
+            }
         }
     }
     for p in manual_state.problems {

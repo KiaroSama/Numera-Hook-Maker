@@ -7,7 +7,7 @@ use std::path::Path;
 
 use regex::Regex;
 
-pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified badges/Donate (Badge #1 live CI status, Badge #2 live CI coverage %, Badge #3 live Gitleaks status, tag-linked section-synced; end: ## Author -> brief ## License -> ## Donate last). App logo/signing: global-project-lifecycle-rules.md FULL.";
+pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified badges/Donate (Badge #1 live CI status labeled 'CI', Badge #2 live CI coverage % labeled 'coverage' with exact numeric % — never static '>85%', Badge #3 live Gitleaks status, tag-linked section-synced; end: ## Author -> brief ## License -> ## Donate last). App logo/signing: global-project-lifecycle-rules.md FULL.";
 const BADGE_MINIMUM: usize = 12;
 const BADGE_MAXIMUM: usize = 16;
 const BADGE_SCAN_LINES: usize = 40;
@@ -119,11 +119,63 @@ pub(super) fn get_readme_badge_state(root: &Path) -> ReadmeBadgeState {
         donate_badge,
         donate_section,
         centred: outside_centre == 0,
-        format: get_readme_badge_format_issues(&head_lines),
+        format: get_readme_badge_format_issues(root, &head_lines),
     }
 }
 
-fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
+fn extract_query_param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    let query = url.split_once('?')?.1.split('#').next().unwrap_or("");
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k.eq_ignore_ascii_case(key)
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn is_static_coverage_placeholder(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains(">85%")
+        || lower.contains("&gt;85%")
+        || lower.contains("%3e85%25")
+        || lower.contains(">90%")
+        || lower.contains("&gt;90%")
+        || lower.contains("%3e90%25")
+}
+
+fn local_svg_coverage_valid(root: &Path, url: &str) -> bool {
+    let rel = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .trim_start_matches("./");
+    if rel.contains("..") {
+        return false;
+    }
+    let svg_path = root.join(rel);
+    if !svg_path.is_file() {
+        return true;
+    }
+    let Ok(meta) = fs::metadata(&svg_path) else {
+        return true;
+    };
+    if meta.len() > 65_536 {
+        return true;
+    }
+    let Ok(body) = fs::read_to_string(&svg_path) else {
+        return true;
+    };
+    if is_static_coverage_placeholder(&body) {
+        return false;
+    }
+    Regex::new(r"\d+(?:\.\d+)?%")
+        .ok()
+        .is_some_and(|re| re.is_match(&body))
+}
+
+fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> {
     let Ok(re_any_link) =
         Regex::new(r"(?i)\[!\[([^\]]*)\]\(\s*([^)\s]+)\s*\)\]\(\s*([^)\s]*)\s*\)")
     else {
@@ -218,9 +270,14 @@ fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
             let self_link = target1.is_empty()
                 || lower_t.contains("img.shields.io")
                 || lower_t.ends_with("/badge.svg");
-            if !re_live_ci.is_match(url1) || self_link {
+            let bad_ci_label = url1
+                .to_ascii_lowercase()
+                .contains("img.shields.io/github/actions/workflow/status/")
+                && extract_query_param(url1, "label")
+                    .is_some_and(|lbl| !lbl.eq_ignore_ascii_case("ci"));
+            if !re_live_ci.is_match(url1) || self_link || bad_ci_label {
                 issues.push(
-                    "Badge #1 must be live linked CI status (GitHub Actions badge.svg or shields.io /github/actions/workflow/status/)"
+                    "Badge #1 must be live linked CI status labeled 'CI' (GitHub Actions badge.svg or shields.io /github/actions/workflow/status/?label=CI)"
                         .to_owned(),
                 );
             }
@@ -231,13 +288,21 @@ fn get_readme_badge_format_issues(lines: &[String]) -> Vec<String> {
             let lower_alt2 = alt2.to_ascii_lowercase();
             let is_local_svg =
                 lower_url2.contains("assets/badges/") && lower_url2.ends_with(".svg");
+            let bad_cov_label = lower_url2.contains("img.shields.io/endpoint")
+                && extract_query_param(url2, "label")
+                    .is_some_and(|lbl| !lbl.eq_ignore_ascii_case("coverage"));
+            let static_placeholder = is_static_coverage_placeholder(url2)
+                || is_static_coverage_placeholder(alt2)
+                || (is_local_svg && !local_svg_coverage_valid(root, url2));
             let is_cov = re_live_cov.is_match(url2)
-                && (!is_local_svg || re_cov_target.is_match(target2) || lower_alt2.contains("cov"));
+                && (!is_local_svg || re_cov_target.is_match(target2) || lower_alt2.contains("cov"))
+                && !bad_cov_label
+                && !static_placeholder;
             let self_link =
                 target2.is_empty() || target2.to_ascii_lowercase().contains("img.shields.io");
             if !is_cov || self_link {
                 issues.push(
-                    "Badge #2 must be live CI coverage % (shields.io /endpoint, Codecov/Coveralls, or automated assets/badges/ SVG linked to coverage workflow)"
+                    "Badge #2 must be live CI coverage % (exact label 'coverage' with numeric %, never static '>85%' placeholder; shields.io /endpoint, Codecov/Coveralls, or automated assets/badges/ SVG linked to coverage workflow)"
                         .to_owned(),
                 );
             }

@@ -2,6 +2,7 @@
 //! `_telegrambot.ps1`, `_typescriptfirst.ps1`).
 
 mod analyzers;
+mod linter_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -26,6 +27,7 @@ use analyzers::{
     get_typescript_first_advice, get_unread_claimed_rules, get_unverified_apk_delivery_note,
     should_report_closing,
 };
+use linter_policy::get_linter_policy_advice;
 
 const HOOK_NAME: &str = "Rules-Check";
 const RULES_REQUIREMENT: &str =
@@ -67,6 +69,14 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
     let state_dir = hookmaker_state_dir();
     let mut ts_advice =
         get_typescript_first_advice(input, cwd, event_name, state_dir.as_deref(), client_str);
+    let linter_advice =
+        get_linter_policy_advice(input, cwd, event_name, state_dir.as_deref(), client_str);
+    if !linter_advice.is_empty() {
+        if !ts_advice.is_empty() {
+            ts_advice.push('\n');
+        }
+        ts_advice.push_str(&linter_advice);
+    }
     if event_name == "PreToolUse" {
         return receipt.finish(if ts_advice.is_empty() {
             silent_output(event_name, Some(client_id))

@@ -8,6 +8,7 @@
 pub mod blind_wait;
 pub mod command_analysis;
 pub mod data_blocks;
+mod fast_checks;
 pub mod guards;
 pub mod invocation_identity;
 pub mod local_build;
