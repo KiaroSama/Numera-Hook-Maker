@@ -60,11 +60,13 @@ jobs:
 
       - name: Verify pinned Rust toolchain and host architecture
         shell: bash
+        env:
+          EXPECTED_TRIPLE: ${{ matrix.triple }}
         run: |
           rustup toolchain install
           rustup show active-toolchain
           host="$(rustc -vV | awk '/^host: / {print $2}')"
-          test "$host" = "${{ matrix.triple }}"
+          test "$host" = "$EXPECTED_TRIPLE"
 
       - name: Cache Cargo dependency downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -84,6 +86,8 @@ jobs:
       - name: Stage canonical binary, verify embedded logo and arch, and smoke-test launchers
         id: stage_pkg
         shell: bash
+        env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
         run: |
           version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
@@ -99,7 +103,7 @@ jobs:
           chmod +x "stage/bin/${exe_name}"
           "stage/bin/${exe_name}" verify-binary \
             --executable "stage/bin/${exe_name}" \
-            --target "${{ matrix.platform }}" \
+            --target "$MATRIX_PLATFORM" \
             --logo assets/logo.png
           "stage/bin/${exe_name}" --version | grep -q "Numera Hook Maker ${version}"
           "stage/bin/${exe_name}" validate-config --config-path sync-hooks.example.json
@@ -112,14 +116,14 @@ jobs:
           else
             ./stage/run.sh --version | grep -q "Numera Hook Maker ${version}"
           fi
-          zip_name="numera-hook-maker-${version}-${{ matrix.platform }}.zip"
+          zip_name="numera-hook-maker-${version}-${MATRIX_PLATFORM}.zip"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path 'stage').Path, (Join-Path (Resolve-Path 'dist').Path '${zip_name}'))"
           else
-            python3 -I - <<PYTHON
-          import pathlib, zipfile
+            python3 -I - "$zip_name" <<'PYTHON'
+          import pathlib, sys, zipfile
           stage = pathlib.Path("stage")
-          out = pathlib.Path("dist") / "${zip_name}"
+          out = pathlib.Path("dist") / sys.argv[1]
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
               for path in sorted(stage.rglob("*")):
                   if path.is_file():
@@ -181,6 +185,7 @@ jobs:
       - name: Sign binary, package signed archive, and verify tamper rejection
         shell: bash
         env:
+          MATRIX_PLATFORM: ${{ matrix.platform }}
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
           NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
         run: |
@@ -202,10 +207,10 @@ jobs:
 
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             exe="stage/bin/Numera Hook Maker.exe"
-            if [[ "${{ matrix.platform }}" == "windows-arm64" ]]; then
-              st="$(ls -1 "/c/Program Files (x86)/Windows Kits/10/bin/"*/arm64/signtool.exe "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe 2>/dev/null | sort -V | tail -n 1)"
+            if [[ "$MATRIX_PLATFORM" == "windows-arm64" ]]; then
+              st="$(find "/c/Program Files (x86)/Windows Kits/10/bin" \( -path '*/arm64/signtool.exe' -o -path '*/x64/signtool.exe' \) -type f 2>/dev/null | sort -V | tail -n 1)"
             else
-              st="$(ls -1 "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/signtool.exe 2>/dev/null | sort -V | tail -n 1)"
+              st="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path '*/x64/signtool.exe' -type f 2>/dev/null | sort -V | tail -n 1)"
             fi
             test -x "$st"
             pfx_win="$(cygpath -w "$pfx")"
@@ -231,22 +236,22 @@ jobs:
             chmod +x "$exe"
           fi
 
-          "$exe" verify-binary --executable "$exe" --target "${{ matrix.platform }}" --logo assets/logo.png
+          "$exe" verify-binary --executable "$exe" --target "$MATRIX_PLATFORM" --logo assets/logo.png
 
           mkdir -p stage/assets stage/docs/signing dist
           cp run.ps1 run.sh sync-hooks.example.json LICENSE README.md stage/
           cp assets/logo.png stage/assets/logo.png
           cp docs/signing/publisher.json stage/docs/signing/publisher.json
           chmod +x stage/run.sh
-          zip_name="numera-hook-maker-${version}-${{ matrix.platform }}.zip"
+          zip_name="numera-hook-maker-${version}-${MATRIX_PLATFORM}.zip"
           archive="dist/${zip_name}"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path 'stage').Path, (Join-Path (Resolve-Path 'dist').Path '${zip_name}'))"
           else
-            python3 -I - <<PYTHON
-          import pathlib, zipfile
+            python3 -I - "$archive" <<'PYTHON'
+          import pathlib, sys, zipfile
           stage = pathlib.Path("stage")
-          out = pathlib.Path("${archive}")
+          out = pathlib.Path(sys.argv[1])
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
               for path in sorted(stage.rglob("*")):
                   if path.is_file():
@@ -321,7 +326,7 @@ jobs:
           awk '/"certificate_pem":/ { sub(/^.*"certificate_pem":[[:space:]]*"/, ""); sub(/",?[[:space:]]*$/, ""); gsub(/\\n/, "\n"); print }' docs/signing/publisher.json > dist/publisher-cert.pem
           awk '/"public_key_pem":/ { sub(/^.*"public_key_pem":[[:space:]]*"/, ""); sub(/",?[[:space:]]*$/, ""); gsub(/\\n/, "\n"); print }' docs/signing/publisher.json > dist/publisher-key.pem
           cd dist
-          count="$(ls -1 numera-hook-maker-*.zip | wc -l | tr -d ' ')"
+          count="$(find . -maxdepth 1 -type f -name 'numera-hook-maker-*.zip' | wc -l | tr -d ' ')"
           test "$count" -eq 4
           for target in linux-x64 linux-arm64 windows-x64 windows-arm64; do
             zip_file="numera-hook-maker-${GITHUB_REF_NAME#v}-${target}.zip"

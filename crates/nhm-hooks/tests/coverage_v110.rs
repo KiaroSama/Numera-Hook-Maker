@@ -1,4 +1,5 @@
 use std::fs;
+use std::process::Command;
 
 use nhm_core::tokens::tokenize_command;
 use nhm_hooks::github_baseline_check;
@@ -62,6 +63,12 @@ fn v110_github_baseline_badges_and_workflow_linters() {
     let badge_dir = repo.join("assets").join("badges");
     fs::create_dir_all(&wf_dir).unwrap();
     fs::create_dir_all(&badge_dir).unwrap();
+    let git_ok = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(git_ok, "git init failed");
     fs::write(repo.join("Cargo.toml"), "[package]\nname=\"demo\"\n").unwrap();
     fs::write(
         wf_dir.join("ci.yml"),
@@ -325,12 +332,13 @@ fn v110_test_run_guard_allows_fast_linters_and_safe_wrappers() {
         assert!(hit.is_none(), "expected allowed: {allowed}, got {hit:?}");
     }
 
-    // Coverage/all flags remain blocked even on allowed linters/wrappers.
+    // Coverage/all/test commands remain blocked even via allowed wrappers.
     for blocked in [
-        "ruff check --cov",
         "pytest --coverage",
+        "npx vitest",
         "vp test",
         "cargo test --workspace",
+        "cargo build --release",
     ] {
         let toks = tokenize_command(blocked);
         let hit = get_local_heavy_build_finding(&toks, root, None, false, &[]);

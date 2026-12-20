@@ -180,3 +180,36 @@ pub(super) fn guarded_inner_is_targeted_fast_check(tokens: &[String]) -> bool {
     }
     is_fast_targeted_non_rust_check(&prog, &args)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_fast_targeted_non_rust_check;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn rejects_cov_all_and_banned_js_linters() {
+        assert!(!is_fast_targeted_non_rust_check(
+            "ruff",
+            &vec_s(&["check", "--cov"])
+        ));
+        assert!(!is_fast_targeted_non_rust_check(
+            "oxlint",
+            &vec_s(&["--all"])
+        ));
+        assert!(!is_fast_targeted_non_rust_check(
+            "npx",
+            &vec_s(&["eslint", "src"])
+        ));
+        assert!(!is_fast_targeted_non_rust_check(
+            "pnpm",
+            &vec_s(&["exec", "prettier", "--check", "."])
+        ));
+        assert!(is_fast_targeted_non_rust_check(
+            "npx",
+            &vec_s(&["oxlint", "src"])
+        ));
+    }
+}
