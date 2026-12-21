@@ -41,38 +41,11 @@ pub struct ChangedEntry {
 }
 
 pub fn resolve_git_dirs(root: &Path) -> Option<GitDirs> {
-    let marker = root.join(".git");
-    let meta = fs::symlink_metadata(&marker).ok()?;
-    let git_dir = if meta.is_dir() {
-        marker
-    } else if meta.is_file() {
-        let txt = fs::read_to_string(&marker).ok()?;
-        let target = txt.lines().next()?.trim().strip_prefix("gitdir:")?.trim();
-        let p = Path::new(target);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            root.join(p)
-        }
-    } else {
-        return None;
-    };
-
-    let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(rel) if !rel.trim().is_empty() => {
-            let p = Path::new(rel.trim());
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                git_dir.join(p)
-            }
-        }
-        _ => git_dir.clone(),
-    };
+    let dirs = nhm_core::git_meta::resolve_git_dirs(root.to_str()?).ok()?;
     Some(GitDirs {
         repo_root: root.to_path_buf(),
-        git_dir,
-        common_dir,
+        git_dir: PathBuf::from(dirs.git_dir),
+        common_dir: PathBuf::from(dirs.common_dir),
     })
 }
 
@@ -131,33 +104,8 @@ fn parse_branch_tracking(cfg: &str, target_branch: &str) -> Option<(String, Stri
 }
 
 fn resolve_ref(dirs: &GitDirs, ref_name: &str) -> Option<String> {
-    let rel = ref_name.trim_start_matches('/');
-    for base in [&dirs.git_dir, &dirs.common_dir] {
-        if let Ok(txt) = fs::read_to_string(base.join(rel)) {
-            let val = txt.trim();
-            if let Some(sym) = val.strip_prefix("ref:") {
-                return resolve_ref(dirs, sym.trim());
-            }
-            if RE_OID.as_ref().is_some_and(|re| re.is_match(val)) {
-                return Some(val.to_ascii_lowercase());
-            }
-        }
-    }
-    let packed = fs::read_to_string(dirs.common_dir.join("packed-refs")).ok()?;
-    for line in packed.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') || t.starts_with('^') {
-            continue;
-        }
-        let mut parts = t.split_whitespace();
-        if let (Some(oid), Some(name)) = (parts.next(), parts.next())
-            && name == rel
-            && RE_OID.as_ref().is_some_and(|re| re.is_match(oid))
-        {
-            return Some(oid.to_ascii_lowercase());
-        }
-    }
-    None
+    nhm_core::git_meta::resolve_ref_oid(&dirs.git_dir, &dirs.common_dir, ref_name)
+        .filter(|oid| oid.len() == 40)
 }
 
 pub fn list_index_entries(dirs: &GitDirs) -> Vec<IndexEntry> {

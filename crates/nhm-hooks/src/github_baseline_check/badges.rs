@@ -7,7 +7,9 @@ use std::path::Path;
 
 use regex::Regex;
 
-pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified badges/Donate (Badge #1 live CI status labeled 'CI', Badge #2 live CI coverage % labeled 'coverage' with exact numeric % — never static '>85%', Badge #3 live Gitleaks status, tag-linked section-synced; end: ## Author -> brief ## License -> ## Donate last). App logo/signing: global-project-lifecycle-rules.md FULL.";
+pub(super) const BADGE_GUIDANCE: &str = "BEFORE README: global-repository-rules.md README FULL; 12 to 16 verified flat-square badges/Donate, tag-linked section-synced. Badge #1 live 'CI' and #3 live Gitleaks: green passing, red failing, no static color override. Badge #2 live 'coverage' with exact numeric %, green above 85%, red at or below 85%. Use GitHub Pages coverage.json via Shields endpoint or direct Pages coverage.svg; private repos without public Pages use CI-updated assets/badges/coverage.svg. During review/release/post-push, verify all three live badges return HTTP 200 and valid SVG, coverage has a concrete numeric %, colors are semantic, and no invalid, inaccessible, not found, 404, unknown, error or no data. End: ## Author -> brief ## License -> ## Donate last. App logo/signing: global-project-lifecycle-rules.md FULL.";
+const PAGES_COVERAGE_SVG: &str =
+    r"^https://[a-z0-9][a-z0-9-]*\.github\.io/[^/?#\s]+/[^?#\s]*coverage[^?#\s]*\.svg(?:[?#]|$)";
 const BADGE_MINIMUM: usize = 12;
 const BADGE_MAXIMUM: usize = 16;
 const BADGE_SCAN_LINES: usize = 40;
@@ -22,6 +24,7 @@ pub(super) struct ReadmeBadgeState {
     pub donate_section: bool,
     pub centred: bool,
     pub format: Vec<String>,
+    pub raw_coverage_endpoint: bool,
 }
 
 struct BadgeEntry {
@@ -29,6 +32,7 @@ struct BadgeEntry {
     target: String,
     hex: String,
     live_flat_square: bool,
+    semantic_status: bool,
 }
 
 pub(super) fn get_readme_badge_state(root: &Path) -> ReadmeBadgeState {
@@ -79,9 +83,9 @@ pub(super) fn get_readme_badge_state(root: &Path) -> ReadmeBadgeState {
     let re_close = Regex::new(r"(?i)</div\s*>").ok();
     let re_img =
         Regex::new(r#"!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#).ok();
-    let re_badge = Regex::new(
-        r#"(?i)(img\.shields\.io/|badge\.fury\.io/|codecov\.io/.+/(graph/)?badge|coveralls\.io/repos/.+/badge|/actions/workflows/[^)\s"']+/badge\.svg|/workflows/[^)\s"']+/badge\.svg|assets/badges/[^)\s"']+\.svg|readthedocs\.org/projects/.+/badge|sonarcloud\.io/api/project_badges|snyk\.io/test/.+/badge|zenodo\.org/badge|static\.pepy\.tech/|pepy\.tech/badge|api\.netlify\.com/api/v1/badges|img\.badgesize\.io/|badgen\.net/)"#,
-    )
+    let re_badge = Regex::new(&format!(
+        r#"(?i)(img\.shields\.io/|badge\.fury\.io/|codecov\.io/.+/(graph/)?badge|coveralls\.io/repos/.+/badge|/actions/workflows/[^)\s"']+/badge\.svg|/workflows/[^)\s"']+/badge\.svg|assets/badges/[^)\s"']+\.svg|readthedocs\.org/projects/.+/badge|sonarcloud\.io/api/project_badges|snyk\.io/test/.+/badge|zenodo\.org/badge|static\.pepy\.tech/|pepy\.tech/badge|api\.netlify\.com/api/v1/badges|img\.badgesize\.io/|badgen\.net/|{PAGES_COVERAGE_SVG})"#,
+    ))
     .ok();
     let re_donate = Regex::new(r"(?i)img\.shields\.io/badge/Support-donations-").ok();
 
@@ -112,6 +116,8 @@ pub(super) fn get_readme_badge_state(root: &Path) -> ReadmeBadgeState {
         }
     }
 
+    let mut raw_coverage_endpoint = false;
+    let format = get_readme_badge_format_issues(root, &head_lines, &mut raw_coverage_endpoint);
     ReadmeBadgeState {
         found: true,
         count: urls.len(),
@@ -119,7 +125,8 @@ pub(super) fn get_readme_badge_state(root: &Path) -> ReadmeBadgeState {
         donate_badge,
         donate_section,
         centred: outside_centre == 0,
-        format: get_readme_badge_format_issues(root, &head_lines),
+        format,
+        raw_coverage_endpoint,
     }
 }
 
@@ -127,12 +134,35 @@ fn extract_query_param<'a>(url: &'a str, key: &str) -> Option<&'a str> {
     let query = url.split_once('?')?.1.split('#').next().unwrap_or("");
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=')
-            && k.eq_ignore_ascii_case(key)
+            && k.trim_start_matches("amp;").eq_ignore_ascii_case(key)
         {
             return Some(v);
         }
     }
     None
+}
+
+fn raw_github_coverage_endpoint(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if !lower.starts_with("https://img.shields.io/endpoint?")
+        && !lower.starts_with("http://img.shields.io/endpoint?")
+    {
+        return false;
+    }
+    extract_query_param(&lower, "url").is_some_and(|target| {
+        target
+            .replace("%3a", ":")
+            .replace("%2f", "/")
+            .replace("%2e", ".")
+            .starts_with("https://raw.githubusercontent.com/")
+    })
+}
+
+fn static_workflow_color(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("https://img.shields.io/github/actions/workflow/status/")
+        || lower.starts_with("http://img.shields.io/github/actions/workflow/status/"))
+        && extract_query_param(url, "color").is_some()
 }
 
 fn is_static_coverage_placeholder(text: &str) -> bool {
@@ -167,15 +197,77 @@ fn local_svg_coverage_valid(root: &Path, url: &str) -> bool {
     let Ok(body) = fs::read_to_string(&svg_path) else {
         return true;
     };
-    if is_static_coverage_placeholder(&body) {
+    let body = body.to_ascii_lowercase();
+    let Ok(re_message) = Regex::new(r"<(?:text|title)\b[^>]*>([^<]*)<") else {
+        return false;
+    };
+    let Ok(re_label) = Regex::new(r#"\s(?:aria-label|title)\s*=\s*["']([^"']*)["']"#) else {
+        return false;
+    };
+    let Ok(re_invalid) = Regex::new(
+        r"\b(?:invalid|inaccessible|not\s+found|404|unknown|error|no\s+data)\b|(?:>|&gt;|&#0*62;|&#x0*3e;|%3e)\s*\d+(?:\.\d+)?\s*%",
+    ) else {
+        return false;
+    };
+    if !body.contains("<svg")
+        || re_message
+            .captures_iter(&body)
+            .chain(re_label.captures_iter(&body))
+            .any(|message| re_invalid.is_match(&message[1]))
+    {
         return false;
     }
-    Regex::new(r"\d+(?:\.\d+)?%")
-        .ok()
-        .is_some_and(|re| re.is_match(&body))
+    let Ok(re_percent) = Regex::new(r"<text\b[^>]*>\s*(\d+(?:\.\d+)?)%\s*</text\s*>") else {
+        return false;
+    };
+    let Some(percent) = re_percent
+        .captures(&body)
+        .and_then(|cap| cap[1].parse::<f64>().ok())
+        .filter(|p| (0.0..=100.0).contains(p))
+    else {
+        return false;
+    };
+    let colors = if percent > 85.0 {
+        "green|brightgreen|#(?:16a34a|2ea043|4c1|2da44e|22c55e|008000|00ff00|0f0)"
+    } else {
+        "red|#(?:e05d44|dc2626|ef4444|d73a49|cf222e|b91c1c|ff0000|f00)"
+    };
+    let Ok(re_shape) = Regex::new(r"<(?:rect|path)\b[^>]*>") else {
+        return false;
+    };
+    let Ok(re_fill) = Regex::new(r#"\sfill\s*=\s*["']([^"']+)["']"#) else {
+        return false;
+    };
+    let Ok(re_x) = Regex::new(r#"\sx\s*=\s*["'](\d+(?:\.\d+)?)["']"#) else {
+        return false;
+    };
+    // Flat-square badges place the value background on the right, with gradient overlays.
+    let value_fill = re_shape
+        .find_iter(&body)
+        .filter_map(|shape| {
+            let tag = shape.as_str();
+            let fill = re_fill.captures(tag)?.get(1)?.as_str();
+            if matches!(fill, "none" | "transparent") || fill.starts_with("url(") {
+                return None;
+            }
+            let x = re_x
+                .captures(tag)
+                .and_then(|cap| cap[1].parse::<f64>().ok())
+                .unwrap_or(0.0);
+            Some((x, fill))
+        })
+        .max_by(|(x1, _), (x2, _)| x1.total_cmp(x2))
+        .map(|(_, fill)| fill);
+    value_fill.is_some_and(|fill| {
+        Regex::new(&format!(r"^(?:{colors})$")).is_ok_and(|re| re.is_match(fill))
+    })
 }
 
-fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> {
+fn get_readme_badge_format_issues(
+    root: &Path,
+    lines: &[String],
+    raw_coverage_endpoint: &mut bool,
+) -> Vec<String> {
     let Ok(re_any_link) =
         Regex::new(r"(?i)\[!\[([^\]]*)\]\(\s*([^)\s]+)\s*\)\]\(\s*([^)\s]*)\s*\)")
     else {
@@ -197,13 +289,13 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
         return Vec::new();
     };
     let Ok(re_live_ci) = Regex::new(
-        r"(?i)(?:github\.com/[^/\s]+/[^/\s]+/actions/workflows/[^)\s]+/badge\.svg|/actions/workflows/[^)\s]+/badge\.svg|/workflows/[^)\s]+/badge\.svg|img\.shields\.io/github/actions/workflow/status/)",
+        r"(?i)^https?://(?:github\.com/[^/\s]+/[^/\s]+/(?:actions/)?workflows/[^/?#\s]+/badge\.svg|img\.shields\.io/github/actions/workflow/status/[^/?#\s]+/[^/?#\s]+/[^/?#\s]+)(?:[?#]|$)",
     ) else {
         return Vec::new();
     };
-    let Ok(re_live_cov) = Regex::new(
-        r"(?i)(?:img\.shields\.io/endpoint|codecov\.io/.+/(?:graph/)?badge|coveralls\.io/repos/.+/badge|(?:^|\./)assets/badges/[^)\s]+\.svg)",
-    ) else {
+    let Ok(re_live_cov) = Regex::new(&format!(
+        r"(?i)(?:^https?://(?:img\.shields\.io/endpoint\?|codecov\.io/.+/(?:graph/)?badge|coveralls\.io/repos/.+/badge)|^(?:\./)?assets/badges/[^)\s]+\.svg(?:[?#]|$)|{PAGES_COVERAGE_SVG})",
+    )) else {
         return Vec::new();
     };
     let Ok(re_cov_target) =
@@ -211,14 +303,14 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
     else {
         return Vec::new();
     };
-    let Ok(re_any_badge_url) = Regex::new(
-        r"(?i)(?:img\.shields\.io/|badge\.fury\.io/|codecov\.io/|coveralls\.io/|/badge\.svg|assets/badges/[^)\s]+\.svg|badgen\.net/)",
-    ) else {
+    let Ok(re_any_badge_url) = Regex::new(&format!(
+        r"(?i)(?:img\.shields\.io/|badge\.fury\.io/|codecov\.io/|coveralls\.io/|/badge\.svg|assets/badges/[^)\s]+\.svg|badgen\.net/|{PAGES_COVERAGE_SVG})",
+    )) else {
         return Vec::new();
     };
 
     let Ok(re_live_gitleaks) = Regex::new(
-        r"(?i)(?:gitleaks[^)\s]*badge\.svg|img\.shields\.io/github/actions/workflow/status/[^)\s]+gitleaks|assets/badges/gitleaks\.svg)",
+        r"(?i)(?:^https?://(?:github\.com/[^/\s]+/[^/\s]+/(?:actions/)?workflows/gitleaks[^/?#\s]*/badge\.svg|img\.shields\.io/github/actions/workflow/status/[^/?#\s]+/[^/?#\s]+/gitleaks[^/?#\s]*)|^(?:\./)?assets/badges/gitleaks\.svg)(?:[?#]|$)",
     ) else {
         return Vec::new();
     };
@@ -250,6 +342,15 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
                 String::new()
             };
             badges.push(BadgeEntry {
+                semantic_status: match all_linked.len() {
+                    1 => re_live_ci.is_match(&url) || re_live_gitleaks.is_match(&url),
+                    2 => re_live_cov.is_match(&url) && !re_live_gitleaks.is_match(&all_linked[0].1),
+                    3 => {
+                        re_live_gitleaks.is_match(&url)
+                            && !re_live_gitleaks.is_match(&all_linked[0].1)
+                    }
+                    _ => false,
+                },
                 url,
                 target,
                 hex,
@@ -264,6 +365,11 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
     let doc_only_gitleaks_first = all_linked.first().is_some_and(|(_, u1, t1)| {
         re_live_gitleaks.is_match(u1) && re_gitleaks_target.is_match(t1)
     });
+    if doc_only_gitleaks_first && static_workflow_color(&all_linked[0].1) {
+        issues.push(
+            "Gitleaks status must use dynamic green/red without a static color override".to_owned(),
+        );
+    }
     if !doc_only_gitleaks_first {
         if let Some((_, url1, target1)) = all_linked.first() {
             let lower_t = target1.to_ascii_lowercase();
@@ -281,13 +387,21 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
                         .to_owned(),
                 );
             }
+            if static_workflow_color(url1) {
+                issues.push(
+                    "Badge #1 CI must use dynamic green/red without a static color override"
+                        .to_owned(),
+                );
+            }
         }
         if all_linked.len() >= 2 {
             let (alt2, url2, target2) = &all_linked[1];
             let lower_url2 = url2.to_ascii_lowercase();
             let lower_alt2 = alt2.to_ascii_lowercase();
-            let is_local_svg =
-                lower_url2.contains("assets/badges/") && lower_url2.ends_with(".svg");
+            let is_local_svg = lower_url2
+                .trim_start_matches("./")
+                .starts_with("assets/badges/");
+            *raw_coverage_endpoint = raw_github_coverage_endpoint(url2);
             let bad_cov_label = lower_url2.contains("img.shields.io/endpoint")
                 && extract_query_param(url2, "label")
                     .is_some_and(|lbl| !lbl.eq_ignore_ascii_case("coverage"));
@@ -302,7 +416,7 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
                 target2.is_empty() || target2.to_ascii_lowercase().contains("img.shields.io");
             if !is_cov || self_link {
                 issues.push(
-                    "Badge #2 must be live CI coverage % (exact label 'coverage' with numeric %, never static '>85%' placeholder; shields.io /endpoint, Codecov/Coveralls, or automated assets/badges/ SVG linked to coverage workflow)"
+                    "Badge #2 must be live CI coverage % (exact label 'coverage' with numeric %, green above 85%, red at or below 85%, no invalid status or static placeholder; Shields endpoint, direct GitHub Pages SVG, Codecov/Coveralls, or automated assets/badges/ SVG linked to coverage workflow)"
                         .to_owned(),
                 );
             }
@@ -323,6 +437,12 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
                         .to_owned(),
                 );
             }
+            if static_workflow_color(url3) {
+                issues.push(
+                    "Badge #3 Gitleaks must use dynamic green/red without a static color override"
+                        .to_owned(),
+                );
+            }
         } else if all_linked.len() == 2 {
             issues.push("Badge #3 missing (live Gitleaks status)".to_owned());
         }
@@ -332,6 +452,7 @@ fn get_readme_badge_format_issues(root: &Path, lines: &[String]) -> Vec<String> 
     }
     let hexes: Vec<&str> = badges
         .iter()
+        .filter(|b| !b.semantic_status)
         .map(|b| b.hex.as_str())
         .filter(|h| !h.is_empty())
         .collect();
@@ -438,6 +559,146 @@ pub(super) fn get_readme_badge_note(state: &ReadmeBadgeState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v111_coverage_sources_and_semantic_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let readme = root.join("README.md");
+        let ci =
+            "https://img.shields.io/github/actions/workflow/status/o/r/ci.yml?style=flat-square";
+        let leaks = "https://img.shields.io/github/actions/workflow/status/o/r/gitleaks.yml?style=flat-square";
+        let page = "https://o.github.io/r/badges/coverage.svg";
+        let endpoint = "https://img.shields.io/endpoint?url=https://o.github.io/r/badges/coverage.json&style=flat-square";
+        let check = |ci: &str, cov: &str, leaks: &str| {
+            fs::write(&readme, format!(
+                "# Demo\n<div align=\"center\">\n[![CI]({ci})](https://github.com/o/r/actions/workflows/ci.yml)\n[![coverage]({cov})](https://github.com/o/r/actions/workflows/coverage.yml)\n[![Gitleaks]({leaks})](https://github.com/o/r/actions/workflows/gitleaks.yml)\n[![Rust](https://img.shields.io/badge/Rust-stable-8b5cf6)](#top)\n[![OS](https://img.shields.io/badge/OS-All-0891b2)](#top)\n[![Size](https://img.shields.io/badge/Size-1MB-ca8a04)](#top)\n</div>\n"
+            )).unwrap();
+            get_readme_badge_state(root)
+        };
+        for cov in [page, endpoint] {
+            let state = check(ci, cov, leaks);
+            assert_eq!(state.count, 6);
+            assert!(state.format.is_empty(), "{:?}", state.format);
+            assert!(!state.raw_coverage_endpoint);
+        }
+        for target in [
+            "https://raw.githubusercontent.com/o/r/main/coverage.json",
+            "https%3A%2F%2Fraw.githubusercontent.com%2Fo%2Fr%2Fmain%2Fcoverage.json",
+        ] {
+            let url = format!("https://img.shields.io/endpoint?url={target}&style=flat-square");
+            assert!(check(ci, &url, leaks).raw_coverage_endpoint);
+        }
+        let state = check(
+            ci,
+            "https://img.shields.io/endpoint?url=https://raw.githubusercontent.com.evil.example/coverage.json&style=flat-square",
+            leaks,
+        );
+        assert!(!state.raw_coverage_endpoint);
+        let state = check(
+            &format!("{ci}&color=green"),
+            endpoint,
+            &format!("{leaks}&color=red"),
+        );
+        let issues = state.format.join("; ");
+        assert!(
+            issues.contains("Badge #1") && issues.contains("color"),
+            "{issues}"
+        );
+        assert!(
+            issues.contains("Badge #3") && issues.contains("color"),
+            "{issues}"
+        );
+        let state = check(
+            &format!("{ci}&color=16a34a"),
+            &format!("{endpoint}&color=16a34a"),
+            &format!("{leaks}&color=16a34a"),
+        );
+        assert!(!state.format.join("; ").contains("shared colour"));
+        let state = check(
+            ci,
+            "https://example.com/o.github.io/r/badges/coverage.svg",
+            leaks,
+        );
+        assert!(state.format.join("; ").contains("Badge #2 must be"));
+        let state = check(
+            ci,
+            "https://o.github.io.evil.example/r/badges/coverage.svg",
+            leaks,
+        );
+        assert!(state.format.join("; ").contains("Badge #2 must be"));
+
+        fs::create_dir_all(root.join("assets/badges")).unwrap();
+        for (percent, fill, message, valid) in [
+            ("85.67", "#16a34a", "", true),
+            ("85.67", "#4c1", "", true),
+            ("85.67", "#0891b2", "", false),
+            ("85.67", "#16a34a", "invalid", false),
+            ("85.00", "#e05d44", "", true),
+            ("85.00", "#16a34a", "", false),
+        ] {
+            fs::write(root.join("assets/badges/coverage.svg"), format!(
+                r#"<svg><rect fill="{fill}"/><text>{percent}%</text><text>{message}</text></svg>"#
+            )).unwrap();
+            let state = check(ci, "assets/badges/coverage.svg", leaks);
+            assert_eq!(
+                state.format.is_empty(),
+                valid,
+                "{percent} {fill} {message}: {:?}",
+                state.format
+            );
+        }
+    }
+
+    #[test]
+    fn local_svg_coverage_checks_actual_value_and_right_fill() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rel = "assets/badges/coverage.svg";
+        fs::create_dir_all(root.join("assets/badges")).unwrap();
+        for (body, valid) in [
+            (
+                r##"<svg><rect fill="#e05d44"/><text>85%</text></svg>"##,
+                true,
+            ),
+            (r##"<svg><rect fill="#4c1"/><text>90%</text></svg>"##, true),
+            (
+                r##"<svg><rect fill="#4c1"/><text>&gt;85%</text></svg>"##,
+                false,
+            ),
+            (
+                r##"<svg><rect fill="#4c1"/><text>90%</text><title>coverage: &gt;85%</title></svg>"##,
+                false,
+            ),
+            (
+                r##"<svg aria-label="coverage: &gt; 85%"><rect fill="#4c1"/><text>90%</text></svg>"##,
+                false,
+            ),
+            (
+                r##"<svg aria-label="coverage: invalid/inaccessible"><rect fill="#4c1"/><text>90.2%</text></svg>"##,
+                false,
+            ),
+            (
+                r##"<svg><title>coverage: no data</title><rect fill="#4c1"/><text>90.2%</text></svg>"##,
+                false,
+            ),
+            (
+                r##"<svg><rect x="0" fill="#4c1"/><rect x="40" fill="#0891b2"/><text>90.2%</text></svg>"##,
+                false,
+            ),
+            (
+                r##"<svg><rect x="40" fill="#0891b2"/><rect x="0" fill="#4c1"/><text>90.2%</text></svg>"##,
+                false,
+            ),
+            (
+                r##"<svg><rect fill="#404040"/><rect x="40" fill="#4c1"/><rect fill="url(#s)"/><title>coverage: 90%</title><text>90%</text></svg>"##,
+                true,
+            ),
+        ] {
+            fs::write(root.join(rel), body).unwrap();
+            assert_eq!(local_svg_coverage_valid(root, rel), valid, "{body}");
+        }
+    }
 
     #[test]
     fn enforces_live_ci_and_coverage_badges_first_and_second() {

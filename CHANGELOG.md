@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.3.0] - 2026-12-21
+
+### Changed
+
+- The installation wizard lists the selected hooks before asking how to configure them. Press Enter to share clients and projects, or choose `2` to set up each hook separately. At confirmation, `0` edits all shared targets or just the last hook’s targets.
+- Fleet repair publishes client bridges once per project. Scoped updates, comparisons and move recovery preserve client-specific events, timeouts and sync profiles.
+- New registrations avoid parsing unrelated records. Batch updates retain unchanged files and journal the previous contents of changed or deleted records for [interruption recovery](docs/STORAGE-TRANSACTIONS.md).
+- `Session-Summary-Check` asks for two bold paragraphs in the conversation language. It recognizes English, Persian and Russian pairs and rejects joined labels, code blocks, quotes and tables.
+- `Github-Baseline-Check` accepts GitHub Pages coverage badges, flags fixed workflow colors and warns about private raw coverage endpoints. Coverage is green above 85% and red at or below 85%. The release checks still require over 90% on both Windows and Linux.
+
+### Fixed
+
+- Repair and selective removal keep unrelated client settings, user hooks and other projects intact.
+- The Git metadata reader bounds symbolic reference chains and rejects paths that leave the reference directory.
+- Windows file and product versions now come from the Cargo workspace version.
+
+### Dependencies
+
+- Updated `block-buffer` to 0.12.3, `cc` to 1.15.0, `libc` to 0.2.192 and `smallvec` to 1.16.7.
+- `chrono` remains at 0.4.46. [RustSec advisory RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) flags the crate as unmaintained across all versions.
+
 ## [2.2.0] - 2026-12-20
 
 ### Added

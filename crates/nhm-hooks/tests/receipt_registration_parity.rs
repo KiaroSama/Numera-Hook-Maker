@@ -19,7 +19,7 @@ fn payload(root: &std::ffi::OsStr, session: &str) -> Value {
         "turn_id": "turn1",
         "hook_event_name": "UserPromptSubmit",
         "prompt": "Inspect the current task",
-        "last_assistant_message": "DONE: implemented and checked\nREMAINING: none"
+        "last_assistant_message": "**DONE: implemented and checked**\n\n\n**REMAINING: none**"
     });
     register_user_task_boundary(&mut payload);
     payload["hook_event_name"] = json!("Stop");

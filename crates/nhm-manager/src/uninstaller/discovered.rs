@@ -201,6 +201,7 @@ pub fn uninstall_discovered_with_preview(
     }
 
     with_install_registry_lock(tool_root, || {
+        crate::registry::storage::restore_registry_journal(tool_root)?;
         let mut full = super::checked_registry(tool_root, record_id)?;
         if !full
             .installs

@@ -9,8 +9,6 @@ fn main() {
         res.set("ProductName", "Numera Hook Maker");
         res.set("FileDescription", "Numera Hook Maker");
         res.set("CompanyName", "KiaroSama");
-        res.set("FileVersion", "2.2.0.0");
-        res.set("ProductVersion", "2.2.0.0");
         res.set("OriginalFilename", "Numera Hook Maker.exe");
         res.set("InternalName", "numera-hook-maker");
         res.set("LegalCopyright", "KiaroSama");

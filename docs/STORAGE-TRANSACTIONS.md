@@ -2,11 +2,32 @@
 
 ## Registry
 
-Batch save and snapshot reads use the same reentrant process/file lock as per-record updates. A batch first copies and verifies the previous committed snapshot, then publishes `install-registry.transaction.json` outside the live record directory. Only after the complete intended file set, digests and metadata are verified does activation remove that marker. Readers of an incomplete transaction use the verified previous snapshot, never a mixture of rewritten and surviving files.
+Each registration lives in `state/install-registry.d/<id>.json`. A normal
+lookup checks the record ID against the filename. If the directory does not
+exist, the reader can still use the legacy `state/install-registry.json`.
+Batch updates leave unchanged records in place.
 
-Recovery verifies that snapshot and restores it; the failed live generation is preserved separately for inspection. An unfinished delete-all batch does not become complete merely because its expected set is empty. Future schema metadata is never downgraded. A legacy incomplete marker without a committed rollback snapshot is reported as unavailable instead of promoting arbitrary surviving records. Do not manually delete that marker to make an integrity error disappear.
+Before changing a batch, the writer validates the proposed IDs and the
+registry version. It saves `state/install-registry.transaction.json` with the
+old and intended file digests. Only changed or deleted files need their old
+contents stored in that journal. This keeps an update to a few hooks from
+copying thousands of unrelated records.
 
-The O(1) normal single-record path remains: the full backup cost belongs to batch transactions, not each install. Supported metadata and record identity validation remain prerequisites for mutation. The extra journal stores existing metadata, not prompt contents, hook inputs or credentials.
+While the journal exists, readers reconstruct the last committed state.
+The writer removes the journal only after verifying the intended file set,
+contents and metadata. If an update stops early, recovery checks the previous
+state before restoring it. The program can also read the older PowerShell
+journal with a separate backup directory.
+
+**If recovery fails**, keep the journal and the registry together. Preserve
+any `install-registry-backup-*.d` and `install-registry-failed-*.d`
+directories. Check the reported file or schema problem before retrying.
+Do not delete a marker to force an update. A future schema, an unverifiable
+backup or a legacy `_writing.json` without a verified snapshot requires review.
+
+The journal protects the registry. Client settings, Git hooks and bridge
+files can already have changed when a later step fails. Inspect the component
+results and run a scoped comparison before repeating the operation.
 
 ## Sync review state
 
@@ -16,6 +37,8 @@ Acknowledgement verifies that the command binds the listed batch to a fresh sour
 
 ## Regression evidence
 
-`storage-integrity-regressions.yml` runs both native Windows hosts. `Test-StorageIntegrity.ps1` covers partial-batch recovery, delete-all interruption, future-schema refusal, and path confinement. `Test-PackagePublication.ps1` holds a real file lock to check that a failed state write preserves the original bytes. The engine suite tests exact source paths, stale acknowledgement, junction refusal and untouched legacy inboxes.
-
-The ordinary full CI is still required. A dedicated regression artifact reports its exact tested revision and actual per-case outcomes. A failure, timeout or absent required artifact is never counted as a pass. Review and merge belong to the requester; this audit does not merge or close PRs.
+The [CI workflow](../.github/workflows/ci.yml) runs the Rust workspace tests
+on Windows and Linux. The [registry tests](../crates/nhm-manager/tests/coverage_cases/registry_storage.rs)
+cover legacy migration, identity checks and preservation of unchanged files.
+The [CLI tests](../crates/nhm-cli/tests/cases/manager_install_registry.rs)
+exercise installation and recovery with temporary projects.

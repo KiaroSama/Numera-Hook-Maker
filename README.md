@@ -8,7 +8,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Hook-Maker/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/KiaroSama/bb7ed37c2b10e456d74adf58f6bc934a/raw/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
-[![Gitleaks](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
+[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Hook-Maker/gitleaks.yml?branch=main&event=push&label=Gitleaks&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
 [![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![Latest signed release](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
@@ -42,7 +42,7 @@ Or run the thin launcher from the folder root:
 Both launchers check for `bin/Numera Hook Maker(.exe)` and forward straight to it (`wizard` when invoked with no arguments, or any CLI subcommand).
 
 1. Choose `1` (**Create or install a hook**), then `1` (**Install an existing hook**).
-2. Pick a single hook, `2` for a sync group, or `1` for the sync group plus all built-in hooks. Ranges and lists such as `3-8,20` work too.
+2. Pick a single hook, `2` for a sync group, or `1` for the sync group plus all built-in hooks. Ranges and lists such as `3-8,20` work too. For multiple hooks, check the count and names. Press `Enter` to use each hook’s recommended events and choose clients and projects once. Choose `2` to configure each hook separately.
 3. Pick target clients from the standalone 4-client selector: `1. All` (default), `2. Claude`, `3. Codex`, `4. Antigravity`, or `5. OpenCode` (comma lists and ranges such as `2,4` or `3-5` work too). Enter `0` (`back=0`) at any wizard step to go back strictly one step. When a project has Claude hooks active, Numera Hook Maker automatically adds the upstream Antigravity (`.agents/hooks.json`) and OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) bridges so all four clients share the same hook rules with zero double runs.
 4. Restart the client. In Codex, approve the registered command in `/hooks` before first use.
 

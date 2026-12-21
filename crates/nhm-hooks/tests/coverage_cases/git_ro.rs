@@ -1,6 +1,25 @@
 use super::*;
 use std::process::Command;
 
+#[test]
+fn symbolic_refs_stay_below_refs_and_terminate() {
+    let temp = tempfile::tempdir().unwrap();
+    let git = temp.path().join(".git");
+    fs::create_dir_all(git.join("refs/heads")).unwrap();
+    fs::write(git.join("HEAD"), "ref: refs/heads/first").unwrap();
+    let dirs = resolve_git_dirs(temp.path()).unwrap();
+    let first = git.join("refs/heads/first");
+    let oid = "a".repeat(40);
+    fs::write(git.join("other"), &oid).unwrap();
+    fs::write(&first, "ref: refs/../other").unwrap();
+    assert_eq!(rev_parse_head(&dirs), None);
+    fs::write(&first, "ref: refs/heads/first").unwrap();
+    assert_eq!(rev_parse_head(&dirs), None);
+    fs::write(&first, "ref: refs/heads/second").unwrap();
+    fs::write(git.join("refs/heads/second"), &oid).unwrap();
+    assert_eq!(rev_parse_head(&dirs), Some(oid));
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .current_dir(root)

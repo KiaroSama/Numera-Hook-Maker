@@ -9,24 +9,20 @@ use crate::registry::validate::validate_managed_record;
 use chrono::Utc;
 use fs2::FileExt;
 use nhm_core::hash::short_hash;
-use nhm_core::json_io::write_json_file_atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod journal;
+
 pub const REGISTRY_DIR_NAME: &str = "install-registry.d";
 pub const REGISTRY_META_NAME: &str = "_meta.json";
 pub const REGISTRY_WRITING_MARKER_NAME: &str = "_writing.json";
 pub const REGISTRY_TX_NAME: &str = "install-registry.transaction.json";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RegistryMeta {
-    version: u32,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,14 +114,39 @@ pub fn record_path(tool_root: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(get_install_registry_dir(tool_root).join(format!("{id}.json")))
 }
 
+thread_local! {
+    static HELD_REGISTRIES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+struct HeldRegistry;
+
+impl Drop for HeldRegistry {
+    fn drop(&mut self) {
+        HELD_REGISTRIES.with(|held| {
+            held.borrow_mut().pop();
+        });
+    }
+}
+
 /// Acquires an exclusive advisory lock file for the install registry and runs `f`.
 pub fn with_install_registry_lock<T, F>(tool_root: &Path, f: F) -> Result<T, String>
 where
     F: FnOnce() -> Result<T, String>,
 {
     let state_dir = get_install_state_dir(tool_root);
+    let key = std::path::absolute(&state_dir)
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(windows)]
+    let key = key.to_ascii_lowercase();
+    if HELD_REGISTRIES.with(|held| held.borrow().contains(&key)) {
+        return f();
+    }
+    journal::check_paths(tool_root)?;
     fs::create_dir_all(&state_dir).map_err(|e| e.to_string())?;
     let lock_path = state_dir.join("install-registry.lock");
+    journal::existing(&lock_path, false)?;
     let file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -134,7 +155,10 @@ where
         .open(&lock_path)
         .map_err(|e| e.to_string())?;
     file.lock_exclusive().map_err(|e| e.to_string())?;
+    HELD_REGISTRIES.with(|held| held.borrow_mut().push(key));
+    let held = HeldRegistry;
     let res = f();
+    drop(held);
     let _ = file.unlock();
     res
 }
@@ -167,11 +191,13 @@ pub(crate) fn guard_install(tool_root: &Path) -> Result<File, String> {
 }
 
 fn lifecycle_file(tool_root: &Path) -> Result<File, String> {
+    journal::check_paths(tool_root)?;
     let dir = trim_trailing_dir_sep(&get_install_state_dir(tool_root).to_string_lossy());
     let key = short_hash(&dir.to_ascii_lowercase());
     let state_dir = get_install_state_dir(tool_root);
     fs::create_dir_all(&state_dir).map_err(|e| e.to_string())?;
     let path = state_dir.join(format!("lifecycle-{key}.lock"));
+    journal::existing(&path, false)?;
     let file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -182,177 +208,7 @@ fn lifecycle_file(tool_root: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn read_directory_registry(tool_root: &Path) -> InstallRegistryLoadState {
-    let dir = get_install_registry_dir(tool_root);
-    let tx_path = get_install_state_dir(tool_root).join(REGISTRY_TX_NAME);
-    if tx_path.is_file() {
-        return InstallRegistryLoadState {
-            state: RegistryStateKind::Corrupt,
-            registry: InstallRegistry::default(),
-            warning: "Interrupted registry transaction journal found.".to_owned(),
-            corrupt_ids: Vec::new(),
-        };
-    }
-    if dir.join(REGISTRY_WRITING_MARKER_NAME).is_file() {
-        return InstallRegistryLoadState {
-            state: RegistryStateKind::Corrupt,
-            registry: InstallRegistry::default(),
-            warning: "Interrupted registry generation marker found.".to_owned(),
-            corrupt_ids: Vec::new(),
-        };
-    }
-
-    let mut version = INSTALL_REGISTRY_SCHEMA_VERSION;
-    let meta_path = dir.join(REGISTRY_META_NAME);
-    if meta_path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&meta_path)
-            && let Ok(meta) =
-                serde_json::from_str::<RegistryMeta>(raw.trim_start_matches('\u{feff}'))
-        {
-            if meta.version > INSTALL_REGISTRY_SCHEMA_VERSION {
-                return InstallRegistryLoadState {
-                    state: RegistryStateKind::Corrupt,
-                    registry: InstallRegistry::default(),
-                    warning: format!(
-                        "Unsupported registry version {} (max {})",
-                        meta.version, INSTALL_REGISTRY_SCHEMA_VERSION
-                    ),
-                    corrupt_ids: Vec::new(),
-                };
-            }
-            version = meta.version;
-        } else {
-            return InstallRegistryLoadState {
-                state: RegistryStateKind::Corrupt,
-                registry: InstallRegistry::default(),
-                warning: "Malformed _meta.json in install-registry.d.".to_owned(),
-                corrupt_ids: Vec::new(),
-            };
-        }
-    }
-
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return InstallRegistryLoadState {
-            state: RegistryStateKind::Missing,
-            registry: InstallRegistry::default(),
-            warning: String::new(),
-            corrupt_ids: Vec::new(),
-        };
-    };
-
-    let mut names: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    !n.eq_ignore_ascii_case(REGISTRY_META_NAME)
-                        && !n.eq_ignore_ascii_case(REGISTRY_WRITING_MARKER_NAME)
-                })
-        })
-        .collect();
-    names.sort();
-
-    let mut installs = Vec::with_capacity(names.len());
-    let mut corrupt_ids = Vec::new();
-    for path in names {
-        let Ok(raw) = fs::read_to_string(&path) else {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                corrupt_ids.push(stem.to_owned());
-            }
-            continue;
-        };
-        let cleaned = raw.trim_start_matches('\u{feff}');
-        match serde_json::from_str::<Value>(cleaned).and_then(RegistryRecord::from_json_value) {
-            Ok(rec) => installs.push(rec),
-            Err(_) => {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    corrupt_ids.push(stem.to_owned());
-                }
-            }
-        }
-    }
-
-    if !corrupt_ids.is_empty() {
-        return InstallRegistryLoadState {
-            state: RegistryStateKind::Corrupt,
-            registry: InstallRegistry { version, installs },
-            warning: format!("{} corrupt record(s) found.", corrupt_ids.len()),
-            corrupt_ids,
-        };
-    }
-
-    InstallRegistryLoadState {
-        state: RegistryStateKind::Ok,
-        registry: InstallRegistry { version, installs },
-        warning: String::new(),
-        corrupt_ids: Vec::new(),
-    }
-}
-
-fn read_legacy_single_file(path: &Path) -> InstallRegistryLoadState {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return InstallRegistryLoadState {
-            state: RegistryStateKind::Corrupt,
-            registry: InstallRegistry::default(),
-            warning: "Unable to read legacy install-registry.json.".to_owned(),
-            corrupt_ids: Vec::new(),
-        };
-    };
-    let cleaned = raw.trim_start_matches('\u{feff}');
-    let Ok(val) = serde_json::from_str::<Value>(cleaned) else {
-        return InstallRegistryLoadState {
-            state: RegistryStateKind::Corrupt,
-            registry: InstallRegistry::default(),
-            warning: "Malformed JSON in install-registry.json.".to_owned(),
-            corrupt_ids: Vec::new(),
-        };
-    };
-    let version = val
-        .get("version")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(u64::from(INSTALL_REGISTRY_SCHEMA_VERSION)) as u32;
-    let Some(arr) = val.get("installs").and_then(|v| v.as_array()) else {
-        return InstallRegistryLoadState {
-            state: RegistryStateKind::Corrupt,
-            registry: InstallRegistry::default(),
-            warning: "Missing installs array in install-registry.json.".to_owned(),
-            corrupt_ids: Vec::new(),
-        };
-    };
-    let mut installs = Vec::with_capacity(arr.len());
-    for item in arr {
-        match RegistryRecord::from_json_value(item.clone()) {
-            Ok(rec) => installs.push(rec),
-            Err(_) => {
-                return InstallRegistryLoadState {
-                    state: RegistryStateKind::Corrupt,
-                    registry: InstallRegistry::default(),
-                    warning: "Corrupt record in legacy install-registry.json.".to_owned(),
-                    corrupt_ids: Vec::new(),
-                };
-            }
-        }
-    }
-    InstallRegistryLoadState {
-        state: RegistryStateKind::Ok,
-        registry: InstallRegistry { version, installs },
-        warning: String::new(),
-        corrupt_ids: Vec::new(),
-    }
-}
-
-pub fn read_install_registry_state(tool_root: &Path) -> InstallRegistryLoadState {
-    let dir = get_install_registry_dir(tool_root);
-    if dir.is_dir() {
-        return read_directory_registry(tool_root);
-    }
-    let single = get_install_registry_path(tool_root);
-    if single.is_file() {
-        return read_legacy_single_file(&single);
-    }
+fn missing_state() -> InstallRegistryLoadState {
     InstallRegistryLoadState {
         state: RegistryStateKind::Missing,
         registry: InstallRegistry::default(),
@@ -361,26 +217,236 @@ pub fn read_install_registry_state(tool_root: &Path) -> InstallRegistryLoadState
     }
 }
 
+fn corrupt_state(warning: String) -> InstallRegistryLoadState {
+    InstallRegistryLoadState {
+        state: RegistryStateKind::Corrupt,
+        warning,
+        ..missing_state()
+    }
+}
+
+fn read_directory_registry(tool_root: &Path) -> InstallRegistryLoadState {
+    let dir = get_install_registry_dir(tool_root);
+    let entries =
+        match fs::read_dir(&dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+            Ok(entries) => entries,
+            Err(e) => return corrupt_state(format!("Cannot read registry directory: {e}")),
+        };
+    let mut names: Vec<_> = entries
+        .into_iter()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    names.sort();
+    let mut registry = InstallRegistry::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut corrupt_ids = Vec::new();
+    for path in names {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return corrupt_state("Registry contains a non-UTF8 filename.".to_owned());
+        };
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return corrupt_state(format!("Duplicate registry file identity: {name}"));
+        }
+        let raw = journal::existing(&path, false).and_then(|exists| {
+            if !exists {
+                return Err("Registry file disappeared.".to_owned());
+            }
+            fs::read_to_string(&path).map_err(|e| e.to_string())
+        });
+        if name.eq_ignore_ascii_case(REGISTRY_META_NAME) {
+            match raw.and_then(|raw| journal::meta_version(&raw)) {
+                Ok(version) => registry.version = version,
+                Err(e) => return corrupt_state(e),
+            }
+        } else {
+            match raw.and_then(|raw| journal::parse_record(name, &raw)) {
+                Ok(record) => registry.installs.push(record),
+                Err(_) => {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        corrupt_ids.push(stem.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    InstallRegistryLoadState {
+        state: if corrupt_ids.is_empty() {
+            RegistryStateKind::Ok
+        } else {
+            RegistryStateKind::Corrupt
+        },
+        registry,
+        warning: if corrupt_ids.is_empty() {
+            String::new()
+        } else {
+            format!("{} corrupt record(s) found.", corrupt_ids.len())
+        },
+        corrupt_ids,
+    }
+}
+
+fn read_legacy_single_file(path: &Path) -> InstallRegistryLoadState {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return corrupt_state("Unable to read legacy install-registry.json.".to_owned());
+    };
+    let cleaned = raw.trim_start_matches('\u{feff}');
+    let Ok(value) = serde_json::from_str::<Value>(cleaned) else {
+        return corrupt_state("Malformed JSON in install-registry.json.".to_owned());
+    };
+    let version = match journal::meta_version(cleaned) {
+        Ok(version) => version,
+        Err(e) => return corrupt_state(e),
+    };
+    let Some(arr) = value.get("installs").and_then(Value::as_array) else {
+        return corrupt_state("Missing installs array in install-registry.json.".to_owned());
+    };
+    let mut installs = Vec::with_capacity(arr.len());
+    let mut seen = std::collections::HashSet::new();
+    for item in arr {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            return corrupt_state("Corrupt record in legacy install-registry.json.".to_owned());
+        };
+        if !is_record_id_safe(id)
+            || !seen.insert(id.to_ascii_lowercase())
+            || item
+                .get("friendlyName")
+                .and_then(Value::as_str)
+                .is_none_or(|name| name.trim().is_empty())
+        {
+            return corrupt_state(
+                "Corrupt record identity in legacy install-registry.json.".to_owned(),
+            );
+        }
+        match RegistryRecord::from_json_value(item.clone()) {
+            Ok(record) => installs.push(record),
+            Err(_) => {
+                return corrupt_state("Corrupt record in legacy install-registry.json.".to_owned());
+            }
+        }
+    }
+    InstallRegistryLoadState {
+        state: RegistryStateKind::Ok,
+        registry: InstallRegistry { version, installs },
+        warning: String::new(),
+        corrupt_ids: Vec::new(),
+    }
+}
+
+fn registry_exists(tool_root: &Path) -> Result<bool, String> {
+    journal::check_paths(tool_root)?;
+    Ok(
+        journal::existing(&get_install_registry_dir(tool_root), true)?
+            || journal::existing(&get_install_registry_path(tool_root), false)?
+            || journal::interrupted(tool_root)?,
+    )
+}
+
+fn read_install_registry_state_unlocked(
+    tool_root: &Path,
+) -> Result<InstallRegistryLoadState, String> {
+    if journal::interrupted(tool_root)? {
+        return journal::previous(tool_root);
+    }
+    if journal::existing(&get_install_registry_dir(tool_root), true)? {
+        return Ok(read_directory_registry(tool_root));
+    }
+    let single = get_install_registry_path(tool_root);
+    if journal::existing(&single, false)? {
+        return Ok(read_legacy_single_file(&single));
+    }
+    Ok(missing_state())
+}
+
+pub fn read_install_registry_state(tool_root: &Path) -> InstallRegistryLoadState {
+    let state = registry_exists(tool_root).and_then(|exists| {
+        if exists {
+            with_install_registry_lock(tool_root, || {
+                read_install_registry_state_unlocked(tool_root)
+            })
+        } else {
+            Ok(missing_state())
+        }
+    });
+    state.unwrap_or_else(corrupt_state)
+}
+
 pub fn read_install_registry(tool_root: &Path) -> InstallRegistry {
     read_install_registry_state(tool_root).registry
 }
 
-pub fn get_install_record_by_id(tool_root: &Path, id: &str) -> Option<InstallRecord> {
-    if let Ok(path) = record_path(tool_root, id)
-        && path.is_file()
-        && let Ok(raw) = fs::read_to_string(&path)
-        && let Ok(val) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
-        && let Ok(RegistryRecord::Managed(rec)) = RegistryRecord::from_json_value(val)
-    {
-        return Some(rec);
+fn find_record_file(tool_root: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    let path = record_path(tool_root, id)?;
+    if journal::existing(&path, false)? {
+        return Ok(Some(path));
     }
-    read_install_registry(tool_root)
-        .installs
-        .into_iter()
-        .find_map(|r| match r {
+    #[cfg(not(windows))]
+    {
+        // Keep the earlier name-only lookup for legacy mixed-case extensions.
+        let mut matching = Vec::new();
+        for entry in fs::read_dir(get_install_registry_dir(tool_root)).map_err(|e| e.to_string())? {
+            let candidate = entry.map_err(|e| e.to_string())?.path();
+            if candidate
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem.eq_ignore_ascii_case(id))
+                && candidate
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                && journal::existing(&candidate, false)?
+            {
+                matching.push(candidate);
+            }
+        }
+        if matching.len() > 1 {
+            return Err(format!("Duplicate registry files for record {id}."));
+        }
+        Ok(matching.pop())
+    }
+    #[cfg(windows)]
+    Ok(None)
+}
+
+fn read_managed_file(path: &Path, id: &str) -> Result<InstallRecord, String> {
+    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid registry filename.")?;
+    match journal::parse_record(name, &raw)? {
+        RegistryRecord::Managed(record) if record.id == id => Ok(record),
+        _ => Err(format!("Registry record identity does not match {id}.")),
+    }
+}
+
+pub fn get_install_record_by_id(tool_root: &Path, id: &str) -> Option<InstallRecord> {
+    if !is_record_id_safe(id) || !registry_exists(tool_root).ok()? {
+        return None;
+    }
+    with_install_registry_lock(tool_root, || {
+        if !journal::interrupted(tool_root)?
+            && journal::existing(&get_install_registry_dir(tool_root), true)?
+        {
+            journal::assert_live_meta(tool_root)?;
+            return find_record_file(tool_root, id)?
+                .map(|p| read_managed_file(&p, id))
+                .transpose();
+        }
+        // Only legacy registries and interrupted transactions require a full snapshot lookup.
+        let state = read_install_registry_state_unlocked(tool_root)?;
+        if state.state == RegistryStateKind::Corrupt {
+            return Err(state.warning);
+        }
+        Ok(state.registry.installs.into_iter().find_map(|r| match r {
             RegistryRecord::Managed(m) if m.id == id => Some(m),
             _ => None,
-        })
+        }))
+    })
+    .ok()
+    .flatten()
 }
 
 pub fn save_install_registry(tool_root: &Path, registry: &InstallRegistry) -> Result<(), String> {
@@ -389,50 +455,22 @@ pub fn save_install_registry(tool_root: &Path, registry: &InstallRegistry) -> Re
     })
 }
 
+fn write_registry_json_if_changed(path: &Path, value: Value) -> Result<(), String> {
+    let expected = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    if journal::existing(path, false)?
+        && fs::metadata(path).is_ok_and(|m| m.len() == expected.len() as u64)
+        && fs::read(path).is_ok_and(|existing| existing == expected.as_bytes())
+    {
+        return Ok(());
+    }
+    journal::atomic_text(path, &expected)
+}
+
 pub fn save_install_registry_unlocked(
     tool_root: &Path,
     registry: &InstallRegistry,
 ) -> Result<(), String> {
-    let dir = get_install_registry_dir(tool_root);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let meta = json!({ "version": INSTALL_REGISTRY_SCHEMA_VERSION });
-    write_json_file_atomic(
-        meta,
-        dir.join(REGISTRY_META_NAME).to_string_lossy().into_owned(),
-    )?;
-
-    let mut written = std::collections::HashSet::new();
-    for rec in &registry.installs {
-        let id = rec.id();
-        let path = record_path(tool_root, id)?;
-        let val = serde_json::to_value(rec).map_err(|e| e.to_string())?;
-        write_json_file_atomic(val, path.to_string_lossy().into_owned())?;
-        if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-            written.insert(name.to_ascii_lowercase());
-        }
-    }
-
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if name.eq_ignore_ascii_case(REGISTRY_META_NAME)
-                || name.eq_ignore_ascii_case(REGISTRY_WRITING_MARKER_NAME)
-            {
-                continue;
-            }
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                && !written.contains(&name.to_ascii_lowercase())
-            {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-    Ok(())
+    journal::save(tool_root, registry)
 }
 
 /// Atomically upserts one managed record without re-serializing unrelated record files.
@@ -447,10 +485,19 @@ pub fn update_install_registry(tool_root: &Path, record: InstallRecord) -> Regis
     }
 
     let res = with_install_registry_lock(tool_root, || {
+        let target = record_path(tool_root, &record.id)?;
+        journal::restore(tool_root)?;
         let dir = get_install_registry_dir(tool_root);
         let single = get_install_registry_path(tool_root);
-        if !dir.is_dir() && single.is_file() {
-            let mut full = read_legacy_single_file(&single).registry;
+        if !journal::existing(&dir, true)? && journal::existing(&single, false)? {
+            let state = read_legacy_single_file(&single);
+            if state.state != RegistryStateKind::Ok {
+                return Err(state.warning);
+            }
+            let mut full = state.registry;
+            for existing in &full.installs {
+                journal::validate_record_version(existing)?;
+            }
             full.upsert_managed(record);
             save_install_registry_unlocked(tool_root, &full)?;
             return Ok(RegistryUpdateOutcome {
@@ -460,24 +507,29 @@ pub fn update_install_registry(tool_root: &Path, record: InstallRecord) -> Regis
             });
         }
 
+        let has_meta = journal::assert_live_meta(tool_root)?;
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let meta_path = dir.join(REGISTRY_META_NAME);
-        if !meta_path.is_file() {
-            write_json_file_atomic(
-                json!({ "version": INSTALL_REGISTRY_SCHEMA_VERSION }),
-                meta_path.to_string_lossy().into_owned(),
-            )?;
-        }
-
-        let target = record_path(tool_root, &record.id)?;
         let mut mini = InstallRegistry::default();
-        if let Some(existing) = get_install_record_by_id(tool_root, &record.id) {
-            mini.installs.push(RegistryRecord::Managed(existing));
+        let target = if let Some(existing) = find_record_file(tool_root, &record.id)? {
+            let existing_record =
+                RegistryRecord::Managed(read_managed_file(&existing, &record.id)?);
+            journal::validate_record_version(&existing_record)?;
+            mini.installs.push(existing_record);
+            existing
+        } else {
+            target
+        };
+        let meta_path = dir.join(REGISTRY_META_NAME);
+        if !has_meta {
+            write_registry_json_if_changed(
+                &meta_path,
+                json!({ "version": INSTALL_REGISTRY_SCHEMA_VERSION }),
+            )?;
         }
         mini.upsert_managed(record);
         if let Some(updated) = mini.installs.first() {
             let val = serde_json::to_value(updated).map_err(|e| e.to_string())?;
-            write_json_file_atomic(val, target.to_string_lossy().into_owned())?;
+            write_registry_json_if_changed(&target, val)?;
         }
         Ok(RegistryUpdateOutcome {
             ok: true,
@@ -497,8 +549,12 @@ pub fn update_install_registry(tool_root: &Path, record: InstallRecord) -> Regis
 }
 
 pub fn move_corrupt_record(tool_root: &Path, id: &str) -> Result<String, String> {
+    journal::check_paths(tool_root)?;
+    if journal::interrupted(tool_root)? {
+        return Err("Recover the registry transaction before quarantining records.".to_owned());
+    }
     let path = record_path(tool_root, id)?;
-    if !path.is_file() {
+    if !journal::existing(&path, false)? {
         return Ok(String::new());
     }
     let stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
@@ -511,6 +567,10 @@ pub fn move_corrupt_record(tool_root: &Path, id: &str) -> Result<String, String>
 }
 
 pub fn move_corrupt_registry(tool_root: &Path) -> Result<String, String> {
+    journal::check_paths(tool_root)?;
+    if journal::interrupted(tool_root)? {
+        return Err("Recover the registry transaction before quarantining its files.".to_owned());
+    }
     let dir = get_install_registry_dir(tool_root);
     let stamp = Utc::now().format("%Y%m%d%H%M%S").to_string();
     if dir.is_dir() {
@@ -535,49 +595,18 @@ pub fn move_corrupt_registry(tool_root: &Path) -> Result<String, String> {
 
 pub fn complete_registry_generation(tool_root: &Path) -> Result<(), String> {
     with_install_registry_lock(tool_root, || {
-        let dir = get_install_registry_dir(tool_root);
-        let marker = dir.join(REGISTRY_WRITING_MARKER_NAME);
-        if marker.is_file() {
-            fs::remove_file(marker).map_err(|e| e.to_string())?;
+        if !journal::interrupted(tool_root)? {
+            return Err("Cannot activate a registry without its transaction journal.".to_owned());
         }
-        let tx = get_install_state_dir(tool_root).join(REGISTRY_TX_NAME);
-        if tx.is_file() {
-            fs::remove_file(tx).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        journal::activate(tool_root)
     })
 }
 
 pub fn restore_registry_journal(tool_root: &Path) -> Result<bool, String> {
-    with_install_registry_lock(tool_root, || {
-        let tx = get_install_state_dir(tool_root).join(REGISTRY_TX_NAME);
-        if !tx.is_file() {
-            return Ok(false);
-        }
-        let raw = fs::read_to_string(&tx).map_err(|e| e.to_string())?;
-        let journal: RegistryTransactionJournal =
-            serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-        let dir = get_install_registry_dir(tool_root);
-        let backup = get_install_state_dir(tool_root)
-            .join(format!("install-registry-backup-{}.d", journal.generation));
-        if dir.is_dir() {
-            let failed = get_install_state_dir(tool_root).join(format!(
-                "install-registry-failed-{}.d",
-                Uuid::new_v4().simple()
-            ));
-            fs::rename(&dir, &failed).map_err(|e| e.to_string())?;
-        }
-        if journal.had_directory {
-            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            for entry in &journal.before_files {
-                fs::copy(backup.join(&entry.name), dir.join(&entry.name))
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        fs::remove_file(&tx).map_err(|e| e.to_string())?;
-        let _ = fs::remove_dir_all(&backup);
-        Ok(true)
-    })
+    if !registry_exists(tool_root)? {
+        return Ok(false);
+    }
+    with_install_registry_lock(tool_root, || journal::restore(tool_root))
 }
 
 pub fn repair_interrupted_generation(tool_root: &Path) -> Result<bool, String> {

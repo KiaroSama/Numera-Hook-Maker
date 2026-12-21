@@ -101,6 +101,7 @@ pub(crate) fn update(
         return Ok(true);
     }
     with_install_registry_lock(tool, || {
+        crate::registry::storage::restore_registry_journal(tool)?;
         let live = read_install_registry_state(tool);
         if live.state != crate::registry::model::RegistryStateKind::Ok
             || !live

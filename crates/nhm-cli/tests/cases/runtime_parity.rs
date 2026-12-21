@@ -195,6 +195,39 @@ fn preview_then_retire_only_the_owned_project_state() {
 }
 
 #[test]
+fn uninstall_recovers_interrupted_registry_only_after_preview() {
+    use nhm_manager::registry::storage::{
+        REGISTRY_META_NAME, REGISTRY_TX_NAME, get_install_registry_dir, get_install_state_dir,
+    };
+    let env = IsolatedEnv::new();
+    let id = install(&env, "project");
+    let state = get_install_state_dir(&env.tool_root);
+    let dir = get_install_registry_dir(&env.tool_root);
+    let marker = state.join(REGISTRY_TX_NAME);
+    let generation = "a".repeat(32);
+    let backup = state.join(format!("install-registry-backup-{generation}.d"));
+    fs::create_dir(&backup).unwrap();
+    let mut before = Vec::new();
+    for name in [REGISTRY_META_NAME.to_owned(), format!("{id}.json")] {
+        let bytes = fs::read(dir.join(&name)).unwrap();
+        fs::write(backup.join(&name), &bytes).unwrap();
+        before.push(json!({"name":name, "sha256":nhm_core::hash::sha256_hex(&bytes)}));
+    }
+    let tx = json!({
+        "schema":1, "generation":generation, "hadDirectory":true,
+        "beforeFiles":before, "expectedFiles":[], "expectedRecords":[]
+    });
+    fs::write(&marker, tx.to_string()).unwrap();
+    let preview = remove(&env, &id, &["--what-if"]);
+    assert_eq!(preview.code, 0, "{}", preview.stderr);
+    assert!(marker.exists());
+    let out = remove(&env, &id, &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(!marker.exists());
+    assert!(read_install_registry(&env.tool_root).installs.is_empty());
+}
+
+#[test]
 fn forget_requires_unreadable_row_and_never_touches_registrations() {
     let env = IsolatedEnv::new();
     let id = install(&env, "project");

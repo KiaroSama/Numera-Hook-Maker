@@ -566,7 +566,7 @@ fn w6_session_summary_persian_cooldown_compact_resume_blocked_and_failure() {
             &[
                 json!({"type":"user","message":{"content":"Update README docs"}}).to_string(),
                 json!({"type":"assistant","message":{"content":[
-                    {"type":"text","text":"DONE: updated docs\nREMAINING: none"}
+                    {"type":"text","text":"**DONE: updated docs**\n\n\n**REMAINING: none**"}
                 ]}})
                 .to_string(),
             ],

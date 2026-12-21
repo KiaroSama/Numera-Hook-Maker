@@ -162,27 +162,30 @@ fn registry_restores_a_saved_generation_and_keeps_failed_bytes_separate() {
         RegistryStateKind::Missing
     );
     assert!(!restore_registry_journal(&env.tool_root).unwrap());
-    let saved = state.join("install-registry-backup-test-generation.d");
+    let generation = "d".repeat(32);
+    let saved = state.join(format!("install-registry-backup-{generation}.d"));
     fs::create_dir_all(&saved).unwrap();
     fs::create_dir_all(&active).unwrap();
     let original = br#"{"version":1}"#;
-    let interrupted = b"{";
+    let interrupted = br#"{"version":2}"#;
     fs::write(saved.join(REGISTRY_META_NAME), original).unwrap();
     fs::write(active.join(REGISTRY_META_NAME), interrupted).unwrap();
     let tx = state.join(REGISTRY_TX_NAME);
     fs::write(
         &tx,
         serde_json::to_vec(&serde_json::json!({
-            "generation":"test-generation", "hadDirectory":true,
-            "beforeFiles":[{"name":REGISTRY_META_NAME,"sha256":""}], "intendedFiles":[]
+            "schema":1, "generation":generation, "hadDirectory":true,
+            "beforeFiles":[{"name":REGISTRY_META_NAME,"sha256":nhm_core::hash::sha256_hex(original)}],
+            "expectedFiles":[], "expectedRecords":[]
         }))
         .unwrap(),
     )
     .unwrap();
 
-    let blocked = read_install_registry_state(&env.tool_root);
-    assert_eq!(blocked.state, RegistryStateKind::Corrupt);
-    assert!(blocked.warning.contains("transaction journal"));
+    let previous = read_install_registry_state(&env.tool_root);
+    assert_eq!(previous.state, RegistryStateKind::Ok);
+    assert_eq!(previous.registry.version, 1);
+    assert!(previous.warning.contains("Previous committed snapshot"));
     assert!(restore_registry_journal(&env.tool_root).unwrap());
     assert_eq!(
         read_install_registry_state(&env.tool_root).state,

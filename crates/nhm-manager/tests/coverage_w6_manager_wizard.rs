@@ -372,7 +372,7 @@ fn wizard_flows_cover_uninstall_discovered_and_custom_hook_menu_branches() {
             Ok(StepOutcome::Done)
         );
         let multi = format!(
-            "1\n3,4\n9\n2\n2\n0\n3\n2\n{proj_s}\ndone\n0\n2\n{proj_s}\ndone\n4\n2\n{proj_s}\ndone\nn\n"
+            "1\n3,4\n9\n3,4\n2\n2\n0\n3\n2\n{proj_s}\ndone\n0\n3,4\n2\n4\n2\n{proj_s}\ndone\n4\n2\n{proj_s}\ndone\nn\n"
         );
         assert_eq!(
             run_menu(multi.as_bytes(), &tool, &cfg),

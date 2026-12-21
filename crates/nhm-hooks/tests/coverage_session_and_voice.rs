@@ -195,16 +195,16 @@ fn session_summary_text_handles_edge_cases_and_bilingual_labels() {
     assert!(!test_generation_summary_text("DONE: only done"));
     assert!(!test_generation_summary_text("DONE: ...\nREMAINING: none"));
     assert!(!test_generation_summary_text(
-        "DONE: fixed; REMAINING: none\nREMAINING: still open"
+        "**DONE: fixed; REMAINING: none**\n\n\n**REMAINING: still open**"
     ));
     assert!(test_generation_summary_text(
-        "DONE: updated parser\nREMAINING: verify Linux CI"
+        "**DONE: updated parser**\n\n\n**REMAINING: verify Linux CI**"
     ));
     assert!(test_generation_summary_text(
-        "چی شد: مشکل برطرف شد\nچی موند: بررسی نهایی"
+        "**چی شد: مشکل برطرف شد**\n\n\n**چی موند: بررسی نهایی**"
     ));
     assert!(test_generation_summary_text(
-        "```rust\nDONE: ignored\n```\nDONE: real change\nREMAINING: none"
+        "```rust\n**DONE: ignored**\n```\n\n**DONE: real change**\n\n\n**REMAINING: none**"
     ));
 }
 

@@ -8,7 +8,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Hook-Maker/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/KiaroSama/bb7ed37c2b10e456d74adf58f6bc934a/raw/coverage.json&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/coverage.yml)
-[![Gitleaks](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
+[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Hook-Maker/gitleaks.yml?branch=main&event=push&label=Gitleaks&style=flat-square)](https://github.com/KiaroSama/Numera-Hook-Maker/actions/workflows/gitleaks.yml)
 [![مجوز اختصاصی نرم‌افزار](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![آخرین تگ Git](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![آخرین نسخه امضاشده](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
@@ -42,7 +42,7 @@
 ‏⁧این دو لانچر منطق مستقلی ندارند؛ فقط وجود باینری را بررسی می‌کنند و بدون آرگومان منوی اصلی (`wizard`) را با همان گزینه‌های قبلی باز می‌کنند یا هر زیرفرمانی را مستقیم به باینری می‌سپارند.⁩
 
 1. ‏⁧گزینهٔ `1` را برای ساخت یا نصب هوک و بعد `1` را برای «نصب هوک موجود» بزنید.⁩
-2. ‏⁧می‌توانید یک هوک، گزینهٔ `2` برای گروه همگام‌سازی یا گزینهٔ `1` برای نصب گروه و همهٔ ۳۱ هوک را انتخاب کنید؛ انتخاب با فهرست و بازه مانند `3-8,20` هم پشتیبانی می‌شود.⁩
+2. ‏⁧می‌توانید یک هوک، گزینهٔ `2` برای گروه همگام‌سازی یا گزینهٔ `1` برای نصب گروه و همهٔ ۳۱ هوک را انتخاب کنید؛ انتخاب با فهرست و بازه مانند `3-8,20` هم پشتیبانی می‌شود. اگر چند هوک انتخاب کنید، نام و تعدادشان را می‌بینید. برای استفاده از رویدادهای پیشنهادی هر هوک و انتخاب یک‌بارهٔ کلاینت‌ها و پروژه‌ها، `Enter` بزنید. برای تنظیم جداگانهٔ هر هوک، `2` را بزنید.⁩
 3. ‏⁧کلاینت‌های هدف را از فهرست مستقل چهار کلاینت انتخاب کنید: `1. All` (پیش‌فرض)، `2. Claude`، `3. Codex`، `4. Antigravity` یا `5. OpenCode` (انتخاب چندتایی با `,` و بازه با `-` مانند `2,4` یا `3-5` هم کار می‌کند). در هر گام ویزارد، وارد کردن `0` (`back=0`) دقیقاً یک مرحله به عقب برمی‌گردد. اگر هوک Claude روی پروژه‌ای نصب شود، پل‌های Antigravity (`.agents/hooks.json`) و OpenCode (`.opencode/plugins/numera-hook-maker-bridge/`) نیز خودکار ساخته می‌شوند.⁩
 4. ‏⁧کلاینت را ببندید و دوباره باز کنید؛ در Codex با دستور `/hooks` فرمان ثبت‌شده را تایید کنید.⁩
 

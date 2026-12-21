@@ -15,10 +15,10 @@ use tempfile::tempdir;
 #[test]
 fn v110_session_summary_requires_two_separate_lines() {
     assert!(test_generation_summary_text(
-        "DONE: updated hooks\nREMAINING: none"
+        "**DONE: updated hooks**\n\n\n**REMAINING: none**"
     ));
     assert!(test_generation_summary_text(
-        "\u{200f}\u{2067}DONE: انجام شد\u{2069}\n\u{200f}\u{2067}REMAINING: موردی نیست\u{2069}"
+        "\u{200f}\u{2067}**انجام شد: انجام شد**\u{2069}\n\n\n\u{200f}\u{2067}**باقی‌مانده: موردی نیست**\u{2069}"
     ));
     for inline in [
         "DONE: updated hooks | REMAINING: none",
@@ -47,11 +47,15 @@ fn v110_session_summary_requires_two_separate_lines() {
     let out = session_summary_check::execute(&inp, Some(ClientId::Claude));
     if out.kind == HookResultKind::Context {
         assert!(
-            out.message.contains("two separate lines"),
+            out.message.contains("plain Markdown paragraphs"),
             "{}",
             out.message
         );
-        assert!(out.message.contains("never combined"), "{}", out.message);
+        assert!(
+            out.message.contains("2 full blank lines"),
+            "{}",
+            out.message
+        );
     }
 }
 
@@ -88,7 +92,7 @@ fn v110_github_baseline_badges_and_workflow_linters() {
     .unwrap();
     fs::write(
         badge_dir.join("coverage.svg"),
-        "<svg><text>coverage</text><text>85.67%</text></svg>",
+        "<svg><rect fill=\"#16a34a\"/><text>coverage</text><text>85.67%</text></svg>",
     )
     .unwrap();
     fs::write(

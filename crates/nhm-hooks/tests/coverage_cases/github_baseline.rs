@@ -2,8 +2,8 @@ use std::{collections::HashSet, fs, path::Path};
 
 use super::{
     badges::get_readme_badge_state, collect_workflow_files, find_dependabot_path,
-    get_github_about_gap, inspect_structure, is_git_work_tree, parse_dependabot_coverage,
-    release_matrix::get_release_matrix_note,
+    get_github_about_gap, get_github_repo_metadata, inspect_structure, is_git_work_tree,
+    parse_dependabot_coverage, raw_coverage_endpoint_gap, release_matrix::get_release_matrix_note,
 };
 
 fn put(root: &Path, file: &str, data: impl AsRef<[u8]>) {
@@ -191,6 +191,7 @@ fn readme_badge_note_covers_missing_unreadable_counts_and_formatting_rules() {
         donate_badge: false,
         donate_section: false,
         format: vec!["Badge #2 missing".to_owned()],
+        ..Default::default()
     });
     for needle in [
         "Title badges: 3 < 12",
@@ -210,6 +211,7 @@ fn readme_badge_note_covers_missing_unreadable_counts_and_formatting_rules() {
         donate_badge: true,
         donate_section: true,
         format: Vec::new(),
+        ..Default::default()
     });
     assert!(too_many.contains("Title badges: 17 > 16"));
     assert!(!too_many.contains("Missing ## Donate"));
@@ -252,6 +254,7 @@ fn readme_badge_format_checks_live_endpoints_colours_ordering_and_self_links() {
             "[![Cov](https://img.shields.io/endpoint?url=https://example.invalid/cov.json&style=flat-square&color=22c55e)](https://github.com/o/r/actions/workflows/coverage.yml)\n",
             "[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n",
             "[![Custom](https://img.shields.io/badge/Custom-value-abc123?style=plastic)](https://example.invalid)\n",
+            "[![Another](https://img.shields.io/badge/Another-value-abc123)](#top)\n",
             "[![NoHex](https://img.shields.io/badge/NoHex-green)](https://img.shields.io/badge/NoHex-green)\n",
             "<img src=\"https://badgen.net/badge/icon/demo?icon=github\" />\n",
             "\n</div>\n",
@@ -262,7 +265,7 @@ fn readme_badge_format_checks_live_endpoints_colours_ordering_and_self_links() {
         "Badge #1 must be live linked CI status",
         "donations badge not last",
         "not plain flat-square",
-        "shared colour(s) 22c55e",
+        "shared colour(s) abc123",
         "linking to the image",
     ] {
         assert!(issues.contains(needle), "{needle}: {issues}");
@@ -336,7 +339,7 @@ fn dependabot_parser_handles_missing_directory_and_non_v2_and_bad_repo_slug() {
     assert!(!malformed);
     assert!(covered.contains("github-actions|/"));
 
-    assert!(get_github_about_gap("not a valid slug").is_none());
+    assert!(get_github_repo_metadata("not a valid slug").is_none());
     let repo = tempfile::tempdir().unwrap();
     put(repo.path(), ".github/dependabot.yml", "version: 2\n");
     assert_eq!(
@@ -354,9 +357,15 @@ fn github_about_gap_parses_fake_gh_response_cross_platform() {
 
     const CHILD: &str = "NHM_COV_GH_ABOUT";
     if env::var_os(CHILD).is_some() {
-        let gap = get_github_about_gap("Acme/Demo").unwrap();
+        let metadata = get_github_repo_metadata("Acme/Demo").unwrap();
+        let gap = get_github_about_gap("Acme/Demo", &metadata).unwrap();
         assert!(gap.contains("empty description"));
         assert!(gap.contains("Website must match the repo URL"));
+        assert!(
+            raw_coverage_endpoint_gap(Some(&metadata))
+                .unwrap()
+                .contains("private repository")
+        );
         return;
     }
 
@@ -369,7 +378,7 @@ fn github_about_gap_parses_fake_gh_response_cross_platform() {
         let gp = bin.join("gh");
         fs::write(
             &gp,
-            "#!/bin/sh\necho '{\"description\":\"\",\"homepageUrl\":\"https://wrong.example\"}'\n",
+            "#!/bin/sh\necho '{\"description\":\"\",\"homepageUrl\":\"https://wrong.example\",\"isPrivate\":true}'\n",
         )
         .unwrap();
         let mut p = fs::metadata(&gp).unwrap().permissions();
@@ -382,7 +391,7 @@ fn github_about_gap_parses_fake_gh_response_cross_platform() {
         let exe = bin.join("gh.exe");
         fs::write(
             &src,
-            "fn main() { println!(\"{}\", r#\"{\"description\":\"\",\"homepageUrl\":\"https://wrong.example\"}\"#); }\n",
+            "fn main() { println!(\"{}\", r#\"{\"description\":\"\",\"homepageUrl\":\"https://wrong.example\",\"isPrivate\":true}\"#); }\n",
         )
         .unwrap();
         let st = Command::new("rustc")
@@ -411,5 +420,21 @@ fn github_about_gap_parses_fake_gh_response_cross_platform() {
         "gh_about failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn private_raw_coverage_endpoint_is_advisory_and_visibility_sensitive() {
+    use serde_json::json;
+    assert!(raw_coverage_endpoint_gap(Some(&json!({"isPrivate": false}))).is_none());
+    assert!(
+        raw_coverage_endpoint_gap(Some(&json!({"isPrivate": true})))
+            .unwrap()
+            .contains("invalid/inaccessible")
+    );
+    assert!(
+        raw_coverage_endpoint_gap(None)
+            .unwrap()
+            .contains("visibility is unknown")
     );
 }

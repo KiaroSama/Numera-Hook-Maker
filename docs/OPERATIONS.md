@@ -16,7 +16,7 @@ at that location and use repair or fleet update after moving it. The optional
 For `--scope global`, the base is the user's home and Claude registers in
 `.claude/settings.json`. New commands carry a record ID. Repair older registrations
 to bind their settings. The installer copies an existing legacy `Hook-Maker` settings
-file only when the new location is empty. The user's original file stays in place.
+file only when the destination file is absent. The user's original file stays in place.
 A verified installation takes precedence over tool defaults. Keys ignore case and
 the last assignment wins. The native Git chain looks under the repository's hooks
 directory. Sync registrations use the config path and profile in their command.
@@ -142,10 +142,11 @@ Directories that cannot be read produce **partial coverage**, not a failed scan:
 are still saved, the run is reported as partial, and records under unreadable areas are never marked
 as missing. A scan that did not see everything can never claim it did.
 
-Verified results are saved to `<Numera-Hook-Maker>\state\install-registry.json`; the same single registry
-used for installs, with discovered records kept distinct from Numera Hook Maker's own managed ones. A later
-scan updates the same record rather than duplicating it; two hooks with the same name at different
-paths stay separate. A cancelled or failed scan writes nothing.
+Verified results are saved in the installation registry at
+`<Numera-Hook-Maker>\state\install-registry.d\<id>.json`. Discovered and managed records are
+kept distinct. A later scan updates the same record, while two hooks with the same name at
+different paths stay separate. Review warnings if the scan cannot save its results. For interrupted
+registry batch writes, see [Storage transactions](STORAGE-TRANSACTIONS.md).
 
 A hook Numera Hook Maker itself installs is never also kept as a discovered one. Coverage is proved by the
 exact paths the managed record registered; and a discovered record for that same
@@ -274,35 +275,27 @@ fail-closed `|| exit` chaining and the single-read stdin buffering/replay, and l
 (non-Numera-Hook-Maker) `pre-push.hookmaker-existing` hook **byte-for-byte untouched**; it is user-owned,
 so it is never hashed, rewritten, or deleted.
 
-Every successful install (single hook, a batch, config-based, a generated/custom hook, or the sync
-engine, from any client/scope combination) is recorded; through the same shared step inside
-`Numera Hook Maker install`; in `state/install-registry.json` at the Numera Hook Maker project root:
-**machine-local and git-ignored**, never committed. Entries store paths, content hashes, and the
-install parameters needed to reproduce a refresh; never `.env` values, secret values, file
-contents, or any prompt/tool-input content. Reinstalling the same hook into the same scope updates
-its existing entry instead of creating a duplicate. Registry writes are atomic and guarded by a
-bounded lock file, so two installs running at once cannot lose each other's records. The same
-crash-aware primitive guards **each settings file** during its read-modify-write, so two processes
-installing different hooks into one settings file cannot lose each other's handlers (verified with
-two real concurrent processes). Locks are taken one at a time; Claude settings, then Codex
-settings, then the registry, never nested; so no deadlock cycle can form. The lock is
-**crash-aware**: it is held as an open exclusive handle carrying non-secret owner metadata (PID,
-process start time, host, timestamp, token), so a lock left behind by a killed process is
-recognized as an orphan and reclaimed instead of blocking every future write forever.
+Managed installs use `state/install-registry.d/<id>.json` at the Numera Hook Maker project root.
+The registry is **machine-local and git-ignored**. Entries store paths, content hashes and the
+install parameters needed to reproduce a refresh. Reinstalling the same hook, scope and profile
+updates the existing ID. Registry mutations use the exclusive OS-backed `state/install-registry.lock`
+and atomically replace individual JSON files. Each settings-file update also locks its own file
+across the backup, read and write. These locks are held through open handles and the OS releases
+them when the owning process exits. A separate lifecycle lock coordinates installs and removals.
 
-### The persistent tracking file
+### The persistent tracking registry
 
-There is exactly **one** persistent state file, and it is the single source of truth for what Hook
-Maker has installed:
+The installation registry stores one JSON file per record and a schema version file:
 
 ```text
-<Numera-Hook-Maker>\state\install-registry.json
+<Numera-Hook-Maker>\state\install-registry.d\<id>.json
+<Numera-Hook-Maker>\state\install-registry.d\_meta.json
 ```
 
-`HOOKMAKER_STATE_DIR` overrides its location, but that override exists for the test suites (so they
-never touch your real registry) and for a deliberate, documented relocation; it is not part of
-normal use. No second registry, cache, catalog, per-project tracking database, or hidden
-source-of-truth file exists anywhere.
+`HOOKMAKER_STATE_DIR` overrides the parent `state` directory for isolated tests or a deliberate
+relocation. When the registry directory is absent, the CLI can read the legacy single-file
+`state/install-registry.json`. Subsequent registry writes use the per-record directory. That
+directory takes precedence if both formats exist.
 
 **What it stores:** for each installation, the record id, hook identity and type, the exact source
 script and source directory, the tool root, scope and target project root, profile and config path
@@ -314,8 +307,8 @@ path, wrapper path, expected stages, owned companions and the preserved-user-hoo
 **What it never stores:** secret values, `.env` contents, prompt or tool-input text, stdin, or the
 contents of any copied file. Paths and hashes only.
 
-**Menu `33` and `34` depend on it.** Filesystem discovery under `hooks\` is only the catalog of
-hooks *available* to install; it is never proof that something *is* installed. Consequently:
+**Menus `33`, `34` and `35` use the registry.** The hook catalog describes available hooks. Installed
+records retain the identity and paths used by management commands. Consequently:
 
 - Update refreshes from each record's **persisted `sourceScript`**, never a path rebuilt from the
   hook's name. If that source has been moved or deleted it is reported as missing and skipped; no
@@ -327,37 +320,23 @@ hooks *available* to install; it is never proof that something *is* installed. C
 - If an uninstall is partial or ambiguous, the record is **retained** with a precise
   failure/manual-repair state rather than reporting a success that did not happen.
 
-**Persistence guarantees:** every mutation takes the crash-aware exclusive registry lock, writes to
-a sibling temp file, re-parses the JSON before publishing it, and reads the record back afterwards
-to confirm it persisted. A registry that cannot be parsed is quarantined with its exact original
-bytes preserved beside it rather than being overwritten. Records survive across separate wizard and
-script processes; that is verified by a regression that installs in one process, verifies and
-updates in a second, and uninstalls in a third.
-
-As everywhere else in this tool, this is compensating rollback rather than machine-crash atomicity
-: see "Known limitations".
+Individual record writes serialize JSON to a sibling temporary file, sync it and atomically replace
+the destination under the file lock. For recovery and interrupted operations spanning several
+registry files, see [Storage transactions](STORAGE-TRANSACTIONS.md).
 
 ### Per-hook private runtime library
 
-Each installed hook gets its **own** `_hooklib.ps1` inside its runtime directory, and its installed
-script is deterministically rewritten to dot-source that private copy. Repository sources are never
-modified; the rewritten content is hashed in the plan and verified like any other artifact. This
-removes cross-hook version skew; updating one hook can no longer change the library another
-already-installed hook loads. A legacy shared library at the runtime root is retired only after
-every hook under that root has its own copy, so hooks installed by older versions keep working
-until they are updated.
+Older PowerShell installations may contain a private `_hooklib.ps1` in each hook's runtime
+directory. The Rust installer registers the shared binary and uses the record ID to resolve the
+per-hook settings. Existing legacy scripts are preserved during migration.
 
 ### Registry validation and per-record isolation
 
-Every record is validated before any of its fields are read: required fields and their types,
-scope, hook type, engine profile/config, per-client subrecords (runtime path, settings path,
-non-empty events) and manifest entry shape. A schema version **newer** than this build supports is
-refused explicitly rather than assumed valid, and an older one is reported as needing migration.
-
-A record that fails validation; or whose evaluation throws for any other reason; becomes an
-isolated, precisely-reported skip. It never aborts the run, the remaining records are still
-evaluated, and nothing about the bad record is modified or guessed at; it is left for manual
-repair.
+The directory reader parses record JSON files independently and checks the registry schema version
+in `_meta.json`. A parsed managed record is validated before a fleet repair or removal, including
+its scope, hook type, engine profile/config and client settings paths. Fleet updates report an
+invalid managed record as skipped. If a record file is unreadable or cannot be parsed, the reader
+reports corruption and retains readable rows for reporting. See "If the registry is damaged".
 
 ### Component-level repair
 
@@ -382,19 +361,17 @@ simply carries no expectation for it rather than being reported as drifted.
 
 ### Structured outcomes
 
-`Numera Hook Maker install -ResultPath <file>` writes a versioned, machine-readable document describing the
-outcome of each component (validation, Claude, Codex, native Git, registry). Programmatic callers
+`numera-hook-maker install --result-path <file>` writes a versioned, machine-readable document describing the
+outcome of each component (validation, selected clients, native Git, registry). Programmatic callers
 read that instead of parsing console text or assuming "no exception means success".
 
 It distinguishes states that matter: `ok`, `failed`, `skipped` (not applicable to this invocation),
-and `trackingFailed`; runtime and settings were applied but the registry write did not land, which
-is reported as **partial**, never as success. The updater consumes this document *and* independently
-re-reads the record and re-verifies integrity afterwards, so nothing is reported as updated unless
-it is genuinely current.
+and `trackingFailed` (client registration was applied but the registry write failed), which is
+reported as **partial**. The fleet updater uses component outcomes, then reads the registry again
+and rechecks repaired installations.
 
-Registry persistence itself is verified rather than assumed: after writing, the registry is read
-back and the exact record confirmed present. (A directory occupying the registry path previously
-caused the atomic write to land *inside* it while reporting success.)
+The JSON writer reports errors such as a directory occupying the destination file path. The status
+scanner also reads back the registry after persisting scan results.
 
 ### Per-component history
 
@@ -407,11 +384,9 @@ statuses and reason codes only: never file contents, `.env` values, prompt text 
 
 - Legacy discovery/removal supports only the historical layouts listed under
   "Registration ownership" above; other historical forms are reported, never rewritten.
-- Runtime directories and the native Git integration do not have a dedicated inter-process lock of
-  their own; the registry and each settings file do.
-- Runtime replacement is staged, hash-verified and swapped, with the previous runtime restored if
-  the swap fails. That is compensating rollback, not crash-atomicity: a machine or process that
-  dies mid-swap can still need one reinstall. The same applies to removing a discovered hook.
+- An install can change several settings files, native Git integration and registry records. An
+  error in a later component can leave earlier components applied. Review the structured result
+  before retrying. See [Storage transactions](STORAGE-TRANSACTIONS.md) for registry batch recovery.
 - A hook status scan (`34`) reports what it could actually reach. Directories it could not read, and
   reparse points it deliberately did not follow, are listed and the run is reported as **partial** :
   it does not claim that every unreadable, system or reparse directory was scanned.
@@ -437,14 +412,12 @@ rather than followed out of the declared boundary.
 
 ### Transactional install and update
 
-Replacing a runtime is staged, not destructive: the new tree is built in a sibling staging
-directory, every planned artifact is hash-verified, and existing user configuration is copied
-into staging **before** anything live is touched, then
-swapped using native same-volume directory renames, never per-file move fallback. A locked live
-file refuses replacement with the complete original tree intact; a failed staged rename restores
-the previous directory. This remains compensating rollback, not crash-atomic exchange.
-Settings files are written the same way; serialized to a sibling temp file, re-parsed from disk to prove they load, then atomically
-replaced; so a failure can never leave truncated or unparseable settings behind.
+The current Rust installer registers the shared executable. It retains existing per-hook `.env`
+settings and copies legacy user configuration only when the destination file is absent. Each client
+settings file is backed up and read under its own lock. The new JSON is serialized to a sibling
+temporary file, synced and atomically published. Other components have separate outcomes, so check
+the result if any step fails. For registry-specific interruption behavior, see
+[Storage transactions](STORAGE-TRANSACTIONS.md).
 
 ### Registration ownership
 
@@ -471,21 +444,16 @@ settings, registry and native Git hooks completely untouched.
 
 ### If the registry is damaged
 
-A registry that is unreadable, not valid JSON, structurally invalid, **present but empty/truncated**,
-or written by a newer schema version is **never** silently treated as empty and overwritten. (An
-absent file is genuinely "no registry yet"; a zero-byte one is an interrupted write whose previous
-contents mattered.) The next install preserves its exact
-bytes under `state/install-registry.corrupt-<UTC timestamp>-<short hash>.json`, warns with that
-path, and only then starts a fresh registry. If the file cannot be quarantined, it is left
-completely untouched and the install reports that **tracking failed**; the hook itself may still be
-correctly installed, but it is never claimed to be tracked when it is not. The updater refuses to
-list or verify anything against a damaged registry rather than reporting a misleading "up to date".
+The registry reader reports malformed `_meta.json`, unsupported directory schema versions and
+unreadable or malformed record JSON. Fleet preview can still evaluate readable records and reports
+the registry error. Fleet apply blocks changes and a status scan skips saving its results when the
+registry is marked corrupt. Preserve the affected registry files and resolve the reported problem
+before retrying. The [storage transactions guide](STORAGE-TRANSACTIONS.md) covers interrupted
+registry batch writes. If an install cannot save its record, inspect the `trackingFailed` result
+even when the client registration was applied.
 
-A hook installed by an **older** version of Numera Hook Maker (before this registry existed) is picked up
-automatically when you choose `33` or its shortcut, option `4` in the create/install submenu, for the current project, the global scope, and any other project
-already referenced by your sync config's profiles; the only scopes a durable path is known for.
-A Numera-Hook-Maker-managed installation in some other, unreferenced project can't be discovered this way;
-reinstall it there once (any method) and it enters the registry going forward.
+Use menu `34` to find older, untracked hook registrations. Reinstall a legacy managed hook with
+the current installer to record its current identity, so menu `33` can include it in future updates.
 
 ## Fixing a renamed or moved project (`37`)
 

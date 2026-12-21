@@ -99,7 +99,9 @@ jobs:
   publish-badge:
     name: Publish live CI coverage badge
     needs: line-coverage
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.line-coverage.result == 'success' || needs.line-coverage.result == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -149,16 +151,9 @@ jobs:
 
           linux = load_summary(sys.argv[1])
           windows = load_summary(sys.argv[2])
-          linux_ratio = linux["covered"] / linux["total"]
-          windows_ratio = windows["covered"] / windows["total"]
-          chosen = linux if linux_ratio <= windows_ratio else windows
-          min_pct = min(float(linux["percent"]), float(windows["percent"]))
-          if 10 * chosen["covered"] > 9 * chosen["total"]:
-              color = "16a34a"
-          elif 20 * chosen["covered"] > 17 * chosen["total"]:
-              color = "0d9488"
-          else:
-              color = "d97706"
+          chosen = min((linux, windows), key=lambda row: row["covered"] / row["total"])
+          min_pct = 100 * chosen["covered"] / chosen["total"]
+          color = "16a34a" if 20 * chosen["covered"] > 17 * chosen["total"] else "dc2626"
           payload = {
               "schemaVersion": 1,
               "label": "coverage",

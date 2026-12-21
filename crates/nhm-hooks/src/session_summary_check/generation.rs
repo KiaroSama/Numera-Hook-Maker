@@ -41,14 +41,34 @@ static RE_FENCE: LazyLock<Option<Regex>> =
 static RE_PLACEHOLDER_BODY: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^(?:<[^>]*>|TBD|TODO|\.\.\.)$").ok());
 
+const PERSIAN_DONE: &str = r"چی\s+شد|انجام[\s\x{200c}-]*شده?";
+const PERSIAN_REMAINING: &str = r"چی\s+موند|باقی[\s\x{200c}-]*مانده";
+const RUSSIAN_DONE: &str = "Выполнено";
+const RUSSIAN_REMAINING: &str = "Осталось";
+const STATUS_BODY: &str = r"[ \t]*(?::|[-\x{2013}\x{2014}])[ \t]*(?P<body>.+)\*\*[ \t]*$";
+
 static RE_DONE_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"^ {0,3}(?:[-+*#]+[ \t]+)?(?:\*{1,2}|_{1,2})?(?:DONE|\x{0686}\x{06cc}\s+\x{0634}\x{062f}|\x{0627}\x{0646}\x{062c}\x{0627}\x{0645}[\s\x{200c}-]*\x{0634}\x{062f}\x{0647})(?:[ \t]*(?:\*{1,2}|_{1,2}))?[ \t]*(?::|[-\x{2013}\x{2014}]|$)[ \t]*(.*)$").ok()
+    Regex::new(&format!(
+        r"^\*\*(?:(?P<english>DONE)|(?P<persian>{PERSIAN_DONE})|(?P<russian>{RUSSIAN_DONE})){STATUS_BODY}"
+    )).ok()
 });
 static RE_REMAINING_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"^ {0,3}(?:[-+*#]+[ \t]+)?(?:\*{1,2}|_{1,2})?(?:REMAINING|\x{0686}\x{06cc}\s+\x{0645}\x{0648}\x{0646}\x{062f}|\x{0628}\x{0627}\x{0642}\x{06cc}[\s\x{200c}-]*\x{0645}\x{0627}\x{0646}\x{062f}\x{0647})(?:[ \t]*(?:\*{1,2}|_{1,2}))?[ \t]*(?::|[-\x{2013}\x{2014}]|$)[ \t]*(.*)$").ok()
+    Regex::new(&format!(
+        r"^\*\*(?:(?P<english>REMAINING)|(?P<persian>{PERSIAN_REMAINING})|(?P<russian>{RUSSIAN_REMAINING})){STATUS_BODY}"
+    )).ok()
+});
+static SUMMARY_LABELS: LazyLock<String> = LazyLock::new(|| {
+    format!("DONE|REMAINING|{PERSIAN_DONE}|{PERSIAN_REMAINING}|{RUSSIAN_DONE}|{RUSSIAN_REMAINING}")
 });
 static RE_INLINE_SUMMARY_JOIN: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:[|/;])\s*(?:\*{1,2}|_{1,2})?(?:DONE|REMAINING|\x{0686}\x{06cc}\s+\x{0634}\x{062f}|\x{0627}\x{0646}\x{062c}\x{0627}\x{0645}[\s\x{200c}-]*\x{0634}\x{062f}\x{0647}|\x{0686}\x{06cc}\s+\x{0645}\x{0648}\x{0646}\x{062f}|\x{0628}\x{0627}\x{0642}\x{06cc}[\s\x{200c}-]*\x{0645}\x{0627}\x{0646}\x{062f}\x{0647})(?:\*{1,2}|_{1,2})?(?:[ \t]*(?::|[-\x{2013}\x{2014}])|\s+\S)").ok()
+    Regex::new(&format!(
+        r"(?i)[|/;]\s*(?:\*{{1,2}}|_{{1,2}})?(?:{})(?:\*{{1,2}}|_{{1,2}})?(?:[ \t]*(?::|[-\x{{2013}}\x{{2014}}])|\s+\S)",
+        *SUMMARY_LABELS
+    )).ok()
+});
+static RE_HTML_CONTAINER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)<(/?)(?:pre|code|blockquote|table|div|details|section|aside)(?:[ \t][^>]*)?>")
+        .ok()
 });
 
 fn invoke_generation_update<F, R>(hook_input: &Value, mutate: F) -> Result<(String, R), String>
@@ -387,22 +407,34 @@ pub fn test_generation_summary_text(text: &str) -> bool {
     if text.trim().is_empty() || text.len() > 1_048_576 {
         return false;
     }
-    let mut section = "";
-    let mut done_body = false;
-    let mut remaining_body = false;
+    let mut done_language = None;
+    let mut complete = false;
+    let mut blank_before = true;
+    let mut needs_blank_after = false;
     let mut fence_char: Option<char> = None;
     let mut fence_len = 0usize;
+    let mut html_depth = 0usize;
 
     for raw in text.lines() {
         let cleaned = match RE_BIDI.as_ref() {
             Some(re) => re.replace_all(raw, ""),
             None => std::borrow::Cow::Borrowed(raw),
         };
-        let mut line = cleaned.as_ref();
+        let line = cleaned.as_ref();
+        if line.trim().is_empty() {
+            blank_before = true;
+            needs_blank_after = false;
+            continue;
+        }
+        if needs_blank_after {
+            return false;
+        }
+        let separated = std::mem::replace(&mut blank_before, false);
         if RE_QUOTE_OR_INDENT
             .as_ref()
             .is_some_and(|re| re.is_match(line))
         {
+            done_language = None;
             continue;
         }
         if let Some(re) = RE_FENCE.as_ref()
@@ -418,56 +450,75 @@ pub fn test_generation_summary_text(text: &str) -> bool {
                 fence_char = None;
                 fence_len = 0;
             }
+            done_language = None;
             continue;
         }
         if fence_char.is_some() {
             continue;
         }
-
-        let mut heading = false;
-        if let Some(re) = RE_DONE_LINE.as_ref()
-            && let Some(caps) = re.captures(line)
+        if (html_depth > 0 || line.trim_start().starts_with('<'))
+            && let Some(re) = RE_HTML_CONTAINER.as_ref()
         {
-            heading = true;
-            section = "done";
-            line = caps.get(1).map_or("", |m| m.as_str());
-        } else if let Some(re) = RE_REMAINING_LINE.as_ref()
-            && let Some(caps) = re.captures(line)
-        {
-            if section.is_empty() || !done_body {
-                return false;
+            let mut hidden = html_depth > 0;
+            for caps in re.captures_iter(line) {
+                hidden = true;
+                if caps.get(1).is_some_and(|m| m.as_str() == "/") {
+                    html_depth = html_depth.saturating_sub(1);
+                } else {
+                    html_depth += 1;
+                }
             }
-            heading = true;
-            section = "remaining";
-            line = caps.get(1).map_or("", |m| m.as_str());
+            if hidden {
+                done_language = None;
+                continue;
+            }
         }
 
-        if heading
-            && (test_additional_summary_label(
-                line,
-                r"DONE|\x{0686}\x{06cc}\s+\x{0634}\x{062f}|\x{0627}\x{0646}\x{062c}\x{0627}\x{0645}[\s\x{200c}-]*\x{0634}\x{062f}\x{0647}|REMAINING|\x{0686}\x{06cc}\s+\x{0645}\x{0648}\x{0646}\x{062f}|\x{0628}\x{0627}\x{0642}\x{06cc}[\s\x{200c}-]*\x{0645}\x{0627}\x{0646}\x{062f}\x{0647}",
-            ) || RE_INLINE_SUMMARY_JOIN
-                .as_ref()
-                .is_some_and(|re| re.is_match(line)))
-        {
-            return false;
-        }
+        let (done, caps) =
+            if let Some(caps) = RE_DONE_LINE.as_ref().and_then(|re| re.captures(line)) {
+                (true, caps)
+            } else if let Some(caps) = RE_REMAINING_LINE.as_ref().and_then(|re| re.captures(line)) {
+                (false, caps)
+            } else {
+                done_language = None;
+                continue;
+            };
 
-        let body = line.trim().trim_matches(['*', '_', '-', '#', ' ']).trim();
-        if body.is_empty()
+        let language = ["english", "persian", "russian"]
+            .into_iter()
+            .find(|name| caps.name(name).is_some());
+        let body = caps.name("body").map_or("", |m| m.as_str());
+        if !separated
+            || complete
+            || body
+                .trim_matches(['*', '_', '-', '#', ' ', '\t'])
+                .is_empty()
+            || body.ends_with(char::is_whitespace)
+            || body.contains("**")
             || RE_PLACEHOLDER_BODY
+                .as_ref()
+                .is_some_and(|re| re.is_match(body.trim()))
+            || test_additional_summary_label(body, &SUMMARY_LABELS)
+            || RE_INLINE_SUMMARY_JOIN
                 .as_ref()
                 .is_some_and(|re| re.is_match(body))
         {
-            continue;
+            return false;
         }
-        if section == "done" {
-            done_body = true;
-        } else if section == "remaining" {
-            remaining_body = true;
+        if done {
+            if done_language.is_some() {
+                return false;
+            }
+            done_language = language;
+        } else {
+            if done_language.is_none() || done_language != language {
+                return false;
+            }
+            complete = true;
+            needs_blank_after = true;
         }
     }
-    done_body && remaining_body
+    complete
 }
 
 /// Port of `Observe-GenerationSummary`.

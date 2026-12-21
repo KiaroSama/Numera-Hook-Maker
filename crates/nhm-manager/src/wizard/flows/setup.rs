@@ -4,11 +4,12 @@ use super::{StepOutcome, prompt_clients, shipped_non_sync_hooks};
 use crate::catalog::HOOK_CATALOG;
 use crate::installer::install::{InstallRequest, install_hook};
 use crate::results::OverallResult;
-use crate::wizard::create_hook::prompt_project_roots;
+use crate::wizard::create_hook::{prompt_project_roots, prompt_project_roots_from};
 use crate::wizard::presentation::{
     PhaseColor, format_question_prompt, read_answer, read_yes_no, write_error_line, write_field,
     write_menu_line, write_menu_title, write_note_line, write_ok_line, write_phase_header,
 };
+use nhm_core::hash::hook_friendly_name;
 use nhm_core::json_io::write_json_file_atomic;
 use serde_json::json;
 use std::fs;
@@ -293,6 +294,59 @@ fn prompt_install_events<R: BufRead, W: Write>(
     }
 }
 
+const SHARED_LABEL: &str = "Recommended events per hook / same client / projects";
+const SHARED_SUFFIX: &str = "(one set of target answers)";
+const SEPARATE_LABEL: &str = "Configure each hook separately";
+const SEPARATE_SUFFIX: &str = "(ask per hook)";
+const QUESTION: &str = "How should they be configured?";
+const INVALID: &str = "Enter 1, 2 or 0.";
+
+#[derive(PartialEq, Eq)]
+enum BatchMode {
+    Shared,
+    Separate,
+    Back,
+    Invalid,
+}
+
+fn batch_header(hooks: &[String]) -> String {
+    let names = hooks
+        .iter()
+        .map(|name| hook_friendly_name(name))
+        .collect::<Vec<_>>();
+    format!("Configuring {} hooks: {}", hooks.len(), names.join(", "))
+}
+
+fn batch_mode(answer: &str) -> BatchMode {
+    match answer {
+        "" | "1" => BatchMode::Shared,
+        "2" => BatchMode::Separate,
+        "0" => BatchMode::Back,
+        _ => BatchMode::Invalid,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SummaryChoice {
+    Apply,
+    Edit,
+    Cancel,
+    Invalid,
+}
+
+fn summary_choice(answer: &str) -> SummaryChoice {
+    match answer.to_ascii_lowercase().as_str() {
+        "" | "y" | "yes" => SummaryChoice::Apply,
+        "0" => SummaryChoice::Edit,
+        "n" | "no" => SummaryChoice::Cancel,
+        _ => SummaryChoice::Invalid,
+    }
+}
+
+fn first_target_edit_index(count: usize, shared: bool) -> usize {
+    if shared { 0 } else { count.saturating_sub(1) }
+}
+
 pub(super) fn install_selected_hooks<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -306,60 +360,33 @@ pub(super) fn install_selected_hooks<R: BufRead, W: Write>(
     let per_hook = if hooks.len() <= 1 || !preferences.choose_events {
         false
     } else {
-        write_menu_line(
-            1,
-            "Shared targets and clients",
-            "(recommended events for each hook)",
-        );
-        write_menu_line(
-            2,
-            "Configure each hook separately",
-            "(events, clients, and projects)",
-        );
-        loop {
-            let choice = read_answer(
-                reader,
-                writer,
-                "Batch setup [1/2, default 1, 0 to go back]: ",
-            )?;
-            match choice.as_str() {
-                "" | "1" => break false,
-                "2" => break true,
-                "0" => return Ok(StepOutcome::Back),
-                _ => write_error_line("Select 1 or 2."),
+        write_menu_title(&batch_header(hooks));
+        println!();
+        write_menu_line(1, SHARED_LABEL, SHARED_SUFFIX);
+        write_menu_line(2, SEPARATE_LABEL, SEPARATE_SUFFIX);
+        let prompt = format_question_prompt(QUESTION, None, Some("1"), false);
+        match batch_mode(&read_answer(reader, writer, &prompt)?) {
+            BatchMode::Shared => false,
+            BatchMode::Separate => true,
+            BatchMode::Back => return Ok(StepOutcome::Back),
+            BatchMode::Invalid => {
+                write_error_line(INVALID);
+                return Ok(StepOutcome::Back);
             }
         }
     };
     if per_hook {
-        let mut idx = 0usize;
-        let mut step = 0usize;
-        let mut cur_events: Vec<String> = Vec::new();
-        while idx < hooks.len() {
-            let name = &hooks[idx];
-            match step {
-                0 => {
-                    write_menu_title(name);
-                    let Some(events) = prompt_install_events(reader, writer)? else {
-                        if idx == 0 {
-                            return Ok(StepOutcome::Back);
-                        }
-                        idx -= 1;
-                        plans.pop();
-                        step = 1;
-                        continue;
-                    };
-                    cur_events = events;
-                    step = 1;
-                }
-                _ => {
-                    let Some(targets) = install_targets(reader, writer, preferences.shared)? else {
-                        step = 0;
-                        continue;
-                    };
-                    plans.push((name, cur_events.clone(), targets));
-                    idx += 1;
-                    step = 0;
-                }
+        for name in hooks {
+            loop {
+                write_menu_title(&format!("Configure for {}", hook_friendly_name(name)));
+                let Some(events) = prompt_install_events(reader, writer)? else {
+                    return Ok(StepOutcome::Back);
+                };
+                let Some(targets) = install_targets(reader, writer, preferences.shared)? else {
+                    continue;
+                };
+                plans.push((name, events, targets));
+                break;
             }
         }
     } else {
@@ -393,25 +420,56 @@ pub(super) fn install_selected_hooks<R: BufRead, W: Write>(
                 .map(|name| (name, events.clone(), targets.clone())),
         );
     }
-    for (name, events, targets) in &plans {
-        write_field(
-            name,
-            &format!(
-                "events={}, clients={}, targets={}",
-                if events.is_empty() {
-                    "recommended".to_owned()
-                } else {
-                    events.join(",")
-                },
-                targets.clients.join(","),
-                targets.roots.join("; ")
-            ),
-        );
-    }
-    if preferences.no_install
-        || !read_yes_no(reader, writer, "Install these registrations now?", true)?
-    {
-        return Ok(StepOutcome::Done);
+    'summary: loop {
+        write_phase_header("Summary", PhaseColor::Summary, '-');
+        for (name, events, targets) in &plans {
+            write_field(
+                name,
+                &format!(
+                    "events={}, clients={}, targets={}",
+                    if events.is_empty() {
+                        "recommended".to_owned()
+                    } else {
+                        events.join(",")
+                    },
+                    targets.clients.join(","),
+                    targets.roots.join("; ")
+                ),
+            );
+        }
+        if preferences.no_install {
+            return Ok(StepOutcome::Done);
+        }
+        write_phase_header("Confirm", PhaseColor::Confirm, '-');
+        let prompt = format_question_prompt("Start now?", Some("y/n"), Some("y"), false);
+        loop {
+            match summary_choice(&read_answer(reader, writer, &prompt)?) {
+                SummaryChoice::Apply => break 'summary,
+                SummaryChoice::Cancel => {
+                    write_note_line(if preferences.shared.is_some() {
+                        "Canceled. The sync group was applied; the remaining hook(s) were not installed."
+                    } else {
+                        "Canceled. Nothing was installed."
+                    });
+                    return Ok(StepOutcome::Done);
+                }
+                SummaryChoice::Edit => {
+                    if let Some((_, _, last_targets)) = plans.last()
+                        && let Some(roots) =
+                            prompt_project_roots_from(reader, writer, 1, &last_targets.roots)?
+                    {
+                        let first = first_target_edit_index(plans.len(), !per_hook);
+                        for (_, _, targets) in plans.iter_mut().skip(first) {
+                            targets.roots.clone_from(&roots);
+                        }
+                    }
+                    continue 'summary;
+                }
+                SummaryChoice::Invalid => {
+                    write_error_line("Enter only y or n. Default on Enter: y");
+                }
+            }
+        }
     }
 
     let mut ok_count = 0usize;

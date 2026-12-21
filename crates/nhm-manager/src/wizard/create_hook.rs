@@ -276,11 +276,23 @@ pub fn prompt_project_roots<R: BufRead, W: Write>(
     writer: &mut W,
     min_count: usize,
 ) -> Result<Option<Vec<String>>, &'static str> {
+    prompt_project_roots_from(reader, writer, min_count, &[])
+}
+
+pub(super) fn prompt_project_roots_from<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    min_count: usize,
+    initial: &[String],
+) -> Result<Option<Vec<String>>, &'static str> {
     write_phase_header("Add Target Projects", PhaseColor::Input, '-');
     write_note_line(&format!(
         "Enter project directory path(s), one per line (at least {min_count}). Type 'done' when finished or '0' to go back."
     ));
-    let mut roots: Vec<String> = Vec::new();
+    let mut roots = initial.to_vec();
+    for root in &roots {
+        write_ok_line(&format!("+ {root}"));
+    }
     loop {
         let prompt = format_question_prompt(
             &format!("Project #{} path", roots.len() + 1),

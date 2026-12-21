@@ -173,10 +173,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         lines.push(language_line);
         lines.push(String::new());
     }
-    lines.push("Session-Summary-Check: advisory, one brief wrap-up at task end (after MCP/Skills/Rules lines), in the user's language. Place DONE: and REMAINING: on two separate lines (never combined on one line or joined with |, /, or ;). Use plain everyday language (no unnecessary technical jargon unless requested) and minimal prose. Skip filler; account for each numbered item.".to_owned());
+    lines.push("Session-Summary-Check: advisory, one brief wrap-up at task end. Put both completed and remaining status lines in bold plain Markdown paragraphs (**...**), never in a fenced or indented code block, box, blockquote, table, or inline join using |, /, or ;. Leave 1 blank line before the completed paragraph, 2 full blank lines between the paragraphs, and 1 blank line after the remaining paragraph. Match both labels and text to the user's conversation language. Use plain everyday language and minimal prose. Skip filler; account for each numbered item.".to_owned());
     lines.push("Published: fix changed claims once, no second wrap-up. Verify memory/Git/exact-SHA CI/docs/tests/cleanup/secrets or state gap.".to_owned());
-    lines.push("DONE: verified work/checks/gates.".to_owned());
-    lines.push("REMAINING: open required items/blockers/untested paths with reasons. History != open gate.".to_owned());
+    lines.push("English: **DONE: verified work/checks/gates.** and **REMAINING: open required items/blockers/untested paths with reasons.** Persian: **انجام شد: کارهای تأییدشده.** and **باقی‌مانده: کارهای باز و علت آن‌ها.** Use natural equivalents in other languages. History != open gate. Follow these paragraphs with plain English technical footer lines (Spec Kit:, MCP used:, Skills used:).".to_owned());
 
     let past_failure = read_generation_failure_once(&val);
     if !past_failure.trim().is_empty() {
@@ -220,28 +219,46 @@ mod tests {
 
     #[test]
     fn validates_summary_text_english_and_persian() {
-        assert!(test_generation_summary_text(
-            "DONE: fixed bug\nREMAINING: none"
-        ));
-        assert!(!test_generation_summary_text("DONE: TBD\nREMAINING: none"));
-        assert!(!test_generation_summary_text(
-            "```md\nDONE: x\nREMAINING: y\n```"
-        ));
-        assert!(test_generation_summary_text(
-            "\u{200f}\u{2067}DONE: انجام شد\u{2069}\n\u{200f}\u{2067}REMAINING: موردی نماند\u{2069}"
-        ));
-        assert!(!test_generation_summary_text(
-            "DONE: fixed bug | REMAINING: none"
-        ));
-        assert!(!test_generation_summary_text(
-            "DONE: fixed bug / REMAINING: none"
-        ));
-        assert!(!test_generation_summary_text(
-            "DONE: fixed bug ; REMAINING: none"
-        ));
-        assert!(!test_generation_summary_text(
-            "DONE: fixed bug | REMAINING - none"
-        ));
+        for text in [
+            "**DONE: fixed bug**\n\n\n**REMAINING: none**",
+            "**DONE: fixed bug**\n\n**REMAINING: none**",
+            "**انجام شد: کار تمام شد**\n\n\n**باقی‌مانده: موردی نماند**",
+            "\u{200f}\u{2067}**انجام شده: کار تمام شد**\u{2069}\n\n\n\u{200f}\u{2067}**باقی‌مانده: موردی نماند**\u{2069}",
+            "**چی شد: کار تمام شد**\n\n\n**چی موند: موردی نماند**",
+            "**Выполнено: исправлена ошибка**\n\n\n**Осталось: ничего**",
+            "Fixed the hook.\r\n\r\n**DONE: fixed bug**\r\n\r\n\r\n**REMAINING: none**\r\n\r\nSpec Kit: CHAIN",
+        ] {
+            assert!(test_generation_summary_text(text), "{text}");
+        }
+        for text in [
+            "DONE: fixed bug\nREMAINING: none",
+            "**DONE: fixed bug**\n**REMAINING: none**",
+            "DONE: fixed bug\n\n\nREMAINING: none",
+            "**DONE:** fixed bug\n\n\n**REMAINING:** none",
+            "**DONE: TBD**\n\n\n**REMAINING: none**",
+            "```md\n**DONE: x**\n\n\n**REMAINING: y**\n```",
+            "> **DONE: x**\n\n\n> **REMAINING: y**",
+            "    **DONE: x**\n\n\n    **REMAINING: y**",
+            "\t**DONE: x**\n\n\n\t**REMAINING: y**",
+            "<div class=\"box\">\n\n**DONE: x**\n\n\n**REMAINING: y**\n\n</div>",
+            "<pre>\n\n**DONE: x**\n\n\n**REMAINING: y**\n\n</pre>",
+            "| **DONE: x** |\n\n\n| **REMAINING: y** |",
+            "- **DONE: x**\n\n\n- **REMAINING: y**",
+            "### **DONE: x**\n\n\n### **REMAINING: y**",
+            "Text before\n**DONE: x**\n\n\n**REMAINING: y**",
+            "**DONE: x**\n\n\n**REMAINING: y**\nSpec Kit: CHAIN",
+            "**DONE: x**\n\nOther prose\n\n**REMAINING: y**",
+            "**DONE: x** | **REMAINING: y**\n\n\n**REMAINING: open**",
+            "**DONE: fixed bug | REMAINING: none**\n\n\n**REMAINING: open**",
+            "**DONE: fixed bug / REMAINING: none**\n\n\n**REMAINING: open**",
+            "**DONE: fixed bug ; REMAINING: none**\n\n\n**REMAINING: open**",
+            "**DONE: fixed bug | REMAINING - none**\n\n\n**REMAINING: open**",
+            "**انجام شد: کار تمام شد | باقی‌مانده: هیچ**\n\n\n**باقی‌مانده: بررسی**",
+            "**Выполнено: исправлено / Осталось — ничего**\n\n\n**Осталось: проверить**",
+            "**DONE: fixed bug**\n\n\n**باقی‌مانده: موردی نماند**",
+        ] {
+            assert!(!test_generation_summary_text(text), "{text}");
+        }
     }
 
     #[test]

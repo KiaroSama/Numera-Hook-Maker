@@ -67,10 +67,10 @@ pub struct RepositoryStateEvidence {
     pub git_environment: BTreeMap<String, String>,
 }
 
-struct GitDirs {
+pub struct GitDirs {
     repo_root: String,
-    git_dir: String,
-    common_dir: String,
+    pub git_dir: String,
+    pub common_dir: String,
 }
 
 struct ParsedGitConfig {
@@ -418,7 +418,7 @@ fn find_git_repo_root(physical: &str) -> Option<String> {
     None
 }
 
-fn resolve_git_dirs(repo_root: &str) -> Result<GitDirs, String> {
+pub fn resolve_git_dirs(repo_root: &str) -> Result<GitDirs, String> {
     let identity = get_repository_approval_identity(repo_root)?;
     let git_dir_path = Path::new(&identity.git_directory);
     let common_dir = if let Some(rel_raw) = read_git_text(&git_dir_path.join("commondir")) {
@@ -457,19 +457,51 @@ fn resolve_head_oid(dirs: &GitDirs) -> Option<String> {
 }
 
 fn resolve_git_ref(dirs: &GitDirs, ref_name: &str) -> Option<String> {
-    let rel = ref_name.trim_start_matches('/');
-    for base in [&dirs.git_dir, &dirs.common_dir] {
-        if let Some(content) = read_git_text(&Path::new(base).join(rel)) {
+    resolve_ref_oid(dirs.git_dir.as_ref(), dirs.common_dir.as_ref(), ref_name)
+}
+
+fn ref_path(base: &Path, name: &str) -> Option<PathBuf> {
+    name.strip_prefix("refs/")?;
+    let mut path = base.to_owned();
+    for part in name.split('/') {
+        if part.is_empty()
+            || part.starts_with('.')
+            || part.ends_with(['.', ' '])
+            || part.contains(['\\', ':'])
+        {
+            return None;
+        }
+        path.push(part);
+        if is_reparse_or_symlink(&fs::symlink_metadata(&path).ok()?) {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+pub fn resolve_ref_oid(git_dir: &Path, common_dir: &Path, name: &str) -> Option<String> {
+    read_ref(git_dir, common_dir, name, 0)
+}
+
+fn read_ref(git_dir: &Path, common_dir: &Path, rel: &str, depth: u8) -> Option<String> {
+    if depth >= 5 || !rel.starts_with("refs/") {
+        return None;
+    }
+    for base in [git_dir, common_dir] {
+        if let Some(path) = ref_path(base, rel)
+            && let Some(content) = read_git_text(&path)
+        {
             let val = content.trim();
             if let Some(sym) = val.strip_prefix("ref:") {
-                return resolve_git_ref(dirs, sym.trim());
+                return read_ref(git_dir, common_dir, sym.trim(), depth + 1);
             }
-            if RE_OID_HEX.as_ref().is_some_and(|r| r.is_match(val)) {
-                return Some(val.to_string());
+            let oid = val.to_ascii_lowercase();
+            if RE_OID_HEX.as_ref().is_some_and(|r| r.is_match(&oid)) {
+                return Some(oid);
             }
         }
     }
-    let packed = read_git_text(&Path::new(&dirs.common_dir).join("packed-refs"))?;
+    let packed = read_git_text(&common_dir.join("packed-refs"))?;
     for line in packed.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('^') {
@@ -515,7 +547,9 @@ fn resolve_head_commit_time_utc(dirs: &GitDirs) -> Option<DateTime<Utc>> {
     {
         let rel = target_ref.trim();
         for base in [&dirs.git_dir, &dirs.common_dir] {
-            if let Ok(mtime) = fs::metadata(Path::new(base).join(rel)).and_then(|m| m.modified()) {
+            if let Some(path) = ref_path(Path::new(base), rel)
+                && let Ok(mtime) = fs::metadata(path).and_then(|m| m.modified())
+            {
                 return Some(mtime.into());
             }
         }

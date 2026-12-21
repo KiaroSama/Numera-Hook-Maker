@@ -217,13 +217,13 @@ fn wizard_keeps_saved_custom_rows_after_fixed_management_numbers() {
 }
 
 #[test]
-fn interactive_batch_supports_per_hook_events_clients_and_targets() {
+fn batch_menu_restores_legacy_range_default_and_shared_confirmation_edit() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let first = root.join("first");
-    let second = root.join("second");
+    let edited = root.join("edited");
     std::fs::create_dir(&first).unwrap();
-    std::fs::create_dir(&second).unwrap();
+    std::fs::create_dir(&edited).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_numera-hook-maker"))
         .args(["wizard", "--tool-root"])
         .arg(root)
@@ -232,9 +232,104 @@ fn interactive_batch_supports_per_hook_events_clients_and_targets() {
         .spawn()
         .unwrap();
     let input = format!(
-        "1\n1\n3,4\n2\n3\n2\n{}\ndone\n5\nUserPromptSubmit\n3\n{}\ndone\ny\n0\n",
+        "1\n1\n3-31\n0\n3,4\n\n2\n{}\ndone\n0\nundo\n{}\ndone\ny\n0\n",
         first.display(),
-        second.display()
+        edited.display()
+    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let transcript = String::from_utf8(out.stdout).unwrap();
+    let expected = concat!(
+        "Configuring 29 hooks: Ai-Memory-Check, Ai-Memory-Load, Ci-Status-Check, ",
+        "Dependabot-Check, Github-Baseline-Check, Git-Sync-Check, Feature-Request-Check, ",
+        "Speckit-Check, Cbm-Read-Check, Cbm-Update-Check, Docs-Freshness-Check, ",
+        "Graph-Read-Check, Graph-Update-Check, Large-File-Check, Mcp-Usage-Check, ",
+        "Rules-Check, Skills-Check, Secrets-Check, Ignore-Rules-Check, ",
+        "Dependency-Version-Check, Test-Temp-Cleanup, Test-Plan-Check, Test-Run-Guard, ",
+        "Test-Completion-Check, Utf8-Encoding-Check, Synapse-Rules-Check, ",
+        "Session-Summary-Check, Install-Location-Check, Writing-Voice-Check"
+    );
+    assert!(transcript.contains(expected));
+    assert!(transcript.contains("Recommended events per hook / same client / projects"));
+    assert!(transcript.contains("(one set of target answers)"));
+    assert!(transcript.contains("Configure each hook separately"));
+    assert!(transcript.contains("(ask per hook)"));
+    assert_eq!(
+        transcript.matches("How should they be configured?").count(),
+        2
+    );
+    assert!(transcript.contains("back=0"));
+    assert!(transcript.contains("quit=exit"));
+    assert!(!first.join(".claude/settings.local.json").exists());
+    assert!(!edited.join(".codex/hooks.json").exists());
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(edited.join(".claude/settings.local.json")).unwrap())
+            .unwrap();
+    assert!(settings["hooks"]["Stop"].is_array());
+    assert!(settings["hooks"]["SessionStart"].is_array());
+    assert!(settings["hooks"]["UserPromptSubmit"].is_array());
+}
+
+#[test]
+fn batch_menu_cancel_and_exit_leave_registrations_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    for input in [
+        format!("1\n1\n3-31\n\n2\n{}\ndone\nn\n0\n", project.display()),
+        "1\n1\n3-31\nexit\n".to_owned(),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_numera-hook-maker"))
+            .args(["wizard", "--tool-root"])
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert!(!project.join(".claude").exists());
+        assert!(!project.join(".codex").exists());
+        assert!(!project.join(".agents").exists());
+        assert!(!project.join(".opencode").exists());
+    }
+}
+
+#[test]
+fn interactive_batch_supports_per_hook_events_clients_and_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let first = root.join("first");
+    let second = root.join("second");
+    let edited = root.join("edited");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    std::fs::create_dir(&edited).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_numera-hook-maker"))
+        .args(["wizard", "--tool-root"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = format!(
+        "1\n1\n3,4\n2\n3\n2\n{}\ndone\n5\nUserPromptSubmit\n3\n{}\ndone\n0\nundo\n{}\ndone\ny\n0\n",
+        first.display(),
+        second.display(),
+        edited.display()
     );
     child
         .stdin
@@ -248,12 +343,14 @@ fn interactive_batch_supports_per_hook_events_clients_and_targets() {
         serde_json::from_slice(&std::fs::read(first.join(".claude/settings.local.json")).unwrap())
             .unwrap();
     let second_doc: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(second.join(".codex/hooks.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(edited.join(".codex/hooks.json")).unwrap()).unwrap();
     assert!(first_doc["hooks"]["SessionStart"].is_array());
     assert!(first_doc["hooks"]["Stop"].is_null());
     assert!(second_doc["hooks"]["UserPromptSubmit"].is_array());
     assert!(!first.join(".codex/hooks.json").exists());
     assert!(!second.join(".claude/settings.local.json").exists());
+    assert!(!second.join(".codex/hooks.json").exists());
+    assert!(!edited.join(".claude/settings.local.json").exists());
 }
 
 #[test]

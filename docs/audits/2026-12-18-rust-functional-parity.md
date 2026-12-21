@@ -146,3 +146,26 @@ all built-in state contracts, changed artifacts, command fields and menu
 confirmation. Native operation keeps the shared binary and user-owned files.
 There is no general interpreter for arbitrary user PowerShell, migration of
 historical per-client script copies or crash-atomic transaction across files.
+
+## Multi-hook wizard follow-up for 2.3.0
+
+The final PowerShell source at `e285254` defines the batch prompt and
+confirmation loop in `scripts/Setup-SyncGroupInstallFlows.ps1`. For all
+31 built-in hooks, the Rust catalog matches the ordered events selected by
+`Get-HookRecommendedEvents` using the presentation metadata, example
+settings and fallback in that order. All 31 have native dispatch entries.
+
+Rust Anything compared two isolated PowerShell adapters with their Rust
+counterparts. Both gates passed without dropped cases or accepted differences.
+
+| Behavior | Recorded matches | Fresh matches | Fresh seed |
+| --- | ---: | ---: | ---: |
+| Selection count, names, prompt and mode decisions | 214/214 | 99/99 | 514284328 |
+| Confirmation, cancellation and target editing | 225/225 | 100/100 | 614932 |
+
+The PowerShell adapters replace console I/O with recorded answers. Separate
+CLI tests in `crates/nhm-cli/tests/custom_parity.rs` exercise the native
+wizard against temporary projects. They check the 29-hook range `3-31`,
+shared and individual target edits, and cancellation without registration.
+The comparisons cover these decisions and text. They do not establish
+identical terminal styling or equivalence of every dynamic PowerShell path.

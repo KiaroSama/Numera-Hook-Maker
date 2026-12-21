@@ -105,20 +105,20 @@ fn current_evidence_and_unresolved_gates_control_readiness() {
 #[test]
 fn closing_summary_requires_two_actual_sections_not_examples_or_placeholders() {
     for accepted in [
-        "DONE: tests passed\nREMAINING: none",
-        "## DONE\n- tests passed\n## REMAINING\n- review",
-        "انجام شده: تست شد\nباقی مانده: بازبینی",
-        "\u{200f}DONE: tests passed\nREMAINING: none",
+        "**DONE: tests passed**\n\n\n**REMAINING: none**",
+        "**انجام شده: تست شد**\n\n\n**باقی مانده: بازبینی**",
+        "\u{200f}**DONE: tests passed**\n\n\n**REMAINING: none**",
     ] {
         assert!(test_generation_summary_text(accepted), "{accepted}");
     }
     for rejected in [
         "",
-        "DONE: tests passed\nREMAINING: TODO",
-        "REMAINING: review\nDONE: tests passed",
-        "> DONE: tests passed\n> REMAINING: review",
-        "~~~example\nDONE: tests passed\nREMAINING: review\n~~~",
-        "DONE: <notes>\nREMAINING: review",
+        "## DONE\n- tests passed\n## REMAINING\n- review",
+        "**DONE: tests passed**\n\n\n**REMAINING: TODO**",
+        "**REMAINING: review**\n\n\n**DONE: tests passed**",
+        "> **DONE: tests passed**\n\n\n> **REMAINING: review**",
+        "~~~example\n**DONE: tests passed**\n\n\n**REMAINING: review**\n~~~",
+        "**DONE: <notes>**\n\n\n**REMAINING: review**",
     ] {
         assert!(!test_generation_summary_text(rejected), "{rejected}");
     }

@@ -330,10 +330,21 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         }
     }
 
-    if config.get("GITHUB_BASELINE_SKIP_GH").map(String::as_str) != Some("1")
-        && let Some(about_gap) = get_github_about_gap(&repo_slug)
+    let metadata = if config.get("GITHUB_BASELINE_SKIP_GH").map(String::as_str) != Some("1") {
+        get_github_repo_metadata(&repo_slug)
+    } else {
+        None
+    };
+    if let Some(about_gap) = metadata
+        .as_ref()
+        .and_then(|val| get_github_about_gap(&repo_slug, val))
     {
         findings.push(about_gap);
+    }
+    if badge_state.raw_coverage_endpoint
+        && let Some(gap) = raw_coverage_endpoint_gap(metadata.as_ref())
+    {
+        findings.push(gap.to_owned());
     }
 
     if findings.is_empty() {
@@ -556,7 +567,7 @@ fn parse_dependabot_coverage(text: &str, covered: &mut HashSet<String>, malforme
     }
 }
 
-fn get_github_about_gap(repository: &str) -> Option<String> {
+fn get_github_repo_metadata(repository: &str) -> Option<Value> {
     if std::env::var("GITHUB_BASELINE_SKIP_GH").ok().as_deref() == Some("1") {
         return None;
     }
@@ -572,7 +583,7 @@ fn get_github_about_gap(repository: &str) -> Option<String> {
             "view",
             repository,
             "--json",
-            "description,homepageUrl",
+            "description,homepageUrl,isPrivate",
         ])
         .env("GH_HOST", "github.com")
         .env("GH_PROMPT_DISABLED", "1")
@@ -581,7 +592,25 @@ fn get_github_about_gap(repository: &str) -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    let val: Value = serde_json::from_slice(&out.stdout).ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn raw_coverage_endpoint_gap(metadata: Option<&Value>) -> Option<&'static str> {
+    match metadata
+        .and_then(|val| val.get("isPrivate"))
+        .and_then(Value::as_bool)
+    {
+        Some(false) => None,
+        Some(true) => Some(
+            "- Badge #2 private repository uses a raw.githubusercontent.com Shields endpoint, which can render invalid/inaccessible. Use public GitHub Pages or CI-updated assets/badges/coverage.svg.",
+        ),
+        None => Some(
+            "- Badge #2 raw.githubusercontent.com Shields endpoint: repository visibility is unknown. If private, use public GitHub Pages or CI-updated assets/badges/coverage.svg.",
+        ),
+    }
+}
+
+fn get_github_about_gap(repository: &str, val: &Value) -> Option<String> {
     let desc = val.get("description")?.as_str().unwrap_or("");
     let home = val.get("homepageUrl")?.as_str().unwrap_or("");
     let expected = format!("https://github.com/{repository}");

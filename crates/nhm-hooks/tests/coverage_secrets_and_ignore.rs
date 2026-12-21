@@ -109,13 +109,13 @@ fn secrets_classify_covers_overrides_patterns_and_stale_public_removal() {
     let pem = format!("-----{} {}-----", "BEGIN RSA", "PRIVATE KEY");
     let gh_tok = format!("{}{}", "ghp_", "a".repeat(24));
     let slack_tok = format!("{}{}", "xoxb-", "1234567890-abc");
-    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+    let jwt = ["eyJfixtureHeader", "fixturePayload", "fakeSignature"].join(".");
     let uri_cred = format!("https://{}:{}@example.invalid/db", "user", "pass");
     let entropy = "AbCdEfGhIjKlMnOpQrSt1234";
     assert!(test_credential_like_value(&pem, true));
     assert!(test_credential_like_value(&gh_tok, true));
     assert!(test_credential_like_value(&slack_tok, true));
-    assert!(test_credential_like_value(jwt, true));
+    assert!(test_credential_like_value(&jwt, true));
     assert!(test_credential_like_value(&uri_cred, true));
     assert!(test_credential_like_value("Bearer token-value-123", true));
     assert!(!test_credential_like_value(entropy, true));

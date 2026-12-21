@@ -500,6 +500,7 @@ fn persist(
     mode: RemovalMode,
 ) -> Result<(), String> {
     with_install_registry_lock(tool, || {
+        crate::registry::storage::restore_registry_journal(tool)?;
         let id = &original.id;
         let mut full = checked_registry(tool, id)?;
         let index = full
