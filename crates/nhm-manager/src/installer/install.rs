@@ -310,7 +310,14 @@ fn install_hook_inner(
     };
     let record_id =
         crate::registry::model::derive_install_record_id(&friendly_name, &scope_key, &req.profile);
-    let existing_rec = get_install_record_by_id(&req.tool_root, &record_id);
+    // Repair bindings already carry each saved timeout. Only native wrapper
+    // ownership still needs the prior record during a repair.
+    let needs_native = scope == "project" && entry.is_some_and(|e| e.supports_native_pre_push);
+    let existing_rec = if bindings.is_none() || needs_native {
+        get_install_record_by_id(&req.tool_root, &record_id)
+    } else {
+        None
+    };
     let prev_timeout = existing_rec.as_ref().and_then(|r| {
         client_ids
             .iter()
@@ -433,7 +440,7 @@ fn install_hook_inner(
     }
 
     let mut native_git = None;
-    if scope == "project" && entry.is_some_and(|e| e.supports_native_pre_push) {
+    if needs_native {
         let prior = existing_rec.as_ref().and_then(|r| r.native_git.as_ref());
         match install_ignore_pre_push(
             &friendly_name,
@@ -454,7 +461,12 @@ fn install_hook_inner(
         acc.set("nativeGit", ComponentStatus::Skipped, "notApplicable", "");
     }
 
-    if scope == "project"
+    // Fleet repair has a final bridge pass per project. Deferring here avoids
+    // re-reading settings and publishing three files for every repaired hook.
+    // Direct repairs and relocations still need their own bridge sync.
+    let fleet_repair = bindings.is_some() && req.skip_registry_write;
+    if !fleet_repair
+        && scope == "project"
         && (subrecords.contains_key("claude")
             || subrecords.contains_key("antigravity")
             || subrecords.contains_key("opencode"))
