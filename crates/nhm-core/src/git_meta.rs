@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
 
-use chrono::{DateTime, Utc};
+use crate::clock::Utc;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -208,7 +208,7 @@ pub fn get_repo_state_fingerprint(project_root: &str) -> String {
 }
 
 /// Computes the latest commit or dirty-worktree modification timestamp in UTC (`hooks/_hooklib.ps1:644`).
-pub fn get_latest_work_time_utc(project_root: &str) -> Option<DateTime<Utc>> {
+pub fn get_latest_work_time_utc(project_root: &str) -> Option<Utc> {
     let physical = get_repository_physical_root(project_root).ok()?;
     let repo_root = find_git_repo_root(&physical)?;
     let dirs = resolve_git_dirs(&repo_root).ok()?;
@@ -219,10 +219,10 @@ pub fn get_latest_work_time_utc(project_root: &str) -> Option<DateTime<Utc>> {
         return None;
     }
 
-    let mut latest: Option<DateTime<Utc>> = resolve_head_commit_time_utc(&dirs);
+    let mut latest: Option<Utc> = resolve_head_commit_time_utc(&dirs);
     for (_, meta) in walk_worktree_files(Path::new(&dirs.repo_root)) {
         if let Ok(mtime) = meta.modified() {
-            let dt: DateTime<Utc> = mtime.into();
+            let dt: Utc = mtime.into();
             if latest.is_none_or(|cur| dt > cur) {
                 latest = Some(dt);
             }
@@ -518,7 +518,7 @@ fn read_ref(git_dir: &Path, common_dir: &Path, rel: &str, depth: u8) -> Option<S
     None
 }
 
-fn resolve_head_commit_time_utc(dirs: &GitDirs) -> Option<DateTime<Utc>> {
+fn resolve_head_commit_time_utc(dirs: &GitDirs) -> Option<Utc> {
     let head_oid = resolve_head_oid(dirs);
     if let Some(reflog) = read_git_text(&Path::new(&dirs.git_dir).join("logs").join("HEAD"))
         && let Some(re) = RE_REFLOG_TIME.as_ref()
@@ -536,7 +536,7 @@ fn resolve_head_commit_time_utc(dirs: &GitDirs) -> Option<DateTime<Utc>> {
             }
         }
         if let Some(ts) = matched_oid.or(last_any)
-            && let Some(dt) = DateTime::from_timestamp(ts, 0)
+            && let Some(dt) = Utc::from_timestamp(ts, 0)
         {
             return Some(dt);
         }

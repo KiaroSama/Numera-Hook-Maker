@@ -204,7 +204,7 @@ fn repair_legacy_obligations_retires_ordinary_failure_and_repairs_terminated_res
         .pending_notes
         .insert(term_key.clone(), json!({"reason":"old","baseline":5}));
 
-    ledger.repair_legacy_obligations();
+    ledger.repair_legacy_obligations().unwrap();
     assert!(ledger.retired_notes.contains_key(&ord_key));
     assert!(!ledger.pending_notes.contains_key(&ord_key));
     assert!(ledger.test_note_obligation_actionable(&ledger.pending_notes[&term_key]));
@@ -259,7 +259,8 @@ fn apply_disk_document_handles_legacy_fields_expired_markers_and_caps() {
     assert!(ledger.recovery_associations.contains_key("inc-1"));
     assert!(ledger.historical_dispositions.contains_key("hr-1"));
     assert!(ledger.resolved_incidents.len() <= MAX_RESOLVED_INCIDENTS);
-    assert!(ledger.pending_notes.len() <= MAX_PENDING_NOTES);
+    assert_eq!(ledger.pending_notes.len(), MAX_PENDING_NOTES + 5);
+    assert!(ledger.pending_overflow);
 
     // Re-apply disk doc (non-initial) merges actionable entry over non-actionable.
     let merge_doc = json!({

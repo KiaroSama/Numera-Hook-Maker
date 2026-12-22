@@ -284,6 +284,15 @@ fn scan_status_fixture(
     root: &std::path::Path,
     options: &[&str],
 ) -> serde_json::Value {
+    scan_status_with_exit(env, root, options, 0)
+}
+
+fn scan_status_with_exit(
+    env: &IsolatedEnv,
+    root: &std::path::Path,
+    options: &[&str],
+    expected: i32,
+) -> serde_json::Value {
     let report = env.root.join("reports/status.json");
     let result_path = report.to_string_lossy();
     let tool_root = env.tool_root.to_string_lossy();
@@ -299,7 +308,7 @@ fn scan_status_fixture(
     ];
     args.extend_from_slice(options);
     let output = env.run(&args, "", None);
-    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert_eq!(output.code, expected, "{}", output.stderr);
     serde_json::from_slice(&fs::read(report).unwrap()).unwrap()
 }
 
@@ -337,8 +346,8 @@ fn status_groups_inert_client_registrations_and_prunes_dependency_directories() 
         fs::read(&codex_path).unwrap(),
     ];
     let report = scan_status_fixture(&env, &env.project, &["--no-persist"]);
-    assert_eq!(report["overall"], "ok", "{report}");
-    assert_eq!(report["coverage"]["complete"], true);
+    assert_eq!(report["overall"], "partial", "{report}");
+    assert_eq!(report["coverage"]["complete"], false);
     assert_eq!(report["coverage"]["prunedNames"], json!(["node_modules"]));
     assert_eq!(report["counts"]["settingsFiles"], 2);
     assert_eq!(report["counts"]["logicalHooks"], 2);
@@ -436,7 +445,9 @@ fn status_reports_findings_without_overwriting_an_unreadable_registry() {
         ".claude/settings.local.json",
         &json!({"hooks": {"Stop": [{"hooks": [{"command": "external-note-helper.exe"}]}]}}),
     );
-    let report = scan_status_fixture(&env, &env.project, &[]);
+    let report = scan_status_with_exit(&env, &env.project, &[], 1);
+    assert_eq!(report["persisted"], false);
+    assert_eq!(report["overall"], "partial");
     assert_eq!(report["counts"]["logicalHooks"], 1, "{report}");
     assert_eq!(report["recordsAdded"], 0);
     assert!(

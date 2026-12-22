@@ -3,9 +3,8 @@ use std::path::Path;
 use std::process::Command;
 
 use nhm_hooks::docs_freshness_check::git_ro::{
-    diff_commit_vs_worktree, diff_merge_base_to_head, git_blob_sha1, has_real_content_change,
-    list_index_entries, oid_hex, parse_oid_hex, resolve_git_dirs, rev_parse_head,
-    rev_parse_upstream,
+    diff_commit_vs_worktree, diff_merge_base_to_head, has_real_content_change, list_index_entries,
+    oid_hex, parse_oid_hex, resolve_git_dirs, rev_parse_head, rev_parse_upstream,
 };
 use nhm_hooks::ignore_rules_check;
 use nhm_hooks::large_file_check;
@@ -39,6 +38,7 @@ fn init_repo(dir: &Path) {
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -81,7 +81,9 @@ fn docs_freshness_git_ro_covers_worktrees_detached_head_and_diffs() {
     assert!(rev_parse_upstream(&dirs).is_none());
     let entries = list_index_entries(&dirs);
     assert!(entries.len() >= 3);
-    let sha = git_blob_sha1(b"hello\n");
+    let oid = git(&repo, &["rev-parse", "HEAD:extra.txt"]);
+    let sha = parse_oid_hex(oid.trim()).expect("Git object ID");
+    assert_eq!(oid_hex(&sha), oid.trim());
     assert_eq!(parse_oid_hex(&oid_hex(&sha)), Some(sha));
     assert!(parse_oid_hex("short").is_none());
 
@@ -133,7 +135,7 @@ fn docs_freshness_git_ro_covers_worktrees_detached_head_and_diffs() {
 #[test]
 fn secrets_ignore_large_and_utf8_cover_real_repo_paths() {
     const CHILD: &str = "NHM_W3_HOOKS_FS";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let repo = root.join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -224,3 +226,6 @@ fn secrets_ignore_large_and_utf8_cover_real_repo_paths() {
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

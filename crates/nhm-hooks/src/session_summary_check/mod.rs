@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::sync::LazyLock;
 
-use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use nhm_protocol::delivery::{get_delivery_identity, invoke_delivery_claim};
 use nhm_protocol::reply_lang::{get_reply_language_line, update_reply_language};
@@ -102,19 +101,28 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     let cwd = input.cwd_str();
     let session_id = input.session_id_str();
-    let project_key = short_hash(&cwd.to_lowercase());
+    let project_key = nhm_protocol::stop_ledger::get_local_project_key(cwd);
     let state_key = get_stop_project_key(cwd);
 
     let mut language_line = String::new();
     if event_name == "UserPromptSubmit" {
-        let _ = update_reply_language(Some(&val));
-        if !is_injected_prompt_text(input.prompt_str()) {
-            language_line = get_reply_language_line(Some(&val), "");
+        if !is_injected_prompt_text(input.prompt_str())
+            && update_reply_language(Some(&val)) == "persian"
+        {
+            language_line = nhm_protocol::reply_lang::REPLY_LANGUAGE_LINE.to_owned();
         }
     } else if matches!(input.source.as_deref(), Some("compact" | "resume")) {
         language_line = get_reply_language_line(Some(&val), "");
     }
 
+    let warn = |warning: String| {
+        let text = if language_line.is_empty() {
+            warning
+        } else {
+            format!("{language_line}\n{warning}")
+        };
+        system_warning_out(text, client)
+    };
     let config = read_hook_env_for("Session-Summary-Check");
     let cooldown_minutes = config
         .get("COOLDOWN_MINUTES")
@@ -123,9 +131,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .unwrap_or(DEFAULT_COOLDOWN_MINUTES);
 
     let Some(sdir) = hookmaker_state_dir() else {
-        return system_warning_out(
+        return warn(
             "SESSION SUMMARY: reservation UNVERIFIED: state-unavailable; no completion.".to_owned(),
-            client,
         );
     };
     let claim_path = sdir.join(format!("SessionSummary-{state_key}.txt.claims.json"));
@@ -139,20 +146,16 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     ) {
         Ok(outcome) => outcome,
         Err(reason) => {
-            return system_warning_out(
-                format!("SESSION SUMMARY: reservation UNVERIFIED: {reason}; no completion."),
-                client,
-            );
+            return warn(format!(
+                "SESSION SUMMARY: reservation UNVERIFIED: {reason}; no completion."
+            ));
         }
     };
     if !claim.ok {
-        return system_warning_out(
-            format!(
-                "SESSION SUMMARY: reservation UNVERIFIED: {}; no completion.",
-                claim.reason
-            ),
-            client,
-        );
+        return warn(format!(
+            "SESSION SUMMARY: reservation UNVERIFIED: {}; no completion.",
+            claim.reason
+        ));
     }
     if !claim.admitted {
         if !language_line.is_empty() {

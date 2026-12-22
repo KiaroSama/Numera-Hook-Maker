@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use chrono::{SecondsFormat, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_repo_state_fingerprint;
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::paths::{find_git_project_root, is_path_inside, normalize_path};
@@ -136,7 +136,7 @@ pub fn acknowledge(
         "result": result,
         "files": file_list,
         "reason": reason_trim,
-        "timestampUtc": Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        "timestampUtc": Utc::now().utc_nanos(),
     });
     write_json_atomic(&ack_path, &record)?;
     Ok("Docs review acknowledged.".to_owned())
@@ -250,7 +250,7 @@ fn execute_inner(
             "startingHeadSha": head_sha,
             "repoFingerprint": get_repo_state_fingerprint(&root_full),
             "docHashes": doc_hashes,
-            "timestampUtc": Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+            "timestampUtc": Utc::now().utc_nanos(),
         });
         let _ = write_json_atomic(&baseline_path, &baseline);
         return silent_output(event_name, client);

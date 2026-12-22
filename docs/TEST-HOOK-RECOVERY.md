@@ -38,11 +38,14 @@ never infer ownership or disposability from its name or age. The install-registr
 suite covers locked refusal, complete original/config preservation and successful
 replacement after the lock is released on both supported PowerShell hosts.
 
-The canonical changes are in `hooks/Test-Completion-Check/Test-Completion-Check.ps1`,
-its `_deepdebug.ps1`, `_ledger.ps1` and `_recovery.ps1` modules, and
-`hooks/Test-Run-Guard/_commandanalysis.ps1` plus `Test-Run-Guard.ps1`. Regression
-coverage stays in the existing `Test-TestCompletionCheck.ps1` and
-`Test-TestRunGuard.ps1` harnesses with their focused scenario modules.
+The current native producers are `crates/nhm-hooks/src/test_run_guard/` and
+`crates/nhm-hooks/src/test_completion_check/`; the guarded runner lives under
+`crates/nhm-manager/src/guarded_runner/`. The focused CLI test cases
+`test_completion_check_stop_and_cli_flags_validate_strictly` and
+`test_run_guard_catches_bare_cargo_clean_and_allows_workspace_clean` are in
+`crates/nhm-cli/tests/cases/hooks_test_completion_and_guard.rs`.
+The hosted `.github/workflows/ci.yml` test matrix runs the Rust workspace test suite.
+Receipt validation and a passing test do not establish end-to-end client display behavior.
 
 `Test-Completion-Check` activates its deep-debug verdict only when a parsed user
 message starts with `::deep-debug` (optionally followed by the requested scope).
@@ -282,9 +285,9 @@ Read-only audit indexes retain every original hash and truthful observation row,
 
 A child deliberately returning a nonzero exit code is still recorded as failed;
 its enclosing test may pass by asserting that exact outcome. This is not a
-production failure exemption. `Test-TestRunGuard.ps1` isolates nested canonical
+production failure exemption. The former PowerShell `Test-TestRunGuard.ps1` harness (historical) isolated nested canonical
 receipts and active markers with process-local `LOCALAPPDATA` and
-`HOOKMAKER_STATE_DIR`, then restores both in `finally`. The outer suite's genuine
+`HOOKMAKER_STATE_DIR`, then restored both in `finally`. The outer suite's genuine
 receipt remains in the caller's store.
 
 Old fixture receipts accidentally written into a real project are never deleted,
@@ -295,9 +298,12 @@ then support the existing audited equivalent-scope association above. It pins
 only those originals; their nonzero outcomes remain intact, new or different
 failures remain unresolved, and no child is retrospectively called successful.
 
-Focused checks use the existing guarded runner around
-`scripts/Test-TestRunGuard.ps1` and `scripts/Test-TestCompletionCheck.ps1`.
-The latter supports `-ActivationOnly`, `-RecoveryOnly`, `-GroupedRecoveryOnly`, `-OrphanOnly`, `-SurvivorsOnly` and `-EvidenceSelectionOnly` for scoped regressions; `-OrphanOnly` runs the five unpaired-observation cases alone. `-EvidenceSelectionOnly` checks historical versus fresh paired success, both input orders, historical-only STALE and unresolved unsafe evidence for Claude and Codex, plus one-to-one pairing and same-command supersession, with isolated state and artificial ages.
+Current regression coverage includes
+`test_completion_execute_covers_config_warnings_active_abandoned_incident_and_ok`
+in `crates/nhm-hooks/tests/coverage_w2_test_completion.rs` and the focused CLI
+cases listed above. Test results remain scoped to their inputs and platform.
+
+Historical PowerShell evidence (before the Rust port):
 
 The activation regression reproduced 28 failing checks before repair, then passed
 50 focused checks across PowerShell 7 and Windows PowerShell 5.1. The combined

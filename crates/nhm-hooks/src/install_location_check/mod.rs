@@ -7,7 +7,6 @@ pub mod physical_path;
 pub mod recognizers;
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +19,8 @@ use serde_json::Value;
 
 use cargo_policy::get_segment_policy_warnings;
 use physical_path::{
-    get_cached_install_query, get_install_system_drive, resolve_physical_path, test_on_system_drive,
+    get_cached_install_query_for_project, get_install_system_drive, resolve_physical_path,
+    test_on_system_drive,
 };
 use recognizers::get_install_findings;
 
@@ -65,9 +65,14 @@ pub fn get_install_advisories(
 ) -> Vec<String> {
     let session_key = short_hash(&dotnet_to_lower_invariant(session_id));
     let seen_path = state_directory.join(format!("InstallLocation-{session_key}.txt"));
-    let cache_path = state_directory.join(format!("InstallLocation-query-{session_key}.txt"));
+    let cache_path = state_directory.join(format!("InstallLocation-query-v2-{session_key}.txt"));
 
-    let mut seen: HashSet<String> = fs::read_to_string(&seen_path)
+    let can_cache = nhm_core::paths::check_state_file(&seen_path).is_ok()
+        && nhm_core::paths::check_state_file(&cache_path).is_ok();
+    let mut seen: HashSet<String> = can_cache
+        .then(|| nhm_core::verified_file::read_regular_single_link(&seen_path, 1_048_576).ok())
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .map(|s| s.lines().map(|l| l.trim().to_owned()).collect())
         .unwrap_or_default();
 
@@ -122,14 +127,16 @@ pub fn get_install_advisories(
             }
             let mut target = finding.target.clone();
             if target.as_deref().is_none_or(|t| t.trim().is_empty())
+                && can_cache
                 && let Some(ref q) = finding.query
             {
-                target = get_cached_install_query(
+                target = get_cached_install_query_for_project(
                     &cache_path,
                     &q.kind,
                     &q.program,
                     &q.arguments,
                     timeout_seconds,
+                    Path::new(project_root),
                 );
             }
 
@@ -184,17 +191,35 @@ pub fn get_install_advisories(
         }
     }
 
-    if !new_fingerprints.is_empty() {
-        let _ = fs::create_dir_all(state_directory);
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&seen_path)
-        {
-            let _ = write!(file, "{}\r\n", new_fingerprints.join("\r\n"));
-        }
+    if can_cache && !new_fingerprints.is_empty() {
+        let _ = save_fingerprints(&seen_path, &new_fingerprints);
     }
     lines
+}
+
+fn save_fingerprints(path: &Path, fingerprints: &[String]) -> Result<(), String> {
+    use nhm_core::paths::check_state_file;
+    let lock_path = path.with_extension("txt.lock");
+    check_state_file(&lock_path).map_err(|e| e.to_string())?;
+    let _guard = nhm_core::json_io::acquire_file_lock(path, 500)?;
+    check_state_file(path).map_err(|e| e.to_string())?;
+    let mut bytes = match nhm_core::verified_file::read_regular_single_link(path, 1_048_576) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    for fingerprint in fingerprints {
+        bytes.extend_from_slice(fingerprint.as_bytes());
+        bytes.extend_from_slice(b"\r\n");
+    }
+    if bytes.len() > 1_048_576 {
+        return Err("Install notification cache is full".into());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing cache directory")?)
+        .map_err(|e| e.to_string())?;
+    temp.write_all(&bytes).map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {

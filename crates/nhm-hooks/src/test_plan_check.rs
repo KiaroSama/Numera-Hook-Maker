@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_repo_state_fingerprint;
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::json_io::{read_json_file, write_json_file_atomic};
@@ -610,11 +610,6 @@ fn inspect_ci_coverage_status(cwd: &str) -> Option<String> {
         r"(?i)\b(?:llvm-cov|tarpaulin|grcov|pytest-cov|cov-fail-under|coverage|c8|istanbul|jacoco|lcov|coverlet|dotcover)\b|--cov\b|-cover\b",
     )
     .ok()?;
-    let re_thresh = Regex::new(
-        r"(?i)(?:--fail-under(?:-lines)?|--cov-fail-under|fail-under|cov-threshold|coverage[_-]threshold)\s*[=:]\s*(\d{1,3}(?:\.\d+)?)",
-    )
-    .ok()?;
-
     let mut saw_workflow = false;
     let mut saw_coverage = false;
     let mut low_threshold: Option<(String, f64)> = None;
@@ -640,11 +635,7 @@ fn inspect_ci_coverage_status(cwd: &str) -> Option<String> {
         if re_cov.is_match(&text) {
             saw_coverage = true;
         }
-        if let Some(val) = re_thresh
-            .captures_iter(&text)
-            .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
-            .find(|&n| n < 85.0)
-        {
+        if let Some(val) = crate::ci_status_check::below_coverage_threshold(&text) {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -654,7 +645,7 @@ fn inspect_ci_coverage_status(cwd: &str) -> Option<String> {
     }
     if let Some((name, val)) = low_threshold {
         return Some(format!(
-            "CI coverage: {name} threshold {val}% < 85% (raise to >85%)."
+            "CI coverage: {name} threshold {val}% <= 85% (raise to >85%)."
         ));
     }
     if saw_workflow && !saw_coverage {
@@ -686,7 +677,7 @@ mod tests {
         )
         .unwrap();
         let low = inspect_ci_coverage_status(&dir.path().to_string_lossy()).unwrap();
-        assert!(low.contains("70%") && low.contains("< 85%"), "{low}");
+        assert!(low.contains("70%") && low.contains("<= 85%"), "{low}");
 
         fs::write(
             wf_dir.join("ci.yml"),

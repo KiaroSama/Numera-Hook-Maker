@@ -4,13 +4,11 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::get_latest_work_time_utc;
-use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput};
 use nhm_protocol::evidence::{
     TranscriptEventKind, get_structural_refresh_finding, get_transcript_tool_evidence,
-    test_new_gate_fingerprint,
 };
 
 use crate::common::{
@@ -47,7 +45,7 @@ fn test_markdown_work_skipped(name: &str) -> bool {
 }
 
 struct MarkdownScan {
-    newest: Option<DateTime<Utc>>,
+    newest: Option<Utc>,
     count: usize,
     partial: bool,
 }
@@ -59,7 +57,7 @@ fn scan_markdown_folder(
     budget_ms: u64,
     files_left: &mut usize,
 ) -> MarkdownScan {
-    let mut newest: Option<DateTime<Utc>> = None;
+    let mut newest: Option<Utc> = None;
     let mut count = 0usize;
     let mut partial = false;
     let mut stack = vec![(root.to_path_buf(), 0usize)];
@@ -99,7 +97,7 @@ fn scan_markdown_folder(
             if let Ok(meta) = entry.metadata()
                 && let Ok(mod_time) = meta.modified()
             {
-                let dt: DateTime<Utc> = mod_time.into();
+                let dt: Utc = mod_time.into();
                 if newest.is_none_or(|cur| dt > cur) {
                     newest = Some(dt);
                 }
@@ -114,10 +112,10 @@ fn scan_markdown_folder(
     }
 }
 
-fn get_markdown_work_time(project_root: &Path) -> Option<DateTime<Utc>> {
+fn get_markdown_work_time(project_root: &Path) -> Option<Utc> {
     let clock = Instant::now();
     let mut files_left = 5000usize;
-    let mut newest: Option<DateTime<Utc>> = None;
+    let mut newest: Option<Utc> = None;
 
     let Ok(entries) = fs::read_dir(project_root) else {
         return None;
@@ -198,25 +196,42 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 r"(?im)^[ \t-]*GRAPH UPDATE CHECK",
             )
         {
-            if !test_new_gate_fingerprint("GraphUpdateCheck", cwd, &finding.fingerprint) {
+            let client_label = nhm_protocol::client::client_label(
+                client.or_else(nhm_protocol::client::get_hook_client_id),
+            );
+            let gate_marker = hookmaker_state_dir().map(|dir| {
+                (
+                    dir.join(format!(
+                        "GraphUpdateCheck-gate-{client_label}-{}.txt",
+                        nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd)
+                    )),
+                    finding.fingerprint.clone(),
+                )
+            });
+            if gate_marker.as_ref().is_some_and(|(path, fp)| {
+                fs::read_to_string(path).is_ok_and(|seen| seen.trim() == fp)
+            }) {
                 return guard.finish(silent_output(event_name, client));
             }
             let block_msg = format!(
                 "GRAPH UPDATE CHECK: request \"{}\" edited {} project files; no graphify update after the last edit.\nRun `graphify update .` (local AST), or `Graph: not refreshed - <reason>`.{lifecycle_note}",
                 finding.first_prompt, finding.edit_count
             );
-            return guard.finish(stop_block_output(
-                input,
-                StopTarget {
-                    hook_name: HOOK_NAME,
-                    event_name,
-                    finding_fingerprint: &finding.fingerprint,
-                    condition: "required-workflow",
-                },
-                block_msg,
-                &config,
-                client,
-            ));
+            return guard.finish(
+                stop_block_output(
+                    input,
+                    StopTarget {
+                        hook_name: HOOK_NAME,
+                        event_name,
+                        finding_fingerprint: &finding.fingerprint,
+                        condition: "required-workflow",
+                    },
+                    block_msg,
+                    &config,
+                    client,
+                )
+                .with_delivery_marker(gate_marker),
+            );
         }
     }
 
@@ -227,16 +242,19 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .unwrap_or(60);
 
     let state_dir = hookmaker_state_dir();
+    let client_label = nhm_protocol::client::client_label(
+        client.or_else(nhm_protocol::client::get_hook_client_id),
+    );
     let state_path = state_dir.as_ref().map(|d| {
         d.join(format!(
-            "GraphUpdateCheck-{}.txt",
-            short_hash(&cwd.to_ascii_lowercase())
+            "GraphUpdateCheck-{client_label}-{}.txt",
+            nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd)
         ))
     });
     if let Some(ref sp) = state_path
         && let Ok(txt) = fs::read_to_string(sp)
-        && let Ok(dt) = DateTime::parse_from_rfc3339(txt.trim())
-        && (Utc::now() - dt.with_timezone(&Utc)).num_minutes() < cooldown_minutes
+        && let Ok(dt) = Utc::parse_from_rfc3339(txt.trim())
+        && (Utc::now() - dt).as_mins() < cooldown_minutes
     {
         return guard.finish(silent_output(event_name, client));
     }
@@ -249,20 +267,13 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     else {
         return guard.finish(silent_output(event_name, client));
     };
-    let graph_time: DateTime<Utc> = graph_mtime.into();
-    let threshold = graph_time + Duration::minutes(2);
+    let graph_time: Utc = graph_mtime.into();
+    let threshold = graph_time + Duration::from_mins(2);
 
     let code_stale = work_time.is_some_and(|w| w > threshold);
     let md_stale = md_time.is_some_and(|m| m > threshold);
     if !code_stale && !md_stale {
         return guard.finish(silent_output(event_name, client));
-    }
-
-    if let Some(ref dir) = state_dir
-        && let Some(ref sp) = state_path
-    {
-        let _ = fs::create_dir_all(dir);
-        let _ = fs::write(sp, Utc::now().to_rfc3339());
     }
 
     let md_note = if md_stale && (!code_stale || md_time > work_time) {
@@ -273,16 +284,20 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let reason = format!(
         "GRAPH UPDATE CHECK: graph.json stale. {md_note}Graphed/structural impact: graphify update . (local AST); else explain.{lifecycle_note}"
     );
-    guard.finish(stop_block_output(
-        input,
-        StopTarget {
-            hook_name: HOOK_NAME,
-            event_name,
-            finding_fingerprint: "",
-            condition: "advisory",
-        },
-        reason,
-        &config,
-        client,
-    ))
+    guard.finish(
+        stop_block_output(
+            input,
+            StopTarget {
+                hook_name: HOOK_NAME,
+                event_name,
+                finding_fingerprint: "",
+                condition: "advisory",
+            },
+            reason,
+            &config,
+            client,
+        )
+        .with_delivery_fingerprint("graph-stale".to_owned())
+        .with_delivery_marker(state_path.map(|path| (path, Utc::now().to_rfc3339()))),
+    )
 }

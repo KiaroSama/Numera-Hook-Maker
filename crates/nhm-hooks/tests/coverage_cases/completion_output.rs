@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs};
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::RepositoryStateEvidence;
 use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
 use serde_json::{Value, json};
@@ -56,10 +56,10 @@ fn completion_prioritizes_unresolved_incident_over_new_success() {
     let root = dir.path().to_str().unwrap();
     let ledger = CompletionLedger::load(dir.path(), root, "s", 1);
     let recent = Utc::now().to_rfc3339();
-    let old = (Utc::now() - Duration::days(1)).to_rfc3339();
+    let old = (Utc::now() - Duration::from_hours(24)).to_rfc3339();
     let runs = [
         record(Some(
-            json!({"overall":"ok","endedUtc":recent,"projectFingerprint":"exact"}),
+            json!({"overall":"ok","startedUtc":recent,"endedUtc":recent,"projectFingerprint":"exact","exitCode":0,"terminated":false,"leakedProcessIds":[]}),
         )),
         record(Some(
             json!({"overall":"failed","endedUtc":recent,"projectFingerprint":"exact"}),

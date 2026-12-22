@@ -24,8 +24,13 @@ pub fn translate_opencode_to_claude(
         .get("sessionID")
         .and_then(Value::as_str)
         .or_else(|| oc_json.get("session_id").and_then(Value::as_str))
-        .unwrap_or("default");
-    let mut payload = base_claude_payload(session_id, "", project_root);
+        .unwrap_or("");
+    let transcript = oc_json
+        .get("transcriptPath")
+        .or_else(|| oc_json.get("transcript_path"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut payload = base_claude_payload(session_id, transcript, project_root);
 
     match ev {
         "session.context" | "session.generate" | "SessionStart" => {
@@ -119,10 +124,12 @@ pub fn translate_opencode_to_claude(
                 Value::String("Stop".to_owned()),
             );
             payload.insert("stop_hook_active".to_owned(), Value::Bool(false));
-            payload.insert(
-                "last_assistant_message".to_owned(),
-                Value::String(String::new()),
-            );
+            if let Some(message) = oc_json
+                .get("lastAssistantMessage")
+                .or_else(|| oc_json.get("last_assistant_message"))
+            {
+                payload.insert("last_assistant_message".to_owned(), message.clone());
+            }
             Some(TranslatedClaudeCall {
                 original_event: ev.to_owned(),
                 claude_event: "Stop".to_owned(),
@@ -183,12 +190,12 @@ fn read_json_safe(path: &Path) -> Option<Value> {
     serde_json::from_str::<Value>(raw.trim_start_matches('\u{FEFF}')).ok()
 }
 
-fn collect_handlers_from_cfg(
-    cfg: &Value,
+fn collect_handlers_from_cfg<'a>(
+    cfg: &'a Value,
     claude_event: &str,
     match_target: &str,
     seen: &mut HashSet<String>,
-    out: &mut Vec<ClaudeHandlerSpec>,
+    out: &mut Vec<&'a Value>,
 ) {
     let Some(entries) = cfg
         .get("hooks")
@@ -227,15 +234,7 @@ fn collect_handlers_from_cfg(
             if !seen.insert(dedupe_key) {
                 continue;
             }
-            let timeout_sec = h
-                .get("timeout")
-                .and_then(Value::as_u64)
-                .filter(|&t| t > 0)
-                .unwrap_or(DEFAULT_HANDLER_TIMEOUT_SEC);
-            out.push(ClaudeHandlerSpec {
-                command: cmd.to_owned(),
-                timeout_sec,
-            });
+            out.push(h);
         }
     }
 }
@@ -262,40 +261,63 @@ pub fn collect_bridge_handlers(
     claude_event: &str,
     match_target: &str,
 ) -> Vec<ClaudeHandlerSpec> {
+    let configs: Vec<_> = bridge_registration_paths(project_root, client_name)
+        .into_iter()
+        .map(|path| read_json_safe(&path))
+        .collect();
+    collect_bridge_handlers_from_configs(&configs, claude_event, match_target)
+        .into_iter()
+        .map(|handler| ClaudeHandlerSpec {
+            command: handler["command"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+            timeout_sec: handler
+                .get("timeout")
+                .and_then(Value::as_u64)
+                .filter(|&t| t > 0)
+                .unwrap_or(DEFAULT_HANDLER_TIMEOUT_SEC),
+        })
+        .collect()
+}
+
+pub(crate) fn bridge_registration_paths(
+    project_root: &Path,
+    client_name: &str,
+) -> Vec<std::path::PathBuf> {
     let claude_dir = project_root.join(".claude");
-    let base_cfg = read_json_safe(&claude_dir.join("settings.json"));
-    let local_cfg = read_json_safe(&claude_dir.join("settings.local.json"));
+    let mut paths = vec![
+        claude_dir.join("settings.json"),
+        claude_dir.join("settings.local.json"),
+    ];
+    if client_name.eq_ignore_ascii_case("antigravity") {
+        paths.push(project_root.join(".agents").join("numera-hooks.json"));
+    } else if client_name.eq_ignore_ascii_case("opencode") {
+        paths.push(project_root.join(".opencode").join("numera-hooks.json"));
+    }
+    paths
+}
 
-    let claude_disabled = [&base_cfg, &local_cfg].iter().any(|cfg| {
-        cfg.as_ref()
-            .and_then(|v| v.get("disableAllHooks"))
-            .and_then(Value::as_bool)
-            == Some(true)
-    });
-
+pub(crate) fn collect_bridge_handlers_from_configs<'a>(
+    configs: &'a [Option<Value>],
+    claude_event: &str,
+    match_target: &str,
+) -> Vec<&'a Value> {
+    let disabled = |cfg: &Value| cfg.get("disableAllHooks").and_then(Value::as_bool) == Some(true);
+    let claude_disabled = configs.iter().take(2).flatten().any(disabled);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     if !claude_disabled {
-        for cfg in [base_cfg, local_cfg].into_iter().flatten() {
-            collect_handlers_from_cfg(&cfg, claude_event, match_target, &mut seen, &mut out);
+        for cfg in configs.iter().take(2).flatten() {
+            collect_handlers_from_cfg(cfg, claude_event, match_target, &mut seen, &mut out);
         }
     }
-
-    let standalone_path = if client_name.eq_ignore_ascii_case("antigravity") {
-        Some(project_root.join(".agents").join("numera-hooks.json"))
-    } else if client_name.eq_ignore_ascii_case("opencode") {
-        Some(project_root.join(".opencode").join("numera-hooks.json"))
-    } else {
-        None
-    };
-
-    if let Some(sp) = standalone_path
-        && let Some(cfg) = read_json_safe(&sp)
-        && cfg.get("disableAllHooks").and_then(Value::as_bool) != Some(true)
+    if let Some(cfg) = configs.get(2).and_then(Option::as_ref)
+        && !disabled(cfg)
     {
-        collect_handlers_from_cfg(&cfg, claude_event, match_target, &mut seen, &mut out);
+        collect_handlers_from_cfg(cfg, claude_event, match_target, &mut seen, &mut out);
     }
-
     out
 }
 

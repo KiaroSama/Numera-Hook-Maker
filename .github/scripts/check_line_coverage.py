@@ -33,7 +33,12 @@ def main():
     if summary_path := os.environ.get("COVERAGE_SUMMARY_PATH"):
         pathlib.Path(summary_path).write_text(
             json.dumps(
-                {"covered": covered, "total": total, "percent": percent},
+                {
+                    "covered": covered,
+                    "total": total,
+                    "percent": percent,
+                    "revision": os.environ.get("NUMERA_SOURCE_REVISION", ""),
+                },
                 separators=(",", ":"),
             )
             + "\n",
@@ -42,7 +47,9 @@ def main():
     lines = [
         f"Rust line coverage: {covered:,}/{total:,} ({percent:.4f}%)",
         f"Strictly above 90% target: {'MET' if above_target else 'NOT MET'}",
-        f"Measured floor: {floor_bps / 100:.2f}%" if floor_bps else "Measured floor: not yet set",
+        f"Measured floor: {floor_bps / 100:.2f}%"
+        if floor_bps
+        else "Measured floor: not yet set",
     ]
     text = "\n".join(lines)
     print(text)

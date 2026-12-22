@@ -155,7 +155,8 @@ fn only_newer_clean_same_command_supersedes_a_failure() {
         entry(
             path,
             json!({
-                "commandFingerprint":"cmd","recordedUtc":when,"overall":overall,"leakedProcessIds":leaks
+                "commandFingerprint":"cmd","recordedUtc":when,"startedUtc":when,"endedUtc":when,
+                "exitCode":if overall=="ok"{0}else{1},"terminated":false,"overall":overall,"leakedProcessIds":leaks
             }),
         )
     };

@@ -5,12 +5,14 @@
 //! handling standalone `::deep-debug` routing notes once per session.
 
 use std::fs;
+use std::io::{BufReader, Read};
 use std::path::Path;
 use std::sync::LazyLock;
 
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use crate::common::{hookmaker_state_dir, message_output, read_hook_env_for, silent_output};
 
@@ -72,28 +74,20 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .filter(|&v| (1..=MAX_ALLOWED_CHARS).contains(&v))
         .unwrap_or(DEFAULT_MAX_CHARS);
 
-    let Ok(bytes) = fs::read(&memory_path) else {
+    let other_files = list_other_ai_markdown_files(&ai_dir);
+    let Ok(preview) = read_preview(&memory_path, max_chars, &other_files) else {
+        return message_output(
+            event_name,
+            HookResultKind::Context,
+            "Ai-Memory-Load",
+            "Ai-Memory-Load: memory.md could not be fully validated within the input budget."
+                .into(),
+            client,
+        );
+    };
+    let Some((content, invalid_utf8, truncated, fingerprint)) = preview else {
         return silent_output(event_name, client);
     };
-
-    let (mut content, invalid_utf8) = match std::str::from_utf8(&bytes) {
-        Ok(decoded) => {
-            let stripped = decoded.strip_prefix('\u{FEFF}').unwrap_or(decoded);
-            if stripped.trim().is_empty() {
-                return silent_output(event_name, client);
-            }
-            (stripped.to_owned(), false)
-        }
-        Err(_) => (String::new(), true),
-    };
-
-    let other_files = list_other_ai_markdown_files(&ai_dir);
-    let content_token = if invalid_utf8 {
-        format!("invalid-utf8|{}", short_hash(&encode_base64(&bytes)))
-    } else {
-        content.clone()
-    };
-    let fingerprint = short_hash(&format!("{content_token}|{}", other_files.join(",")));
 
     let state_path = state_dir
         .as_ref()
@@ -105,13 +99,6 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         && prev.trim() == fingerprint
     {
         return silent_output(event_name, client);
-    }
-
-    // PowerShell String.Length and Substring count UTF-16 code units.
-    let truncated = !invalid_utf8 && content.encode_utf16().take(max_chars + 1).count() > max_chars;
-    if truncated {
-        content =
-            String::from_utf16_lossy(&content.encode_utf16().take(max_chars).collect::<Vec<_>>());
     }
 
     if let Some(ref dir) = state_dir
@@ -162,6 +149,106 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         lines.join("\n"),
         client,
     )
+}
+
+type Preview = (String, bool, bool, String);
+
+fn read_preview(
+    path: &Path,
+    max_chars: usize,
+    files: &[String],
+) -> std::io::Result<Option<Preview>> {
+    const INPUT_BUDGET: u64 = 16 * 1024 * 1024;
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    let mut reader = BufReader::new(file.take(INPUT_BUDGET + 1));
+    let mut content = String::new();
+    let mut utf8_hash = Sha256::new();
+    let mut encoded_hash = Sha256::new();
+    let mut utf8_tail = Vec::new();
+    let mut encoded_tail = Vec::new();
+    let mut invalid = false;
+    let mut first = true;
+    let mut nonblank = false;
+    let mut truncated = false;
+    let mut units = 0usize;
+    let mut total = 0u64;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > INPUT_BUDGET {
+            return Err(std::io::Error::other("Memory size exceeds input budget"));
+        }
+        encoded_tail.extend_from_slice(&buf[..n]);
+        let take = encoded_tail.len() / 3 * 3;
+        encoded_hash.update(encode_base64(&encoded_tail[..take]).as_bytes());
+        encoded_tail.drain(..take);
+        if invalid {
+            continue;
+        }
+        utf8_tail.extend_from_slice(&buf[..n]);
+        let valid_len = match std::str::from_utf8(&utf8_tail) {
+            Ok(_) => utf8_tail.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => {
+                invalid = true;
+                continue;
+            }
+        };
+        if valid_len == 0 {
+            continue;
+        }
+        let text = std::str::from_utf8(&utf8_tail[..valid_len]).map_err(std::io::Error::other)?;
+        let text = if first {
+            first = false;
+            text.strip_prefix('\u{feff}').unwrap_or(text)
+        } else {
+            text
+        };
+        utf8_hash.update(text.as_bytes());
+        nonblank |= text.chars().any(|ch| !ch.is_whitespace());
+        if !truncated {
+            for ch in text.chars() {
+                if units + ch.len_utf16() > max_chars {
+                    truncated = true;
+                    break;
+                }
+                units += ch.len_utf16();
+                content.push(ch);
+            }
+        }
+        utf8_tail.drain(..valid_len);
+    }
+    let current = fs::metadata(path)?;
+    if total != metadata.len()
+        || current.len() != metadata.len()
+        || current.modified()? != metadata.modified()?
+    {
+        return Err(std::io::Error::other("Memory changed during read"));
+    }
+    invalid |= !utf8_tail.is_empty();
+    if !invalid && !nonblank {
+        return Ok(None);
+    }
+    let fingerprint = if invalid {
+        encoded_hash.update(encode_base64(&encoded_tail).as_bytes());
+        let encoded = hex::encode(encoded_hash.finalize());
+        content.clear();
+        short_hash(&format!(
+            "invalid-utf8|{}|{}",
+            &encoded[..10],
+            files.join(",")
+        ))
+    } else {
+        utf8_hash.update(b"|");
+        utf8_hash.update(files.join(",").as_bytes());
+        hex::encode(utf8_hash.finalize())[..10].to_owned()
+    };
+    Ok(Some((content, invalid, truncated && !invalid, fingerprint)))
 }
 
 fn list_other_ai_markdown_files(ai_dir: &Path) -> Vec<String> {
@@ -252,6 +339,34 @@ mod tests {
                 .is_some_and(|re| re.is_match("please run deep debug now"))
         );
         drop(local);
+    }
+
+    #[test]
+    fn preview_keeps_whole_scalars_and_validates_the_suffix() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("memory.md");
+        let contents = format!("\u{feff}آ😀{}", "x".repeat(20_000));
+        fs::write(&file, &contents).unwrap();
+        let (preview, invalid, truncated, fingerprint) =
+            read_preview(&file, 2, &[]).unwrap().unwrap();
+        assert_eq!(preview, "آ");
+        assert!(!invalid && truncated);
+        assert_eq!(
+            fingerprint,
+            short_hash(&format!("{}|", contents.trim_start_matches('\u{feff}')))
+        );
+        let mut broken = contents.into_bytes();
+        broken.push(0xff);
+        fs::write(&file, &broken).unwrap();
+        let (preview, invalid, _, fingerprint) = read_preview(&file, 2, &[]).unwrap().unwrap();
+        assert!(invalid && preview.is_empty());
+        assert_eq!(
+            fingerprint,
+            short_hash(&format!(
+                "invalid-utf8|{}|",
+                short_hash(&encode_base64(&broken))
+            ))
+        );
     }
 
     #[test]

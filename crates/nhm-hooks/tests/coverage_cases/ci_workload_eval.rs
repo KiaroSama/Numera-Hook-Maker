@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -186,7 +186,7 @@ fn eval_commit_checks_tracks_circleci_states_and_missing_required_check() {
     let dir = TempDir::new().unwrap();
     let checks_ep = format!("repos/{REPO}/commits/{SHA}/check-runs?filter=latest&per_page=100");
     let status_ep = format!("repos/{REPO}/commits/{SHA}/status?per_page=100");
-    let done = (Utc::now() - Duration::seconds(30)).to_rfc3339();
+    let done = (Utc::now() - Duration::from_secs(30)).to_rfc3339();
     let pw = json!({
         "windowsContext": "ci/circleci: win",
         "windowsAppId": "555",

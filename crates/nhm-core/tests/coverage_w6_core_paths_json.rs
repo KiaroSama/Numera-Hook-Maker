@@ -84,7 +84,7 @@ fn write_carryover_file(state_root: &Path, cwd: &str, content: &[u8]) {
 #[test]
 fn w6_paths_env_prefixes_unc_symlinks_loops_markers_and_git_file() {
     const CHILD: &str = "NHM_W6_PATHS";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let base = root.join("base");
         let sibling = root.join("base_extra");
@@ -198,7 +198,7 @@ fn w6_paths_env_prefixes_unc_symlinks_loops_markers_and_git_file() {
 #[test]
 fn w6_json_io_lock_timeout_target_validation_carryover_and_timing() {
     const CHILD: &str = "NHM_W6_JSON_IO";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let lock_target = root.join("nested/locks/data.json");
         let guard = acquire_file_lock(&lock_target, 500).unwrap();
@@ -430,3 +430,6 @@ fn w6_manual_workflow_security_block_map_cycles_and_limits() {
     }
     assert!(!get_manual_workflow_state(&dir.path().join("many").to_string_lossy()).complete);
 }
+
+#[path = "support/child_root.rs"]
+mod child_root;

@@ -330,19 +330,31 @@ pub fn get_ci_literal_workflow(text: &str, path: &str, branch: &str) -> Option<V
     .ok()?;
     let trigger = find_field(&top, "on")?;
     let jobs_f = find_field(&top, "jobs")?;
-    if trigger.value == "[workflow_dispatch]" {
-        if !trigger.body.is_empty() {
-            return None;
-        }
+    let is_scan = matches!(
+        path,
+        ".github/workflows/gitleaks.yml" | ".github/workflows/gitleaks.yaml"
+    );
+    let event = if trigger.value == "[workflow_dispatch]" && trigger.body.is_empty() {
+        "workflow_dispatch"
+    } else if is_scan && trigger.value == "[push]" && trigger.body.is_empty() {
+        "push"
     } else if trigger.value.is_empty() {
         let events = parse_fields(&trigger.body, 2).ok()?;
-        let wd = find_field(&events, "workflow_dispatch")?;
-        if events.len() != 1 || !wd.value.is_empty() || !wd.body.is_empty() {
+        if events.len() != 1 {
             return None;
+        }
+        let (name, field) = &events[0];
+        if !field.value.is_empty() || !field.body.is_empty() {
+            return None;
+        }
+        match name.as_str() {
+            "workflow_dispatch" => "workflow_dispatch",
+            "push" if is_scan => "push",
+            _ => return None,
         }
     } else {
         return None;
-    }
+    };
     if let Some(name_f) = find_field(&top, "name") {
         if !name_f.body.is_empty() {
             return None;
@@ -465,6 +477,12 @@ pub fn get_ci_literal_workflow(text: &str, path: &str, branch: &str) -> Option<V
                 return None;
             };
             let steps = parse_steps(&steps_f.body, os).ok()?;
+            if !steps
+                .iter()
+                .any(|step| step.required && step.uses.is_empty())
+            {
+                return None;
+            }
             let name = match find_field(&job, "name") {
                 Some(nf) => read_scalar(&nf.value.replace("${{ matrix.os }}", &label)).ok()?,
                 None => id.clone(),
@@ -495,8 +513,20 @@ pub fn get_ci_literal_workflow(text: &str, path: &str, branch: &str) -> Option<V
     Some(json!({
         "Path": path,
         "Id": "",
-        "Event": "workflow_dispatch",
+        "Event": event,
         "Branch": branch,
         "Jobs": jobs_out,
     }))
+}
+
+#[cfg(test)]
+mod fleet_regressions {
+    use super::*;
+    #[test]
+    fn regression_ci165_empty_workload() {
+        let skipped = "name: CI\non: [workflow_dispatch]\njobs:\n  test:\n    name: Test\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Windows\n        if: runner.os == 'Windows'\n        run: echo ok\n";
+        assert!(get_ci_literal_workflow(skipped, ".github/workflows/ci.yml", "main").is_none());
+        let applicable = skipped.replace("'Windows'", "'Linux'");
+        assert!(get_ci_literal_workflow(&applicable, ".github/workflows/ci.yml", "main").is_some());
+    }
 }

@@ -6,8 +6,8 @@ use crate::registry::model::{
     RegistryRecord, RegistryStateKind, RegistryUpdateOutcome,
 };
 use crate::registry::validate::validate_managed_record;
-use chrono::Utc;
 use fs2::FileExt;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -241,6 +241,10 @@ fn read_directory_registry(tool_root: &Path) -> InstallRegistryLoadState {
         })
         .collect();
     names.sort();
+    if names.len() > journal::MAX_FILES {
+        return corrupt_state("Registry file bound exceeded.".into());
+    }
+    let mut bytes = 0u64;
     let mut registry = InstallRegistry::default();
     let mut seen = std::collections::HashSet::new();
     let mut corrupt_ids = Vec::new();
@@ -254,6 +258,11 @@ fn read_directory_registry(tool_root: &Path) -> InstallRegistryLoadState {
         let raw = journal::existing(&path, false).and_then(|exists| {
             if !exists {
                 return Err("Registry file disappeared.".to_owned());
+            }
+            let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            bytes = bytes.saturating_add(size);
+            if bytes > journal::MAX_BYTES {
+                return Err("Registry byte bound exceeded.".into());
             }
             fs::read_to_string(&path).map_err(|e| e.to_string())
         });
@@ -378,13 +387,14 @@ pub fn read_install_registry(tool_root: &Path) -> InstallRegistry {
     read_install_registry_state(tool_root).registry
 }
 
-fn find_record_file(tool_root: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn find_record_file(tool_root: &Path, id: &str) -> Result<Option<PathBuf>, String> {
     let path = record_path(tool_root, id)?;
-    if journal::existing(&path, false)? {
-        return Ok(Some(path));
+    let dir = get_install_registry_dir(tool_root);
+    if !journal::existing(&dir, true)? {
+        return Ok(None);
     }
     #[cfg(not(windows))]
-    {
+    let selected = {
         // Keep the earlier name-only lookup for legacy mixed-case extensions.
         let mut matching = Vec::new();
         for entry in fs::read_dir(get_install_registry_dir(tool_root)).map_err(|e| e.to_string())? {
@@ -404,14 +414,28 @@ fn find_record_file(tool_root: &Path, id: &str) -> Result<Option<PathBuf>, Strin
         if matching.len() > 1 {
             return Err(format!("Duplicate registry files for record {id}."));
         }
-        Ok(matching.pop())
-    }
+        matching.pop()
+    };
     #[cfg(windows)]
-    Ok(None)
+    let selected = journal::existing(&path, false)?.then_some(path);
+    #[cfg(not(windows))]
+    let _ = path;
+    if let Some(ref existing) = selected {
+        let filename = existing
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid registry filename")?;
+        let raw = journal::read_text(existing, journal::MAX_BYTES)?;
+        let record = journal::parse_record(filename, &raw)?;
+        if record.id() != id {
+            return Err(format!("Registry record identity does not match {id}."));
+        }
+    }
+    Ok(selected)
 }
 
 fn read_managed_file(path: &Path, id: &str) -> Result<InstallRecord, String> {
-    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let raw = journal::read_text(path, journal::MAX_BYTES)?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -466,11 +490,130 @@ fn write_registry_json_if_changed(path: &Path, value: Value) -> Result<(), Strin
     journal::atomic_text(path, &expected)
 }
 
+fn verify_incremental_growth(
+    dir: &Path,
+    target: &Path,
+    record_bytes: u64,
+    meta_bytes: u64,
+) -> Result<(), String> {
+    verify_growth_with_limits(
+        dir,
+        target,
+        record_bytes,
+        meta_bytes,
+        journal::MAX_FILES,
+        journal::MAX_BYTES,
+    )
+}
+
+fn verify_growth_with_limits(
+    dir: &Path,
+    target: &Path,
+    record_bytes: u64,
+    meta_bytes: u64,
+    max_files: usize,
+    max_bytes: u64,
+) -> Result<(), String> {
+    let existing = journal::existing(target, false)?;
+    if existing
+        && meta_bytes == 0
+        && fs::metadata(target).map_err(|e| e.to_string())?.len() >= record_bytes
+    {
+        // Replacements that cannot grow the committed snapshot need no census.
+        return Ok(());
+    }
+    let mut count = 1 + usize::from(meta_bytes > 0);
+    let mut bytes = record_bytes.saturating_add(meta_bytes);
+    // The directory is authoritative after external changes and journal recovery.
+    // Windows directory enumeration already carries the length and reparse bits.
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            continue;
+        }
+        let metadata = entry.metadata().map_err(|e| e.to_string())?;
+        journal::validate_kind(&path, &metadata, false)?;
+        if path == target
+            || (cfg!(windows) && path.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
+        {
+            continue;
+        }
+        count += 1;
+        bytes = bytes.saturating_add(metadata.len());
+    }
+    if count > max_files || bytes > max_bytes {
+        return Err("Registry growth budget exceeded; review the retained registry records".into());
+    }
+    Ok(())
+}
+
 pub fn save_install_registry_unlocked(
     tool_root: &Path,
     registry: &InstallRegistry,
 ) -> Result<(), String> {
     journal::save(tool_root, registry)
+}
+
+pub(crate) fn replace_legacy_binding(
+    root: &Path,
+    prior: &InstallRecord,
+    mut replacement: InstallRecord,
+) -> RegistryUpdateOutcome {
+    let result = with_install_registry_lock(root, || {
+        journal::restore(root)?;
+        let mut state = read_install_registry_state_unlocked(root)?;
+        if state.state != RegistryStateKind::Ok
+            || !validate_managed_record(&replacement).ok
+            || state
+                .registry
+                .installs
+                .iter()
+                .any(|row| row.id() == replacement.id)
+            || !prior
+                .installed_client_names()
+                .iter()
+                .all(|client| replacement.installed_client_names().contains(client))
+        {
+            return Err("Cannot migrate a partial or conflicting install binding.".into());
+        }
+        let Some(RegistryRecord::Managed(row)) = state
+            .registry
+            .installs
+            .iter_mut()
+            .find(|r| r.id() == prior.id)
+        else {
+            return Err("Legacy binding disappeared before publication.".into());
+        };
+        if row != prior {
+            return Err("Legacy binding changed before publication.".into());
+        }
+        row.id.clone_from(&replacement.id);
+        replacement.extra.clone_from(&prior.extra);
+        state.registry.upsert_managed(replacement);
+        if let Err(error) = save_install_registry_unlocked(root, &state.registry) {
+            return match journal::restore(root) {
+                Ok(_) => Err(error),
+                Err(restore) => Err(format!(
+                    "{error}; registry rollback requires manual recovery: {restore}"
+                )),
+            };
+        }
+        Ok(())
+    });
+    RegistryUpdateOutcome {
+        ok: result.is_ok(),
+        warning: result.err().unwrap_or_default(),
+        quarantine_path: String::new(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn interrupt_next_migration_commit() {
+    journal::INTERRUPT.set(true);
 }
 
 /// Atomically upserts one managed record without re-serializing unrelated record files.
@@ -519,18 +662,29 @@ pub fn update_install_registry(tool_root: &Path, record: InstallRecord) -> Regis
         } else {
             target
         };
+        mini.upsert_managed(record);
+        let val = serde_json::to_value(mini.installs.first().ok_or("Missing updated record")?)
+            .map_err(|e| e.to_string())?;
+        let meta_value = json!({ "version": INSTALL_REGISTRY_SCHEMA_VERSION });
+        verify_incremental_growth(
+            &dir,
+            &target,
+            serde_json::to_string_pretty(&val)
+                .map_err(|e| e.to_string())?
+                .len() as u64,
+            if has_meta {
+                0
+            } else {
+                serde_json::to_string_pretty(&meta_value)
+                    .map_err(|e| e.to_string())?
+                    .len() as u64
+            },
+        )?;
         let meta_path = dir.join(REGISTRY_META_NAME);
         if !has_meta {
-            write_registry_json_if_changed(
-                &meta_path,
-                json!({ "version": INSTALL_REGISTRY_SCHEMA_VERSION }),
-            )?;
+            write_registry_json_if_changed(&meta_path, meta_value)?;
         }
-        mini.upsert_managed(record);
-        if let Some(updated) = mini.installs.first() {
-            let val = serde_json::to_value(updated).map_err(|e| e.to_string())?;
-            write_registry_json_if_changed(&target, val)?;
-        }
+        write_registry_json_if_changed(&target, val)?;
         Ok(RegistryUpdateOutcome {
             ok: true,
             warning: String::new(),

@@ -4,12 +4,15 @@ mod python_scope;
 
 pub use python_scope::{get_normalized_python_name, get_requirement_name};
 
+use crate::ci_status_check::api::capture_command;
+use nhm_core::budget::HookDeadline;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_core::paths::resolve_real_directory_path;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
@@ -24,12 +27,35 @@ use crate::common::{
 };
 
 use python_scope::{
-    expand_python_closure, find_project_python, get_declared_python_packages, read_cached_state,
-    update_classification,
+    find_project_python, get_declared_python_packages, read_cached_state, update_classification,
 };
 
 const HOOK_NAME: &str = "Dependency-Version-Check";
 const DECISION_LINE: &str = "Dependency decisions: <name>=update|keep|defer (<reason>) (or \"Dependency decisions: none - <reason>\")";
+
+static ACTION_USES: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+    Regex::new(r#"(?im)^[ \t]*-?[ \t]*uses[ \t]*:[ \t]*["']?([^\s"'#@]+)@([^\s"'#]+)["']?[ \t]*(?:#[^\r\n]*)?$"#).ok()
+});
+
+fn action_release_major(reference: &str) -> Option<u32> {
+    if reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digits = reference
+        .strip_prefix('v')
+        .or_else(|| reference.strip_prefix('V'))
+        .unwrap_or(reference);
+    let parts: Vec<_> = digits.split('.').collect();
+    if parts.is_empty()
+        || parts.len() > 3
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    parts[0].parse().ok()
+}
 
 /// Executes `Dependency-Version-Check` for the supplied hook input and resolved client.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
@@ -71,6 +97,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .unwrap_or(12);
 
     let root_path = Path::new(&cwd);
+    let deadline = HookDeadline::from_timeout_seconds(
+        crate::common::runtime_timeout(HOOK_NAME).unwrap_or(60),
+        5,
+    );
+
     let excluded = get_hook_excluded_dirs(&["logs", ".cross-project-sync"]);
     let excl_refs: Vec<&str> = excluded.iter().map(String::as_str).collect();
     let discovery =
@@ -97,6 +128,19 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             continue;
         };
         let parent = file.parent().unwrap_or(root_path).to_path_buf();
+        if matches!(
+            name,
+            "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "Cargo.lock"
+                | "go.sum"
+                | "Pipfile.lock"
+                | "composer.lock"
+                | "Gemfile.lock"
+                | "bun.lockb"
+        ) {
+            manifest_files.insert(file.clone());
+        }
         let eco = match name {
             "package.json" => Some("npm"),
             "pnpm-lock.yaml" => Some("pnpm"),
@@ -138,6 +182,31 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         }
     }
 
+    for dirs in manifest_paths.values_mut() {
+        dirs.sort();
+        dirs.dedup();
+        for dir in dirs.iter() {
+            for name in [
+                "package-lock.json",
+                "npm-shrinkwrap.json",
+                "Cargo.lock",
+                "go.sum",
+                "Pipfile.lock",
+                "composer.lock",
+                "Gemfile.lock",
+                "bun.lockb",
+                "pnpm-lock.yaml",
+                "yarn.lock",
+                "uv.lock",
+                "poetry.lock",
+            ] {
+                let path = dir.join(name);
+                if fs::symlink_metadata(&path).is_ok() {
+                    manifest_files.insert(path);
+                }
+            }
+        }
+    }
     let workflows_dir = root_path.join(".github").join("workflows");
     let mut workflow_files: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = fs::read_dir(&workflows_dir) {
@@ -179,9 +248,40 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         }
     }
     for f in &manifest_files {
-        if let Ok(txt) = fs::read_to_string(f) {
-            fp_parts.push(format!("manifest|{}|{}", f.display(), short_hash(&txt)));
+        if deadline.is_exhausted() || nhm_protocol::scope::is_reparse_or_symlink(f) {
+            return message_output(
+                event_name,
+                HookResultKind::Advisory,
+                HOOK_NAME,
+                format!(
+                    "DEPENDENCY VERSION CHECK: manifest inspection incomplete: {}",
+                    f.display()
+                ),
+                client,
+            );
         }
+        let mut bytes = Vec::new();
+        if fs::File::open(f)
+            .and_then(|file| file.take(4_194_305).read_to_end(&mut bytes))
+            .is_err()
+            || bytes.len() > 4_194_304
+        {
+            return message_output(
+                event_name,
+                HookResultKind::Advisory,
+                HOOK_NAME,
+                format!(
+                    "DEPENDENCY VERSION CHECK: manifest evidence unavailable: {}",
+                    f.display()
+                ),
+                client,
+            );
+        }
+        fp_parts.push(format!(
+            "manifest|{}|{}",
+            f.display(),
+            nhm_core::hash::sha256_hex(&bytes)
+        ));
     }
     for wf in &workflow_files {
         if let Ok(txt) = fs::read_to_string(wf) {
@@ -297,8 +397,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     if let Some(ref c) = cached
         && c.fingerprint == fingerprint
-        && let Ok(dt) = DateTime::parse_from_rfc3339(&c.checked_iso)
-        && (Utc::now() - dt.with_timezone(&Utc)).num_minutes() < cooldown_minutes
+        && !c.report.contains("Incomplete (UNKNOWN != fine):")
+        && let Ok(dt) = Utc::parse_from_rfc3339(&c.checked_iso)
+        && (Utc::now() - dt).as_mins() < cooldown_minutes
     {
         if c.report.trim().is_empty() {
             return silent_output(event_name, client);
@@ -316,91 +417,78 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let mut incomplete: BTreeSet<String> = BTreeSet::new();
 
     if let Some(npm_dirs) = manifest_paths.get("npm") {
-        let mut checked_any = false;
+        if npm_dirs.len() > 3 {
+            incomplete.insert(format!(
+                "npm: {} inventory roots omitted",
+                npm_dirs.len() - 3
+            ));
+        }
         for dir in npm_dirs.iter().take(3) {
-            let npm_res = {
-                #[cfg(windows)]
-                {
-                    Command::new("npm.cmd")
-                        .current_dir(dir)
-                        .args(["outdated", "--json"])
-                        .output()
-                        .or_else(|_| {
-                            Command::new("npm")
-                                .current_dir(dir)
-                                .args(["outdated", "--json"])
-                                .output()
-                        })
-                }
-                #[cfg(not(windows))]
-                {
+            let mut cmd = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" });
+            cmd.current_dir(dir).args(["outdated", "--json"]);
+            let (_, mut code, mut txt) =
+                capture_command(&mut cmd, deadline.remaining_seconds().min(15), 1_048_576);
+            if cfg!(windows) && code == 127 {
+                let (_, rc, output) = capture_command(
                     Command::new("npm")
                         .current_dir(dir)
-                        .args(["outdated", "--json"])
-                        .output()
-                }
-            };
-            match npm_res {
-                Ok(out) => {
-                    checked_any = true;
-                    let code = out.status.code().unwrap_or(2);
-                    if code > 1 {
+                        .args(["outdated", "--json"]),
+                    deadline.remaining_seconds().min(15),
+                    1_048_576,
+                );
+                code = rc;
+                txt = output;
+            }
+            let parsed = serde_json::from_str::<Value>(&txt);
+            if code <= 1
+                && let Ok(Value::Object(map)) = parsed
+            {
+                for (name, pkg) in map {
+                    let cur = pkg
+                        .get("current")
+                        .and_then(Value::as_str)
+                        .unwrap_or("(not installed)");
+                    let Some(latest) = pkg
+                        .get("latest")
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.is_empty())
+                    else {
                         incomplete.insert(format!(
-                            "npm {}: `npm outdated --json` fail ({code}).",
+                            "npm {}: malformed inventory",
                             rel_unix_dir(dir, root_path)
                         ));
                         continue;
-                    }
-                    let txt = String::from_utf8_lossy(&out.stdout);
-                    if txt.trim().is_empty() {
-                        continue;
-                    }
-                    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&txt) {
-                        for (name, pkg) in map.into_iter().take(max_findings) {
-                            let cur = pkg
-                                .get("current")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("(not installed)");
-                            let latest = pkg.get("latest").and_then(Value::as_str).unwrap_or("");
-                            let cls = update_classification(cur, latest);
-                            findings.push(format!(
-                                "npm {}: {name} {cur} -> {latest} [{cls}]",
-                                rel_unix_dir(dir, root_path)
-                            ));
-                        }
-                    } else {
-                        incomplete.insert(format!(
-                            "npm {}: bad `npm outdated --json`.",
-                            rel_unix_dir(dir, root_path)
-                        ));
-                    }
+                    };
+                    let cls = update_classification(cur, latest);
+                    findings.push(format!(
+                        "npm {}: {name} {cur} -> {latest} [{cls}]",
+                        rel_unix_dir(dir, root_path)
+                    ));
                 }
-                Err(_) if !checked_any => {
-                    incomplete.insert("npm missing; run `npm outdated --json`.".to_owned());
-                    break;
-                }
-                Err(_) => {}
+            } else {
+                incomplete.insert(format!(
+                    "npm {}: inventory incomplete (exit {code})",
+                    rel_unix_dir(dir, root_path)
+                ));
             }
         }
     }
 
-    if manifest_paths.contains_key("pip") {
+    if let Some(pip_dirs) = manifest_paths.get("pip") {
+        let omitted = pip_dirs.iter().filter(|dir| *dir != root_path).count();
+        if omitted > 0 {
+            incomplete.insert(format!("Python: {omitted} nested inventory roots omitted"));
+        }
         if let Some(py) = find_project_python(root_path, &config) {
-            if let Ok(out) = Command::new(&py)
-                .args(["-m", "pip", "list", "--outdated", "--format=json"])
-                .output()
-            {
-                let txt = String::from_utf8_lossy(&out.stdout);
-                if txt.trim().is_empty() {
-                    if !out.status.success() {
-                        incomplete.insert(format!(
-                            "Python (pip) - `{} -m pip list --outdated --format=json` failed (exit {}).",
-                            py.display(),
-                            out.status.code().unwrap_or(1)
-                        ));
-                    }
-                } else if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&txt) {
+            let (ok, code, txt) = capture_command(
+                Command::new(&py).args(["-m", "pip", "list", "--outdated", "--format=json"]),
+                deadline.remaining_seconds().min(15),
+                1_048_576,
+            );
+            if !ok {
+                incomplete.insert(format!("Python (pip) inventory incomplete (exit {code})"));
+            } else if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&txt) {
+                if !items.is_empty() {
                     let (declared, unreadable) = get_declared_python_packages(root_path);
                     if !unreadable.is_empty() {
                         incomplete.insert(format!(
@@ -409,7 +497,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                         ));
                     }
                     let in_scope = if !declared.is_empty() {
-                        match expand_python_closure(&py, &declared) {
+                        match python_scope::expand_python_closure_bounded(
+                            &py,
+                            &declared,
+                            deadline.remaining_seconds().min(10),
+                        ) {
                             Some(set) => set,
                             None => {
                                 incomplete.insert(
@@ -425,14 +517,16 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                         }
                         HashSet::new()
                     };
-                    let mut count = 0usize;
                     for item in items {
-                        if count >= max_findings {
-                            break;
-                        }
-                        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-                        if name.is_empty() || !in_scope.contains(&get_normalized_python_name(name))
-                        {
+                        let Some(name) = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|name| !name.is_empty())
+                        else {
+                            incomplete.insert("Python (pip): malformed inventory row.".to_owned());
+                            continue;
+                        };
+                        if !in_scope.contains(&get_normalized_python_name(name)) {
                             continue;
                         }
                         let ver = item.get("version").and_then(Value::as_str).unwrap_or("");
@@ -440,15 +534,18 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                             .get("latest_version")
                             .and_then(Value::as_str)
                             .unwrap_or("");
+                        if ver.is_empty() || latest.is_empty() {
+                            incomplete
+                                .insert("Python (pip): malformed version evidence.".to_owned());
+                            continue;
+                        }
                         let cls = update_classification(ver, latest);
                         findings.push(format!("pip: {name} {ver} -> {latest} [{cls}]"));
-                        count += 1;
                     }
-                } else {
-                    incomplete.insert(
-                        "Python (pip): bad `pip list --outdated --format=json`.".to_owned(),
-                    );
                 }
+            } else {
+                incomplete
+                    .insert("Python (pip): bad `pip list --outdated --format=json`.".to_owned());
             }
         } else {
             incomplete.insert(
@@ -484,49 +581,40 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     }
 
     if let Some(go_dirs) = manifest_paths.get("go") {
-        let mut go_present = true;
+        if go_dirs.len() > 3 {
+            incomplete.insert(format!("Go: {} inventory roots omitted", go_dirs.len() - 3));
+        }
+        static RE_GO_MOD: std::sync::LazyLock<Option<Regex>> =
+            std::sync::LazyLock::new(|| Regex::new(r"^(\S+)\s+(\S+)\s+\[(\S+)\]$").ok());
         for dir in go_dirs.iter().take(3) {
-            match Command::new("go")
-                .current_dir(dir)
-                .args(["list", "-u", "-m", "all"])
-                .output()
-            {
-                Ok(out) if out.status.success() => {
-                    let txt = String::from_utf8_lossy(&out.stdout);
-                    static RE_GO_MOD: std::sync::LazyLock<Option<Regex>> =
-                        std::sync::LazyLock::new(|| {
-                            Regex::new(r"^(\S+)\s+(\S+)\s+\[(\S+)\]$").ok()
-                        });
-                    if let Some(re) = RE_GO_MOD.as_ref() {
-                        for line in txt.lines().take(max_findings) {
-                            if let Some(caps) = re.captures(line) {
-                                let cls = update_classification(&caps[2], &caps[3]);
-                                findings.push(format!(
-                                    "go {}: {} {} -> {} [{cls}]",
-                                    rel_unix_dir(dir, root_path),
-                                    &caps[1],
-                                    &caps[2],
-                                    &caps[3]
-                                ));
-                            }
-                        }
+            let (ok, code, txt) = capture_command(
+                Command::new("go")
+                    .current_dir(dir)
+                    .args(["list", "-u", "-m", "all"]),
+                deadline.remaining_seconds().min(15),
+                1_048_576,
+            );
+            if !ok {
+                incomplete.insert(format!(
+                    "Go {}: inventory incomplete (exit {code})",
+                    rel_unix_dir(dir, root_path)
+                ));
+                continue;
+            }
+            if let Some(re) = RE_GO_MOD.as_ref() {
+                for line in txt.lines() {
+                    if let Some(caps) = re.captures(line) {
+                        let cls = update_classification(&caps[2], &caps[3]);
+                        findings.push(format!(
+                            "go {}: {} {} -> {} [{cls}]",
+                            rel_unix_dir(dir, root_path),
+                            &caps[1],
+                            &caps[2],
+                            &caps[3]
+                        ));
                     }
                 }
-                Ok(out) => {
-                    incomplete.insert(format!(
-                        "Go {}: `go list -u -m all` fail ({}).",
-                        rel_unix_dir(dir, root_path),
-                        out.status.code().unwrap_or(1)
-                    ));
-                }
-                Err(_) => {
-                    go_present = false;
-                    break;
-                }
             }
-        }
-        if !go_present {
-            incomplete.insert("go missing; run `go list -u -m all`.".to_owned());
         }
     }
 
@@ -543,12 +631,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         ("docker/setup-buildx-action", 2),
         ("cloudflare/wrangler-action", 2),
     ];
-    if let Ok(uses_re) = Regex::new(r#"(?im)^\s*-?\s*uses\s*:\s*["']?([^\s"'#@]+)@v?(\d+)"#) {
+    if let Some(uses_re) = ACTION_USES.as_ref() {
         for wf in &workflow_files {
             if let Ok(txt) = fs::read_to_string(wf) {
                 let wname = wf.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 for caps in uses_re.captures_iter(&txt) {
-                    if let Ok(major) = caps[2].parse::<u32>()
+                    if let Some(major) = action_release_major(&caps[2])
                         && action_min.iter().any(|&(a, m)| a == &caps[1] && major < m)
                     {
                         findings.push(format!(
@@ -668,7 +756,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             report_lines.push(format!("DEPENDENCY VERSION CHECK ({cwd}):"));
         }
         report_lines.push("Incomplete (UNKNOWN != fine):".to_owned());
-        for i in incomplete {
+        for i in &incomplete {
             report_lines.push(format!("- {i}"));
         }
     }
@@ -703,3 +791,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         client,
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/dep_fleet.rs"]
+mod fleet_regressions;

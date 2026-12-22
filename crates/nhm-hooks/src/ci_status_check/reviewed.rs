@@ -192,9 +192,9 @@ pub fn convert_from_ci_reviewed_policy(
         return None;
     }
 
-    if schema == 2 {
+    if schema == 2 || schema == 3 && policy.get("closure").is_some() {
         let cl_obj = policy.get("closure")?;
-        if cl_obj.get("schema").and_then(Value::as_i64) != Some(2) {
+        if !matches!(cl_obj.get("schema").and_then(Value::as_i64), Some(2 | 3)) {
             return None;
         }
         let docs: Vec<String> = cl_obj
@@ -203,7 +203,12 @@ pub fn convert_from_ci_reviewed_policy(
             .iter()
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect();
-        let cands = cl_obj.get("candidates").and_then(Value::as_array)?;
+        let cands = super::docs_carryover::collect_reviewed_reader_candidates(
+            ctx,
+            project_root,
+            sha,
+            &docs,
+        )?;
         if !test_ci_reviewed_closure(
             ctx,
             &ClosureCheck {
@@ -212,7 +217,7 @@ pub fn convert_from_ci_reviewed_policy(
                 sha,
                 policy: cl_obj,
                 files: &docs,
-                candidates: cands,
+                candidates: &cands,
                 branch,
                 ancestor: "",
             },

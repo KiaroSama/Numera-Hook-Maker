@@ -15,7 +15,7 @@ use crate::wizard::presentation::{
     format_question_prompt, pause_if_interactive, read_answer, reset_question_number, show_banner,
     write_error_line, write_menu_line, write_menu_title, write_note_line,
 };
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use serde_json::json;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -54,18 +54,21 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
 ) -> i32 {
-    let mut audit = ManagementAuditSession::start(&opts.tool_root, "Setup-SyncGroup", None);
+    let mut audit = (!opts.no_install)
+        .then(|| ManagementAuditSession::start(&opts.tool_root, "Setup-SyncGroup", None));
     let backup_stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    ensure_sync_config_seeded(&opts.tool_root, &opts.config_path);
-    audit.write_event(
-        "wizard-start",
-        json!({
-            "config": opts.config_path.to_string_lossy(),
-            "noInstall": opts.no_install,
-        }),
-    );
+    if let Some(audit) = &mut audit {
+        ensure_sync_config_seeded(&opts.tool_root, &opts.config_path);
+        audit.write_event(
+            "wizard-start",
+            json!({
+                "config": opts.config_path.to_string_lossy(),
+                "noInstall": opts.no_install,
+            }),
+        );
+    }
 
-    show_banner(audit.log_path());
+    show_banner(audit.as_ref().and_then(ManagementAuditSession::log_path));
     loop {
         reset_question_number();
         println!();
@@ -86,9 +89,13 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
         let prompt = format_question_prompt("Select an option", None, Some("1"), true);
         let choice = match read_answer(reader, writer, &prompt) {
             Ok(s) => s,
-            Err(_) => {
+            Err("WIZ:EXIT") => {
                 write_note_line("Exiting.");
                 return 0;
+            }
+            Err(e) => {
+                write_error_line(e);
+                return 1;
             }
         };
 
@@ -110,6 +117,10 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
                 run_validate_config_flow(&opts.config_path);
                 Ok(())
             }
+            "4" if opts.no_install => {
+                write_note_line("Dry run: hook removal requires an installation session.");
+                Ok(())
+            }
             "4" => run_uninstall_flow(reader, writer, &opts.tool_root, &backup_stamp)
                 .map(|_: StepOutcome| ()),
             "0" => {
@@ -122,10 +133,14 @@ pub fn run_wizard_with_io<R: BufRead, W: Write>(
             }
         };
 
-        if let Err("WIZ:EXIT") = res {
-            write_note_line("Exiting.");
-            pause_if_interactive();
-            return 0;
+        if let Err(e) = res {
+            if e == "WIZ:EXIT" {
+                write_note_line("Exiting.");
+                pause_if_interactive();
+                return 0;
+            }
+            write_error_line(e);
+            return 1;
         }
     }
 }
@@ -136,6 +151,53 @@ mod tests {
     use std::fs;
     use std::io::Cursor;
     use tempfile::TempDir;
+
+    #[test]
+    fn preview_management_actions_do_not_seed_or_log() {
+        let temp = TempDir::new().unwrap();
+        fs::write(
+            temp.path().join("sync-hooks.example.json"),
+            r#"{"profiles":[]}"#,
+        )
+        .unwrap();
+        let opts = WizardOptions {
+            tool_root: temp.path().into(),
+            config_path: temp.path().join("sync-hooks.json"),
+            no_install: true,
+        };
+        let input = format!(
+            "4\n1\n4\n1\n1\n33\n1\n1\n34\n{}\nn\n1\n1\n35\n1\n1\n36\n1\n1\n37\n0\n",
+            temp.path().display()
+        );
+        assert_eq!(
+            run_wizard_with_io(&opts, &mut Cursor::new(input), &mut Vec::new()),
+            0
+        );
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failing_prompt_writer_exits_nonzero() {
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("broken"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let temp = TempDir::new().unwrap();
+        let opts = WizardOptions {
+            tool_root: temp.path().into(),
+            config_path: temp.path().join("sync-hooks.json"),
+            no_install: true,
+        };
+        assert_eq!(
+            run_wizard_with_io(&opts, &mut Cursor::new(b"0\n"), &mut Broken),
+            1
+        );
+    }
 
     #[test]
     fn wizard_handles_validate_profiles_and_exit() {

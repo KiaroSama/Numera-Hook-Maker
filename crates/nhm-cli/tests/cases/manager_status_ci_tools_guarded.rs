@@ -387,6 +387,7 @@ fn guarded_launcher_resolves_project_relative_path_then_caller() {
     assert_eq!(result.code, 0, "{}", result.stderr);
     assert!(result.stdout.contains("project-target"));
     fs::remove_file(project_tool).unwrap();
+    fs::remove_file(env.root.join("launcher.json")).unwrap();
 
     let result = run_launcher_fixture(&env, executable, &env.root, &extra);
     assert_eq!(result.code, 0, "{}", result.stderr);
@@ -416,6 +417,7 @@ fn guarded_launcher_finds_bare_cmd_shim_and_preserves_receipt_exit() {
             serde_json::from_slice(&fs::read(env.root.join("launcher.json")).unwrap()).unwrap();
         assert_eq!(receipt["exitCode"], 7);
         assert_eq!(receipt["overall"], "failed");
+        fs::remove_file(env.root.join("launcher.json")).unwrap();
     }
 }
 
@@ -470,11 +472,15 @@ fn guarded_runner_exports_the_same_worker_ceiling_it_records() {
         assert_eq!(doc["workerBudget"], 1);
         assert_eq!(doc["overall"], "ok");
         assert_eq!(doc["exitCode"], 0);
-        let timing = state.join(format!(
-            "TestTiming-{}-{}.json",
-            doc["projectKey"].as_str().unwrap(),
-            doc["commandFingerprint"].as_str().unwrap()
-        ));
+        let project_key =
+            nhm_manager::guarded_runner::derive_project_key(env.project.to_str().unwrap());
+        let fingerprint = nhm_manager::guarded_runner::derive_command_fingerprint(
+            exe,
+            &[flag.to_owned(), script.to_owned()],
+        );
+        assert_eq!(doc["projectKey"], project_key);
+        assert_eq!(doc["commandFingerprint"], fingerprint);
+        let timing = state.join(format!("TestTiming-{project_key}-{fingerprint}.json"));
         let sidecar = timing.with_extension("json.lock");
         assert!(sidecar.is_file());
         let history: serde_json::Value =
@@ -514,7 +520,7 @@ fn guarded_progress_file_preserves_idle_and_wall_limits() {
         }"#,
     )
     .unwrap();
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let rustc = "rustc";
     let build = std::process::Command::new(rustc)
         .arg(&source)
         .arg("-o")

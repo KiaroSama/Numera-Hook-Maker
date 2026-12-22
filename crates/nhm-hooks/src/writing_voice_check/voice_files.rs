@@ -331,7 +331,12 @@ where
             {
                 get_voice_comment_prose(&joined_str, &item.added)
             } else {
-                if !seen.insert(joined_str.to_lowercase()) {
+                let key = if cfg!(windows) {
+                    joined_str.to_lowercase()
+                } else {
+                    joined_str.into_owned()
+                };
+                if !seen.insert(key) {
                     continue;
                 }
                 get_voice_file_prose(&joined)

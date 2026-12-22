@@ -2,8 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
-use nhm_core::hash::short_hash;
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::paths::normalize_path;
 use nhm_hooks::test_completion_check::{
     self, apply_disposition_cli, audit_evidence_cli, resolve_incident_cli,
@@ -15,6 +14,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path, extra_env: &[(&str, &str)]) {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -45,14 +45,14 @@ fn write_json(path: &Path, val: &Value) {
 #[test]
 fn completion_w4_covers_completed_failure_always_note_cleanup_and_cli() {
     const CHILD: &str = "NHM_W4_TCC_MAIN";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
-        let state = root.join("localdata").join("HookMaker").join("state");
+        let state = root.join("state");
         fs::create_dir_all(proj.join(".ai")).unwrap();
         fs::create_dir_all(&state).unwrap();
         let cwd = normalize_path(&proj.to_string_lossy());
-        let key = short_hash(&cwd.to_lowercase());
+        let key = nhm_protocol::stop_ledger::get_local_project_key(&cwd);
         let stop = HookInput {
             hook_event_name: Some("Stop".to_owned()),
             cwd: Some(cwd.clone()),
@@ -95,7 +95,7 @@ fn completion_w4_covers_completed_failure_always_note_cleanup_and_cli() {
                 "leakedProcessIds": [],
                 "elapsedSeconds": 4.2,
                 "lastProgress": "1 failed test",
-                "startedUtc": (now - Duration::seconds(10)).to_rfc3339(),
+                "startedUtc": (now - Duration::from_secs(10)).to_rfc3339(),
                 "endedUtc": now.to_rfc3339(),
                 "recordedUtc": now.to_rfc3339(),
             }),
@@ -130,6 +130,7 @@ fn completion_w4_covers_completed_failure_always_note_cleanup_and_cli() {
                 "commandFingerprint": "cargo-test",
                 "projectFingerprint": key,
                 "overall": "ok",
+                "exitCode":0,"startedUtc":Utc::now().to_rfc3339(),"endedUtc":Utc::now().to_rfc3339(),
                 "terminated": false,
                 "leakedProcessIds": [],
                 "coveragePercent": 72.5,
@@ -153,6 +154,8 @@ fn completion_w4_covers_completed_failure_always_note_cleanup_and_cli() {
                 "commandFingerprint": "cargo-test",
                 "projectFingerprint": key,
                 "overall": "ok",
+                "exitCode":0,"startedUtc":Utc::now().to_rfc3339(),"endedUtc":Utc::now().to_rfc3339(),
+                "terminated":false,
                 "coverage": null,
                 "leakedProcessIds": [],
                 "recordedUtc": Utc::now().to_rfc3339(),
@@ -174,14 +177,14 @@ fn completion_w4_covers_completed_failure_always_note_cleanup_and_cli() {
 #[test]
 fn completion_w4_historical_disposition_with_unavailable_repo() {
     const CHILD: &str = "NHM_W4_TCC_DISP";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
-        let state = root.join("localdata").join("HookMaker").join("state");
+        let state = root.join("state");
         fs::create_dir_all(&proj).unwrap();
         fs::create_dir_all(&state).unwrap();
         let cwd = normalize_path(&proj.to_string_lossy());
-        let key = short_hash(&cwd.to_lowercase());
+        let key = nhm_protocol::stop_ledger::get_local_project_key(&cwd);
         write_json(
             &state.join(format!("TestCompletionCheck-{key}.json")),
             &json!({
@@ -213,3 +216,6 @@ fn completion_w4_historical_disposition_with_unavailable_repo() {
         &[("GIT_DIR", "/nonexistent-git-dir-w4")],
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

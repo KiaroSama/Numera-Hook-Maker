@@ -122,7 +122,7 @@ pub(super) fn get_typescript_first_advice(
     };
     let seen_path = dir.join(format!(
         "RulesCheck-typescript-{}.json",
-        short_hash(&root_path.to_ascii_lowercase())
+        nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(&root_path)
     ));
     let identity = format!("{client_str}|{session}");
     match invoke_delivery_claim(&seen_path, &identity, "typescript-first-v107", -1, false) {
@@ -214,7 +214,7 @@ pub(super) fn get_language_choice_reminder(
     };
     let path = dir.join(format!(
         "RulesCheck-language-{client_str}-{category}-{}.json",
-        short_hash(&project_root.to_ascii_lowercase())
+        nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(project_root)
     ));
     let fp = short_hash(&format!("{category}|{policy_state}|{note}"));
     match invoke_delivery_claim(&path, &get_delivery_identity(input_val), &fp, -1, false) {
@@ -295,7 +295,7 @@ pub(super) fn get_telegram_bot_reminder(
     };
     let path = dir.join(format!(
         "RulesCheck-telegram-{client_str}-{}.json",
-        short_hash(&project_root.to_ascii_lowercase())
+        nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(project_root)
     ));
     let fp = short_hash(TELEGRAM_BOT_NOTE);
     match invoke_delivery_claim(&path, &get_delivery_identity(input_val), &fp, -1, false) {
@@ -356,7 +356,7 @@ pub(super) fn get_apk_reverse_reminder(
     };
     let path = dir.join(format!(
         "RulesCheck-apk-reverse-{client_str}-{}.json",
-        short_hash(&project_root.to_ascii_lowercase())
+        nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(project_root)
     ));
     let fp = short_hash(APK_REVERSE_NOTE);
     match invoke_delivery_claim(&path, &get_delivery_identity(input_val), &fp, -1, false) {

@@ -1,8 +1,8 @@
 use super::*;
-use chrono::Duration;
+use crate::clock::Duration;
 use serde_json::json;
 
-fn entry(pid: u32, ppid: u32, created: Option<DateTime<Utc>>) -> ProcessSnapshotEntry {
+fn entry(pid: u32, ppid: u32, created: Option<Utc>) -> ProcessSnapshotEntry {
     ProcessSnapshotEntry {
         process_id: pid,
         parent_process_id: ppid,
@@ -13,8 +13,8 @@ fn entry(pid: u32, ppid: u32, created: Option<DateTime<Utc>>) -> ProcessSnapshot
     }
 }
 
-fn utc(secs: i64, nanos: u32) -> DateTime<Utc> {
-    DateTime::from_timestamp(secs, nanos).expect("valid utc")
+fn utc(secs: i64, nanos: u32) -> Utc {
+    Utc::from_timestamp(secs, nanos).expect("valid utc")
 }
 
 #[test]
@@ -32,8 +32,8 @@ fn snapshot_rejects_negative_timeout_and_contains_current_process() {
 
 #[test]
 fn timestamp_validation_parsing_and_matching_cover_boundaries() {
-    assert!(validate_process_utc(DateTime::<Utc>::MIN_UTC).is_none());
-    assert!(validate_process_utc(DateTime::<Utc>::MAX_UTC).is_none());
+    assert!(validate_process_utc(Utc::MIN).is_none());
+    assert!(validate_process_utc(Utc::MAX).is_none());
     assert!(validate_process_utc(utc(-62_135_596_800, 0)).is_none()); // year 0001
     let sample = utc(1_735_689_600, 0);
     assert_eq!(validate_process_utc(sample), Some(sample));
@@ -78,11 +78,11 @@ fn timestamp_validation_parsing_and_matching_cover_boundaries() {
     assert!(!process_creation_times_match(Some(sample), None));
     assert!(process_creation_times_match(
         Some(sample),
-        Some(sample + Duration::nanoseconds(999))
+        Some(sample + Duration::from_nanos(999))
     ));
     assert!(!process_creation_times_match(
         Some(sample),
-        Some(sample + Duration::nanoseconds(1000))
+        Some(sample + Duration::from_nanos(1000))
     ));
     assert!(!process_creation_times_match(
         Some(utc(0, 0)),
@@ -99,8 +99,8 @@ fn timestamp_validation_parsing_and_matching_cover_boundaries() {
 #[test]
 fn owned_descendants_enforces_identity_clock_depth_node_and_cycle_bounds() {
     let t0 = utc(1_735_689_600, 0);
-    let t1 = t0 + Duration::seconds(5);
-    let t2 = t0 + Duration::seconds(10);
+    let t1 = t0 + Duration::from_secs(5);
+    let t2 = t0 + Duration::from_secs(10);
 
     // Missing root creation time truncates immediately.
     let no_root = get_owned_descendant_id(10, None, &[entry(11, 10, Some(t1))]);
@@ -145,7 +145,7 @@ fn owned_descendants_enforces_identity_clock_depth_node_and_cycle_bounds() {
         chain.push(entry(
             100 + depth,
             99 + depth,
-            Some(t0 + Duration::seconds(i64::from(depth))),
+            Some(t0 + Duration::from_secs(i64::from(depth))),
         ));
     }
     let deep = get_owned_descendant_id(100, Some(t0), &chain);
@@ -182,7 +182,7 @@ fn test_process_gone_handles_invalid_zero_live_and_mismatched_identities() {
 
     assert!(!test_process_gone(my_pid, None));
     assert!(!test_process_gone(my_pid, me.creation_date));
-    let wrong_time = me.creation_date.map(|d| d - Duration::hours(1));
+    let wrong_time = me.creation_date.map(|d| d - Duration::from_hours(1));
     assert!(test_process_gone(my_pid, wrong_time));
     assert!(test_process_gone_json(
         my_pid,

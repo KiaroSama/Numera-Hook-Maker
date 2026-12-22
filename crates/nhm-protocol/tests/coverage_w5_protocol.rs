@@ -12,7 +12,7 @@ use tempfile::tempdir;
 #[test]
 fn w5_task_identity_boundary_continuation_and_degraded_paths() {
     const CHILD: &str = "NHM_W5_TASK_ID";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
@@ -66,6 +66,7 @@ fn w5_task_identity_boundary_continuation_and_degraded_paths() {
             "w5_task_identity_boundary_continuation_and_degraded_paths",
             "--nocapture",
         ])
+        .current_dir(dir.path())
         .env(CHILD, dir.path())
         .env("HOME", dir.path().join("home"))
         .env("USERPROFILE", dir.path().join("home"))
@@ -80,3 +81,6 @@ fn w5_task_identity_boundary_continuation_and_degraded_paths() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

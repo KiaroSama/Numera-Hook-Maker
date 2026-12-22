@@ -2,17 +2,20 @@ use nhm_core::git_meta::get_repository_state_evidence;
 use nhm_core::repo_trust::{get_repository_physical_root, set_repository_root_approval};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+#[path = "support/isolated.rs"]
+mod isolated;
 
 const CHILD_ENV: &str = "NHM_TEST_GIT_META_CHILD";
 const OID_A: &str = "1111111111111111111111111111111111111111";
 
 fn run_isolated(test_name: &str, envs: &[(&str, &str)]) {
-    let exe = std::env::current_exe().expect("current test exe");
-    let mut cmd = Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"])
-        .env(CHILD_ENV, "1")
-        .env_remove("GIT_DIR")
+    let root = envs
+        .iter()
+        .find(|(key, _)| *key == "NHM_TEST_ROOT")
+        .expect("isolated root")
+        .1;
+    let mut cmd = isolated::command(test_name, CHILD_ENV, std::path::Path::new(root));
+    cmd.env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
@@ -23,16 +26,7 @@ fn run_isolated(test_name: &str, envs: &[(&str, &str)]) {
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_KEY_0")
         .env_remove("GIT_CONFIG_VALUE_0");
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().expect("spawn isolated git_meta test");
-    assert!(
-        out.status.success(),
-        "isolated test {test_name} failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    isolated::run(cmd, envs);
 }
 
 fn setup_repo(root: &Path) {
@@ -55,7 +49,8 @@ fn git_meta_rejects_routing_override_env() {
         );
         return;
     }
-    let root = PathBuf::from(std::env::var("NHM_TEST_ROOT").expect("root"));
+    let root =
+        PathBuf::from(child_root::resolve("NHM_TEST_ROOT").expect("verified fixture directory"));
     setup_repo(&root);
     let ev = get_repository_state_evidence(&root.to_string_lossy());
     assert_eq!(ev.state, "unavailable");
@@ -79,7 +74,8 @@ fn git_meta_respects_ceiling_directories() {
         );
         return;
     }
-    let root = PathBuf::from(std::env::var("NHM_TEST_ROOT").expect("root"));
+    let root =
+        PathBuf::from(child_root::resolve("NHM_TEST_ROOT").expect("verified fixture directory"));
     setup_repo(&root);
     let child = root.join("mid").join("child");
     let ev = get_repository_state_evidence(&child.to_string_lossy());
@@ -137,7 +133,8 @@ fn git_meta_approved_repo_handles_git_config_env_validation() {
         return;
     }
 
-    let root = PathBuf::from(std::env::var("NHM_TEST_ROOT").expect("root"));
+    let root =
+        PathBuf::from(child_root::resolve("NHM_TEST_ROOT").expect("verified fixture directory"));
     let repo = root.join("repo");
     setup_repo(&repo);
     let repo_str = repo.to_string_lossy().into_owned();
@@ -178,3 +175,6 @@ fn git_meta_approved_repo_handles_git_config_env_validation() {
         }
     }
 }
+
+#[path = "support/child_root.rs"]
+mod child_root;

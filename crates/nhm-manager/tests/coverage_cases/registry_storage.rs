@@ -610,3 +610,68 @@ fn redirected_or_wrong_type_registry_paths_are_refused() {
         assert!(!dir.join(REGISTRY_META_NAME).exists());
     }
 }
+
+#[test]
+fn regression_registry_growth() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let dir = temp.path();
+    let record = dir.join("record.json");
+    let meta = dir.join(REGISTRY_META_NAME);
+    let check =
+        |bytes, metadata, limit| verify_growth_with_limits(dir, &record, bytes, metadata, 2, limit);
+    assert!(check(6, 4, 10).is_ok());
+    assert!(check(7, 4, 10).is_err());
+    fs::write(&meta, b"1234").unwrap();
+    fs::write(&record, b"12345").unwrap();
+    fs::write(dir.join("other.lock"), [0; 100]).unwrap();
+    assert!(check(6, 0, 10).is_ok());
+    assert!(check(7, 0, 10).is_err());
+    assert_eq!(fs::read(&record).unwrap(), b"12345");
+    fs::write(dir.join("peer.JSON"), b"1").unwrap();
+    assert!(check(6, 0, 100).is_err());
+    assert!(check(4, 0, 3).is_ok());
+    fs::remove_file(&meta).unwrap();
+    assert!(check(4, 1, 100).is_err());
+}
+
+#[test]
+fn regression_fleet_journal_io() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = tmp.path();
+    let mut registry = InstallRegistry::default();
+    for i in 0..10 {
+        let mut sample = sample_managed(&format!("record-{i}"), root);
+        sample.origin = "hookMaker".into();
+        registry.upsert_managed(sample);
+    }
+    save_install_registry(root, &registry).unwrap();
+    let baseline = read_install_registry(root);
+    let reset = || {
+        journal::READS.set(0);
+        journal::CHECKS.set(0);
+        journal::WRITES.set(0);
+    };
+    reset();
+    save_install_registry(root, &baseline).unwrap();
+    assert_eq!(journal::READS.get(), 11);
+    assert_eq!(journal::CHECKS.get(), 11);
+    assert_eq!(journal::WRITES.get(), 0);
+    assert_eq!(journal::DELTAS.get(), 0);
+    let mut changed = baseline.clone();
+    let RegistryRecord::Managed(first) = &mut changed.installs[0] else {
+        panic!("managed")
+    };
+    first.last_reason = "repair".into();
+    reset();
+    journal::INTERRUPT.set(true);
+    let error = save_install_registry(root, &changed).unwrap_err();
+    assert!(error.contains("Simulated interruption"), "{error}");
+    assert_eq!(journal::CHECKS.get(), 11);
+    assert_eq!(journal::DELTAS.get(), 1);
+    assert_eq!(journal::WRITES.get(), 2, "one journal, one changed file");
+    assert_eq!(read_install_registry(root).installs, baseline.installs);
+    assert!(restore_registry_journal(root).unwrap());
+    assert_eq!(read_install_registry(root).installs, baseline.installs);
+    save_install_registry(root, &changed).unwrap();
+    assert_eq!(read_install_registry(root).installs, changed.installs);
+}

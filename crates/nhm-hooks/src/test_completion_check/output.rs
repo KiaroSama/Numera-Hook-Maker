@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::RepositoryStateEvidence;
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::{get_comparable_ok_seconds, median_f64, read_json_file};
@@ -369,21 +369,20 @@ pub(super) fn classify_run(
         return RunClass::NoResult;
     };
     let ov = val_str(&re.doc, "overall").to_ascii_lowercase();
-    let lk = non_empty_leaks(&re.doc);
     if !get_incident_reason_from_doc(&re.doc).is_empty() {
         return RunClass::Incident;
     }
     let fp = val_str(&re.doc, "projectFingerprint");
     let degraded = repo_state == "unavailable" || fp.trim().is_empty() || fp == project_key;
     let fresh = get_result_recorded_time(&re.doc, &re.path)
-        .is_some_and(|t| (Utc::now() - t).num_minutes() < evidence_minutes);
+        .is_some_and(|t| (Utc::now() - t).as_mins() < evidence_minutes);
     if ov == "failed" && (degraded || fresh) {
         return RunClass::Failed;
     }
     if degraded && !matches!(ov.as_str(), "ok" | "failed") {
         return RunClass::UnknownNegative;
     }
-    if ov == "ok" && lk.is_empty() {
+    if super::evidence::clean_result(&re.doc) {
         if fresh {
             return RunClass::Clean;
         }
@@ -506,8 +505,8 @@ pub(super) fn prune_in_memory(
         let _ = ledger.save_with_lock(false, |_| Ok(()));
     }
 
-    let prune_cutoff = Utc::now() - Duration::hours(24);
-    let old_cutoff = Utc::now() - Duration::days(7);
+    let prune_cutoff = Utc::now() - Duration::from_hours(24);
+    let old_cutoff = Utc::now() - Duration::from_hours(168);
     let mut pruned_res = HashSet::new();
     for re in result_entries.iter() {
         let Some(mt) = re.mtime_utc else {

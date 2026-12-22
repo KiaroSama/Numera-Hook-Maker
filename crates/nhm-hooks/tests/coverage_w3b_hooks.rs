@@ -28,6 +28,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -122,7 +123,7 @@ fn utf8_classification_and_cross_project_sync_helpers_cover_branches() {
 #[test]
 fn mcp_usage_writing_voice_skills_install_and_summary_cover_execute_paths() {
     const CHILD: &str = "NHM_W3B_HOOKS_MISC";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
         fs::create_dir_all(proj.join(".claude")).unwrap();
@@ -188,3 +189,6 @@ fn mcp_usage_writing_voice_skills_install_and_summary_cover_execute_paths() {
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::sha256_hex;
 use nhm_core::paths::normalize_path;
 use nhm_core::repo_trust::{
@@ -209,13 +209,13 @@ pub fn test_deployment_evidence_document(
         if !has_tz_suffix(raw_time) {
             return false;
         }
-        let Ok(parsed) = DateTime::parse_from_rfc3339(raw_time)
-            .or_else(|_| DateTime::parse_from_str(raw_time, "%Y-%m-%dT%H:%M:%S%.f%z"))
-            .or_else(|_| DateTime::parse_from_str(raw_time, "%Y-%m-%d %H:%M:%S%z"))
+        let Ok(parsed) = Utc::parse_from_rfc3339(raw_time)
+            .or_else(|_| Utc::parse_offset(raw_time, "%Y-%m-%dT%H:%M:%S%.f%z"))
+            .or_else(|_| Utc::parse_offset(raw_time, "%Y-%m-%d %H:%M:%S%z"))
         else {
             return false;
         };
-        if parsed.with_timezone(&Utc) > Utc::now() + Duration::seconds(2) {
+        if parsed > Utc::now() + Duration::from_secs(2) {
             return false;
         }
     }

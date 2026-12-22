@@ -2,14 +2,11 @@
 
 use std::path::Path;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_repository_state_evidence;
-use nhm_core::hash::short_hash;
 use nhm_core::paths::normalize_path;
 use regex::Regex;
 use serde_json::json;
-
-use crate::common::hookmaker_state_dir;
 
 use super::audit::export_completion_evidence_audit;
 use super::evidence::{convert_to_utc_time, val_str};
@@ -35,9 +32,8 @@ pub fn resolve_incident_cli(
         return Err("Recovery: --resolve-incident <key> --recovery-run-id <verified ID> --project-root <dir> --reason >=80 UTF-8 bytes.".to_owned());
     }
     let key = incident_key.to_ascii_lowercase();
-    let state_dir =
-        hookmaker_state_dir().ok_or_else(|| "State directory unavailable.".to_owned())?;
-    let pk = short_hash(&normalize_path(project_root).to_lowercase());
+    let state_dir = nhm_core::guarded_identity::state_dir(dirs::data_local_dir);
+    let pk = nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(project_root));
     let mut ledger = CompletionLedger::load(&state_dir, project_root, &pk, 12);
     ledger.save_with_lock(true, |l| {
         set_verified_incident_recovery(l, &key, recovery_run_id, reason)
@@ -49,9 +45,8 @@ pub fn resolve_incident_cli(
 }
 
 pub fn audit_evidence_cli(project_root: &str, audit_path: &Path) -> Result<(), String> {
-    let state_dir =
-        hookmaker_state_dir().ok_or_else(|| "State directory unavailable.".to_owned())?;
-    let pk = short_hash(&normalize_path(project_root).to_lowercase());
+    let state_dir = nhm_core::guarded_identity::state_dir(dirs::data_local_dir);
+    let pk = nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(project_root));
     let repo_state = get_repository_state_evidence(project_root);
     export_completion_evidence_audit(audit_path, &state_dir, &pk, 12, &repo_state)
 }
@@ -73,9 +68,8 @@ pub fn apply_disposition_cli(
         project_root,
         created,
     )?;
-    let state_dir =
-        hookmaker_state_dir().ok_or_else(|| "State directory unavailable.".to_owned())?;
-    let pk = short_hash(&normalize_path(project_root).to_lowercase());
+    let state_dir = nhm_core::guarded_identity::state_dir(dirs::data_local_dir);
+    let pk = nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(project_root));
     let mut ledger = CompletionLedger::load(&state_dir, project_root, &pk, 12);
     let rid = val_str(d, "runId");
     ledger.save_with_lock(true, |l| {

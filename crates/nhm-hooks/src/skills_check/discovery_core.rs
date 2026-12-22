@@ -1,14 +1,14 @@
 //! Discovery types and helpers for `Skills-Check` (`_desktopskills.ps1`,
 //! `_pluginidentity.ps1`, `_skilldiscovery.ps1`).
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use chrono::DateTime;
+use nhm_core::clock::Utc;
 use nhm_core::hash::sha256_hex;
 use nhm_core::paths::{is_path_inside, normalize_path};
+use nhm_core::verified_file::read_regular_single_link;
 use nhm_protocol::scope::is_reparse_or_symlink;
 use regex::Regex;
 use serde_json::Value;
@@ -125,32 +125,16 @@ pub(super) fn convert_to_skill_index_field(value: &str, max_len: usize) -> Strin
 
 pub(super) fn get_skill_identity(skill_file: &Path, max_bytes: usize) -> SkillIdentity {
     let mut identity = SkillIdentity::default();
-    let Ok(mut file) = File::open(skill_file) else {
+    let Ok(buf) = read_regular_single_link(skill_file, MAX_SKILL_HASH_BYTES) else {
         return identity;
     };
-    let Ok(meta) = file.metadata() else {
+    let Ok(text) = std::str::from_utf8(&buf) else {
         return identity;
     };
-    let take = (max_bytes as u64).min(meta.len()) as usize;
-    if take == 0 {
-        return identity;
-    }
-    let mut buf = vec![0u8; take];
-    let mut filled = 0usize;
-    while filled < take {
-        match file.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(_) => return identity,
-        }
-    }
-    if filled == 0 {
-        return identity;
-    }
-    let text = String::from_utf8_lossy(&buf[..filled]).into_owned();
-    let mut body = text.as_str();
+    let text = &text[..text.floor_char_boundary(text.len().min(max_bytes))];
+    let mut body = text;
     if let Some(re_open) = Regex::new(r"^\s*---").ok()
-        && re_open.is_match(&text)
+        && re_open.is_match(text)
         && let Some(after_open) = text.find("---")
         && let Some(rel_end) = text[(after_open + 3)..].find("\n---")
     {
@@ -210,10 +194,10 @@ pub(super) fn convert_to_discovery_ticks(value: Option<&Value>) -> i64 {
     let Some(s) = value.and_then(Value::as_str) else {
         return 0;
     };
-    let Ok(dt) = DateTime::parse_from_rfc3339(s.trim()) else {
+    let Ok(dt) = Utc::parse_from_rfc3339(s.trim()) else {
         return 0;
     };
-    let u = dt.with_timezone(&chrono::Utc);
+    let u = dt;
     u.timestamp() * 10_000_000
         + i64::from(u.timestamp_subsec_nanos()) / 100
         + 621_355_968_000_000_000
@@ -224,12 +208,16 @@ pub(super) fn read_discovery_json(
     partial: &mut Vec<String>,
     label: &str,
 ) -> Option<Value> {
-    if path.as_os_str().is_empty() || !path.is_file() {
+    if path.as_os_str().is_empty() {
         return None;
     }
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        partial.push(format!("{label} unreadable"));
-        return None;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => {
+            partial.push(format!("{label} unreadable"));
+            return None;
+        }
     };
     if meta.len() > DISCOVERY_MAX_JSON_BYTES {
         partial.push(format!("{label} oversized"));
@@ -239,7 +227,7 @@ pub(super) fn read_discovery_json(
         partial.push(format!("{label} reparse skipped"));
         return None;
     }
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(bytes) = read_regular_single_link(path, DISCOVERY_MAX_JSON_BYTES) else {
         partial.push(format!("{label} unreadable"));
         return None;
     };
@@ -265,7 +253,7 @@ pub(super) fn get_discovery_skill_hash(folder: &Path) -> String {
     if meta.len() > MAX_SKILL_HASH_BYTES || is_reparse_or_symlink(&path) {
         return String::new();
     }
-    let Ok(bytes) = fs::read(&path) else {
+    let Ok(bytes) = read_regular_single_link(&path, MAX_SKILL_HASH_BYTES) else {
         return String::new();
     };
     if std::str::from_utf8(&bytes).is_err() {
@@ -301,18 +289,23 @@ pub(super) fn test_discovery_contained_path(path: &Path, root: &Path) -> bool {
     !is_reparse_or_symlink(&boundary)
 }
 
-pub(super) fn get_discovery_reference_state(folder: &Path) -> &'static str {
-    let path = folder.join("SKILL.md");
-    let Ok(meta) = fs::metadata(&path) else {
-        return "unknown";
-    };
-    if meta.len() > MAX_SKILL_HASH_BYTES {
-        return "unknown";
-    }
-    let Ok(bytes) = fs::read(&path) else {
-        return "unknown";
+pub(super) fn get_discovery_hash_and_reference_state(folder: &Path) -> (String, &'static str) {
+    let Ok(bytes) = read_regular_single_link(&folder.join("SKILL.md"), MAX_SKILL_HASH_BYTES) else {
+        return (String::new(), "unknown");
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {
+        return (String::new(), "unknown");
+    };
+    (sha256_hex(&bytes), reference_state(folder, text))
+}
+
+#[cfg(test)]
+pub(super) fn get_discovery_reference_state(folder: &Path) -> &'static str {
+    get_discovery_hash_and_reference_state(folder).1
+}
+
+fn reference_state(folder: &Path, text: &str) -> &'static str {
+    if text.len() as u64 > MAX_SKILL_HASH_BYTES {
         return "unknown";
     };
     let Ok(re_links) = Regex::new(r"\[[^\]\r\n]*\]\(([^)\r\n]+)\)") else {
@@ -367,10 +360,11 @@ pub(super) fn new_discovered_skill(
     let yaml = folder.join("agents").join("openai.yaml");
     if client == "codex"
         && !explicit
-        && yaml.is_file()
-        && let Ok(text) = fs::read_to_string(&yaml)
+        && test_discovery_contained_path(&yaml, folder)
+        && let Ok(bytes) = read_regular_single_link(&yaml, DISCOVERY_MAX_JSON_BYTES)
+        && let Ok(text) = std::str::from_utf8(&bytes)
         && Regex::new(r"(?im)^[ \t]*allow_implicit_invocation[ \t]*:[ \t]*false\b")
-            .is_ok_and(|r| r.is_match(&text))
+            .is_ok_and(|r| r.is_match(text))
     {
         explicit = true;
     }

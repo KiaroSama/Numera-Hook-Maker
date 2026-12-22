@@ -72,8 +72,24 @@ pub fn install_ignore_pre_push(
     }
     let _guard = nhm_core::json_io::acquire_file_lock(&pre_push, 2000)?;
     let previous = hooks_path.join("pre-push.hookmaker-existing");
+    if crate::path_canonical::path_has_reparse_component(&previous)
+        || previous.is_symlink()
+        || previous.exists() && !previous.is_file()
+    {
+        return Err("Invalid preserved pre-push hook. Manual review required.".into());
+    }
+    if let Some(native) = prior_native {
+        preserved_hook_state(&pre_push, native)?;
+    } else if previous.try_exists().map_err(|e| e.to_string())? {
+        return Err("Untracked pre-push backup. Manual review required.".into());
+    }
+    let mut preserve_existing = false;
+    if pre_push.exists() && !pre_push.is_file() {
+        return Err("Existing pre-push is not a regular file.".into());
+    }
     if pre_push.is_file() {
-        let current = fs::read_to_string(&pre_push).unwrap_or_default();
+        let bytes = fs::read(&pre_push).map_err(|e| e.to_string())?;
+        let current = String::from_utf8_lossy(&bytes);
         if !current.contains(PRE_PUSH_MARKER) && !current.contains(LEGACY_PRE_PUSH_MARKER) {
             if previous.exists() {
                 return Err(format!(
@@ -81,12 +97,11 @@ pub fn install_ignore_pre_push(
                     previous.display()
                 ));
             }
-            fs::rename(&pre_push, &previous).map_err(|e| e.to_string())?;
+            preserve_existing = true;
         }
     }
 
-    let previous_preserved =
-        previous.is_file() || prior_native.is_some_and(|prev| prev.previous_hook_preserved);
+    let previous_preserved = previous.is_file() || preserve_existing;
 
     let stages = prior_native
         .filter(|n| n.expected_stages.iter().any(|s| s == "Ignore-Rules-Check"))
@@ -95,16 +110,29 @@ pub fn install_ignore_pre_push(
             |n| n.expected_stages.clone(),
         );
     let body = build_stage_wrapper(binary_path, &stages);
-    fs::write(&pre_push, body.as_bytes()).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::NamedTempFile::new_in(&hooks_path).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut staged, body.as_bytes()).map_err(|e| e.to_string())?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(&pre_push) {
-            let mut perms = meta.permissions();
-            perms.set_mode(perms.mode() | 0o755);
-            let _ = fs::set_permissions(&pre_push, perms);
+        let permissions = fs::Permissions::from_mode(0o755);
+        staged
+            .as_file()
+            .set_permissions(permissions)
+            .map_err(|e| e.to_string())?;
+    }
+    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    if preserve_existing {
+        fs::rename(&pre_push, &previous).map_err(|e| e.to_string())?;
+    }
+    if let Err(error) = staged.persist(&pre_push) {
+        if preserve_existing {
+            fs::rename(&previous, &pre_push).map_err(|restore| {
+                format!("Could not publish pre-push: {error}; restore preserved hook: {restore}")
+            })?;
         }
+        return Err(error.to_string());
     }
 
     Ok(Some(NativeGitSubrecord {
@@ -121,6 +149,61 @@ pub fn install_ignore_pre_push(
         previous_hook_preserved: previous_preserved,
         extra: Default::default(),
     }))
+}
+
+/// ID migration may rebind client settings, but must not adopt or replace a user hook.
+pub(crate) fn unchanged_for_migration(
+    project: &Path,
+    binary: &str,
+    prior: Option<&NativeGitSubrecord>,
+) -> Result<Option<NativeGitSubrecord>, String> {
+    let Some(dir) = project_hooks_dir(project) else {
+        return if prior.is_none() {
+            Ok(None)
+        } else {
+            Err("Cannot verify native owner during migration.".into())
+        };
+    };
+    let wrapper = dir.join("pre-push");
+    let native = prior
+        .filter(|p| p.installed)
+        .ok_or("Native ownership must be established before migration.")?;
+    nhm_core::paths::check_state_file(&wrapper).map_err(|e| e.to_string())?;
+    let _guard = nhm_core::json_io::acquire_file_lock(&wrapper, 2000)?;
+    preserved_hook_state(&wrapper, native)?;
+    let actual = fs::read_to_string(&wrapper).map_err(|e| e.to_string())?;
+    if !compare_pre_push_wrapper_body(
+        &build_stage_wrapper(binary, &native.expected_stages),
+        &actual,
+    ) {
+        return Err("Pre-push changed. Resolve native ownership before migration.".into());
+    }
+    Ok(Some(native.clone()))
+}
+
+pub(crate) fn preserved_hook_state(
+    wrapper: &Path,
+    native: &NativeGitSubrecord,
+) -> Result<bool, String> {
+    let previous = wrapper.with_file_name("pre-push.hookmaker-existing");
+    let present = match fs::symlink_metadata(&previous) {
+        Ok(m) if m.is_file() => true,
+        Ok(_) => return Err("Unexpected pre-push backup type. Manual review required.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("Cannot verify preserved pre-push hook: {e}")),
+    };
+    if !paths_equal_platform(&native.wrapper_path, &wrapper.to_string_lossy())
+        || (!present && !native.previous_hook_path.is_empty())
+        || previous.is_symlink()
+        || crate::path_canonical::path_has_reparse_component(&previous)
+        || (previous.exists() && !present)
+        || present != native.previous_hook_preserved
+        || (present
+            && !paths_equal_platform(&native.previous_hook_path, &previous.to_string_lossy()))
+    {
+        return Err("Preserved pre-push hook has changed. Manual review required.".into());
+    }
+    Ok(present)
 }
 
 pub(crate) fn project_hooks_dir(project_root: &Path) -> Option<PathBuf> {
@@ -190,5 +273,35 @@ mod tests {
         assert!(body.contains("hook Secrets-Check --git-pre-push"));
         assert!(body.contains("hook Utf8-Encoding-Check --git-pre-push"));
         assert!(body.contains(".hookmaker-existing"));
+    }
+    #[test]
+    fn legacy_migration_never_replaces_a_new_user_hook() {
+        let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let path = root.path();
+        assert!(
+            Command::new("git")
+                .current_dir(path)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let binary = "/bin/numera";
+        let native = install_ignore_pre_push("Ignore-Rules-Check", path, binary, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            unchanged_for_migration(path, binary, Some(&native)).unwrap(),
+            Some(native.clone())
+        );
+        let wrapper = path.join(".git/hooks/pre-push");
+        fs::write(&wrapper, "user pre-push").unwrap();
+        assert!(unchanged_for_migration(path, binary, Some(&native)).is_err());
+        assert_eq!(fs::read_to_string(&wrapper).unwrap(), "user pre-push");
+        assert!(
+            !wrapper
+                .with_file_name("pre-push.hookmaker-existing")
+                .exists()
+        );
     }
 }

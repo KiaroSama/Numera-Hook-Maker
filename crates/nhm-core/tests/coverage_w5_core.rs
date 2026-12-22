@@ -19,7 +19,7 @@ use tempfile::tempdir;
 #[test]
 fn w5_repo_trust_approval_lifecycle_and_validation_errors() {
     const CHILD: &str = "NHM_W5_REPO_TRUST";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let repo = root.join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -72,6 +72,7 @@ fn w5_repo_trust_approval_lifecycle_and_validation_errors() {
             "w5_repo_trust_approval_lifecycle_and_validation_errors",
             "--nocapture",
         ])
+        .current_dir(dir.path())
         .env(CHILD, dir.path())
         .env("HOME", dir.path().join("home"))
         .env("USERPROFILE", dir.path().join("home"))
@@ -160,3 +161,6 @@ fn w5_mcp_disable_all_five_harnesses_and_edge_cases() {
     assert!(test_mcp_server_disabled_json(Some(&as_val), "Alpha"));
     assert!(!test_mcp_server_disabled_json(None, "Alpha"));
 }
+
+#[path = "support/child_root.rs"]
+mod child_root;

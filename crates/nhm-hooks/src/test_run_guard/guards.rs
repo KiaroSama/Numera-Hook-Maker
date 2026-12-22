@@ -3,14 +3,12 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::json_io::field;
 use nhm_core::process_tree::ProcessSnapshotEntry;
 use nhm_core::tokens::{program_name, split_command_segments};
 use regex::Regex;
 use serde_json::Value;
-
-use super::command_analysis::convert_to_utc_date;
 
 const VISIBLE_HEADED_TOKENS: &[&str] = &["--headed", "--no-headless", "pwdebug=1", "headless=0"];
 const VISIBLE_LAUNCHER_PROGRAMS: &[&str] = &["start", "wt", "wt.exe", "conhost", "conhost.exe"];
@@ -48,69 +46,25 @@ fn json_text(doc: Option<&Value>, key: &str) -> String {
     }
 }
 
-#[cfg(not(windows))]
-fn read_live_executable_path(pid: u32) -> Option<String> {
-    std::fs::read_link(format!("/proc/{pid}/exe"))
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
-}
-
-#[cfg(windows)]
-fn read_live_executable_path(_pid: u32) -> Option<String> {
-    // Executable path is an optional secondary confirmation; on Windows `ProcessSnapshotEntry`
-    // pins `(pid, creation_date)` via ToolHelp32 + `GetProcessTimes` without requiring extra FFI.
-    None
-}
-
-/// Verifies whether an active marker's recorded owner PID and start time match a live OS process.
+/// Verifies the same exact owner identity used by the completion reader.
 pub fn test_active_marker_owner_live(doc: &Value, snapshot: &[ProcessSnapshotEntry]) -> bool {
-    let raw_pid = field(Some(doc), "ownerPid").or_else(|| field(Some(doc), "pid"));
-    let pid_i64 = match raw_pid {
-        Some(Value::Number(n)) => n.as_i64(),
-        Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
-        _ => None,
-    };
-    let Some(pid) = pid_i64
-        .and_then(|v| u32::try_from(v).ok())
-        .filter(|&v| v > 0)
-    else {
-        return false;
-    };
-
-    let Some(recorded_start) = convert_to_utc_date(field(Some(doc), "ownerProcessStartUtc")) else {
-        return false;
-    };
-
-    let Some(live_proc) = snapshot.iter().find(|entry| entry.process_id == pid) else {
-        return false;
-    };
-    let Some(live_start) = live_proc.creation_date else {
-        return false;
-    };
-
-    let delta_ms = (live_start - recorded_start).num_milliseconds().abs();
-    if delta_ms > 1_000 {
-        return false;
-    }
-
-    let recorded_exe = json_text(Some(doc), "ownerExecutablePath");
-    if !recorded_exe.trim().is_empty()
-        && let Some(live_exe) = read_live_executable_path(pid)
-        && !live_exe.trim().is_empty()
-        && !recorded_exe.eq_ignore_ascii_case(&live_exe)
-    {
-        return false;
-    }
-    true
+    crate::test_completion_check::evidence::get_active_marker_state(
+        doc,
+        "",
+        12,
+        &[],
+        Some(snapshot),
+    )
+    .state
+        == "live"
 }
-
 /// Active state entry paired with its parsed JSON document.
 #[derive(Debug, Clone)]
 pub struct StateEntry {
     pub doc: Value,
     pub path: String,
     pub age_minutes: f64,
-    pub mtime_utc: Option<DateTime<Utc>>,
+    pub mtime_utc: Option<Utc>,
 }
 
 /// Finds the live active marker belonging to the current test observation, if any.
@@ -133,7 +87,7 @@ pub fn get_deferring_active_run(
         let doc = &entry.doc;
         let marker_run_id = json_text(Some(doc), "runId");
         if !wanted.trim().is_empty() {
-            if !marker_run_id.eq_ignore_ascii_case(wanted) {
+            if marker_run_id != wanted {
                 continue;
             }
         } else {

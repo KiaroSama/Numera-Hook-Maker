@@ -6,7 +6,7 @@ use crate::audit::ManagementAuditSession;
 use crate::path_canonical::{
     canonical_physical_dir, path_has_reparse_component, paths_equal_platform, trim_trailing_dir_sep,
 };
-use chrono::{SecondsFormat, Utc};
+use nhm_core::clock::Utc;
 use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -455,11 +455,16 @@ fn collect_and_write_evidence(
                 let (ops, trunc) = scan_evidence_operations(&text, &item.category, deadline);
                 item.operations = ops;
                 item.inspection = "inspected".to_owned();
-                if trunc {
+                if let Some(stop) = trunc {
                     partial = true;
-                    reasons.insert(
-                        "Operation evidence truncated at 1000 entries for one input.".to_owned(),
-                    );
+                    item.inspection = "partial".to_owned();
+                    let reason = match stop {
+                        scanner::ScanStop::Deadline => "Operation evidence deadline exhausted.",
+                        scanner::ScanStop::OperationLimit => {
+                            "Operation evidence truncated at 1000 entries for one input."
+                        }
+                    };
+                    reasons.insert(reason.to_owned());
                 }
             }
             Err(_) => {
@@ -490,7 +495,7 @@ fn collect_and_write_evidence(
         "toolVersion": 1,
         "commit": req.commit,
         "tree": tree_id,
-        "generatedUtc": Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        "generatedUtc": Utc::now().utc_nanos(),
         "verdict": "UNKNOWN",
         "gateWaived": false,
         "discovery": discovery,

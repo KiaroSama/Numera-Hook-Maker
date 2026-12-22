@@ -15,7 +15,7 @@ use nhm_manager::ci_tools::{
     run_ci_workload_review, run_cost_report, run_repository_trust, validate_sync_config_file,
 };
 use nhm_manager::guarded_runner::{GuardedRunRequest, run_tests_guarded};
-use nhm_manager::installer::bridges::execute_upstream_bridge_event;
+use nhm_manager::installer::bridges::try_execute_upstream_bridge_event;
 use nhm_manager::installer::install::{InstallRequest, install_hook};
 use nhm_manager::installer::repair::repair_selected;
 use nhm_manager::path_canonical::trim_trailing_dir_sep;
@@ -331,10 +331,20 @@ fn main() -> ExitCode {
         }
         Some(Commands::Bridge(b)) => {
             let mut stdin_raw = String::new();
-            let _ = std::io::stdin().read_to_string(&mut stdin_raw);
-            let out = execute_upstream_bridge_event(&b.client, &stdin_raw);
-            println!("{out}");
-            0
+            match std::io::stdin()
+                .read_to_string(&mut stdin_raw)
+                .map_err(|_| "Bridge input must be readable UTF-8.")
+                .and_then(|_| try_execute_upstream_bridge_event(&b.client, &stdin_raw))
+            {
+                Ok(out) => {
+                    println!("{out}");
+                    0
+                }
+                Err(msg) => {
+                    eprintln!("{msg}");
+                    1
+                }
+            }
         }
         Some(Commands::Install(a)) => {
             let tr = default_tool_root(a.tool_root.as_ref());
@@ -382,7 +392,7 @@ fn main() -> ExitCode {
                 max_depth: a.max_depth,
             }) {
                 Ok(res) => {
-                    if !has_res {
+                    if !has_res || res.document.get("outputError").is_some() {
                         println!("{RESULT_BEGIN_MARKER}");
                         println!("{}", res.document);
                         println!("{RESULT_END_MARKER}");
@@ -650,7 +660,7 @@ fn run_relocate_cli(a: &RelocateArgs) -> i32 {
         for err in &out.failures {
             eprintln!("ERROR: {err}");
         }
-        return if out.install_failed > 0 { 1 } else { 0 };
+        return if out.succeeded() { 0 } else { 1 };
     }
 
     let candidates = get_relocation_candidates(&tr, &cfg);

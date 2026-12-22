@@ -185,18 +185,24 @@ fn local_svg_coverage_valid(root: &Path, url: &str) -> bool {
         return false;
     }
     let svg_path = root.join(rel);
-    if !svg_path.is_file() {
-        return true;
+    if !svg_path.is_file()
+        || nhm_protocol::scope::is_reparse_or_symlink(&svg_path)
+        || fs::canonicalize(root)
+            .ok()
+            .zip(fs::canonicalize(&svg_path).ok())
+            .is_none_or(|(root, path)| !path.starts_with(root))
+    {
+        return false;
     }
-    let Ok(meta) = fs::metadata(&svg_path) else {
-        return true;
-    };
-    if meta.len() > 65_536 {
-        return true;
+    use std::io::Read;
+    let mut body = String::new();
+    if fs::File::open(&svg_path)
+        .and_then(|file| file.take(65_537).read_to_string(&mut body))
+        .is_err()
+        || body.len() > 65_536
+    {
+        return false;
     }
-    let Ok(body) = fs::read_to_string(&svg_path) else {
-        return true;
-    };
     let body = body.to_ascii_lowercase();
     let Ok(re_message) = Regex::new(r"<(?:text|title)\b[^>]*>([^<]*)<") else {
         return false;
@@ -743,5 +749,32 @@ mod tests {
         .unwrap();
         let doc_state = get_readme_badge_state(dir.path());
         assert!(doc_state.format.is_empty(), "{:?}", doc_state.format);
+    }
+}
+
+#[cfg(test)]
+mod fleet_regressions {
+    use super::*;
+    #[test]
+    fn regression_ci165_local_badge() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let rel = "coverage.svg";
+        let path = dir.path().join(rel);
+        assert!(!local_svg_coverage_valid(dir.path(), rel));
+        fs::create_dir(&path).unwrap();
+        assert!(!local_svg_coverage_valid(dir.path(), rel));
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(!local_svg_coverage_valid(dir.path(), rel));
+        fs::write(&path, vec![b'x'; 65537]).unwrap();
+        assert!(!local_svg_coverage_valid(dir.path(), rel));
+        for (pct, fill) in [("85", "#e05d44"), ("85.01", "#16a34a")] {
+            fs::write(
+                &path,
+                format!(r#"<svg><rect x="1" fill="{fill}"/><text>{pct}%</text></svg>"#),
+            )
+            .unwrap();
+            assert!(local_svg_coverage_valid(dir.path(), rel));
+        }
     }
 }

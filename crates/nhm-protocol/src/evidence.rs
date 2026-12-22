@@ -330,6 +330,8 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
     };
 
     let mut events = Vec::new();
+    let mut tool_ids: Vec<(usize, String)> = Vec::new();
+    let mut failed_tools = HashSet::new();
     let mut reader = BufReader::new(file);
     let mut raw_bytes = Vec::new();
     loop {
@@ -340,8 +342,13 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
         if n == 0 {
             break;
         }
-        let line = String::from_utf8_lossy(&raw_bytes);
-        if line.contains("\"isCompactSummary\":true") {
+        let Ok(line) = std::str::from_utf8(&raw_bytes) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(line.trim_start_matches('\u{FEFF}')) else {
+            continue;
+        };
+        if doc.get("isCompactSummary") == Some(&Value::Bool(true)) {
             events.push(TranscriptToolEvent {
                 kind: TranscriptEventKind::Compact,
                 value: "compact".to_owned(),
@@ -349,21 +356,28 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
             });
             continue;
         }
-        let is_tool = line.contains("\"tool_use\"");
-        let is_prompt = !is_tool
-            && line.contains("\"type\":\"user\"")
-            && !line.contains("\"tool_use_id\"")
-            && !line.contains("\"isMeta\":true")
-            && !line.contains("\"isCompactSummary\":true");
-        if !is_tool && !is_prompt {
-            continue;
-        }
-        let Ok(doc) = serde_json::from_str::<Value>(line.trim_start_matches('\u{FEFF}')) else {
-            continue;
-        };
+        let role = doc.get("type").and_then(Value::as_str).unwrap_or("");
         let Some(content) = doc.get("message").and_then(|m| m.get("content")) else {
             continue;
         };
+        let parts = content.as_array();
+        if let Some(parts) = parts {
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) == Some("tool_result")
+                    && part.get("is_error") == Some(&Value::Bool(true))
+                    && let Some(id) = part.get("tool_use_id").and_then(Value::as_str)
+                {
+                    failed_tools.insert(id.to_owned());
+                }
+            }
+        }
+        let is_prompt = role == "user"
+            && doc.get("isMeta") != Some(&Value::Bool(true))
+            && !parts.is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|part| part.get("type").and_then(Value::as_str) == Some("tool_result"))
+            });
         if is_prompt {
             let mut raw_text = String::new();
             if let Some(s) = content.as_str() {
@@ -388,6 +402,9 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
             }
             continue;
         }
+        if role != "assistant" {
+            continue;
+        }
         let Some(parts) = content.as_array() else {
             continue;
         };
@@ -395,7 +412,11 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
             if part.get("type").and_then(Value::as_str) != Some("tool_use") {
                 continue;
             }
-            let name = part.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = part
+                .get("name")
+                .or_else(|| part.get("tool_name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let tool_input = part.get("input");
             let get_in = |k: &str| -> String {
                 tool_input
@@ -439,7 +460,15 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
             } else {
                 String::new()
             };
+            if let Some(id) = part.get("id").and_then(Value::as_str) {
+                tool_ids.push((events.len(), id.to_owned()));
+            }
             events.push(TranscriptToolEvent { kind, value, added });
+        }
+    }
+    for (index, id) in tool_ids.into_iter().rev() {
+        if failed_tools.contains(&id) {
+            events.remove(index);
         }
     }
     TranscriptToolEvidence {
@@ -553,7 +582,7 @@ pub fn test_new_gate_fingerprint(name: &str, cwd: &str, fingerprint: &str) -> bo
     };
     let path = dir.join(format!(
         "{name}-gate-{}.txt",
-        short_hash(&cwd.to_lowercase())
+        crate::stop_ledger::get_local_project_key(cwd)
     ));
     if let Ok(existing) = fs::read_to_string(&path)
         && existing.trim() == fingerprint

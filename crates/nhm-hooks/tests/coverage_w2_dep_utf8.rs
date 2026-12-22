@@ -15,6 +15,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path, bin_dir: Option<&Path>) {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -56,7 +57,7 @@ fn write_gh_shim(bin_dir: &Path, mode: &str) {
             }
         };
         fs::write(&src, code).unwrap();
-        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let rustc = "rustc";
         let st = Command::new(rustc)
             .args(["-C", "debuginfo=0", "-o"])
             .arg(bin_dir.join("gh.exe"))
@@ -116,7 +117,7 @@ fn init_gh_repo(dir: &Path) {
 #[test]
 fn dependabot_check_covers_unauth_open_prs_error_and_cooldown() {
     const CHILD: &str = "NHM_W2_DEP_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("repo");
         let mode = env::var("NHM_W2_DEP_MODE").unwrap_or_default();
@@ -182,6 +183,7 @@ fn dependabot_check_covers_unauth_open_prs_error_and_cooldown() {
                 "dependabot_check_covers_unauth_open_prs_error_and_cooldown",
                 "--nocapture",
             ])
+            .current_dir(root.path())
             .env(CHILD, root.path())
             .env("NHM_W2_DEP_MODE", mode)
             .env("NHM_CLIENT", "claude")
@@ -285,3 +287,6 @@ fn utf8_classification_and_git_quoted_path_cover_all_branches() {
     assert!(convert_from_git_quoted_path("\"\\000\"").is_err());
     assert!(convert_from_git_quoted_path("\"\\377\"").is_err());
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

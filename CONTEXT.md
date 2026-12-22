@@ -13,7 +13,7 @@ An explicit resource bound beyond which the encoding remains unknown, not an enc
 
 ## Project validation workflow
 
-A workflow that runs this project's ordinary build, test, lint or validation workload. Its initiation is manual; a security-labelled job does not change that classification.
+A workflow that runs this project's ordinary build, test, lint or validation workload. In this public repository it may start on a push, pull request, manual dispatch or approved reusable workflow call. A manual workload is one explicitly dispatched by an operator. A security-labelled job does not change the classification of the ordinary validation work.
 
 ## Dedicated security automation
 

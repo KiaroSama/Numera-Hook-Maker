@@ -2,8 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::str::FromStr;
 
-use chrono::{Duration, Utc};
-use nhm_core::hash::short_hash;
+use nhm_core::clock::{Duration, Utc};
 use nhm_protocol::client::{
     ClientId, HookInput, HookOutput, HookResultKind, HookRole, client_label, format_hook_result,
     normalize_hook_prose, resolve_hook_client_id,
@@ -191,8 +190,8 @@ fn delivery_claims_handle_cooldowns_force_expiry_and_invalid_state() {
     }
 
     // Expired entry is pruned before checking suppression.
-    let expired_ticks =
-        621_355_968_000_000_000_i64 + (Utc::now() - Duration::hours(2)).timestamp() * 10_000_000;
+    let expired_ticks = 621_355_968_000_000_000_i64
+        + (Utc::now() - Duration::from_hours(2)).timestamp() * 10_000_000;
     let key = get_delivery_hash("actor-exp");
     let fp = get_delivery_hash("fp-exp");
     let mut expired_entries = serde_json::Map::new();
@@ -215,6 +214,27 @@ fn delivery_claims_handle_cooldowns_force_expiry_and_invalid_state() {
 
 #[test]
 fn reply_language_detection_and_persistence_switch_cleanly() {
+    const CHILD: &str = "NHM_REPLY_LANGUAGE_FIXTURE";
+    if child_root::resolve(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "reply_language_detection_and_persistence_switch_cleanly",
+            ])
+            .current_dir(root.path())
+            .env(CHILD, root.path())
+            .env("LOCALAPPDATA", root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
     assert_eq!(get_typed_prompt_language("   "), "");
     assert_eq!(
         get_typed_prompt_language("<system-reminder>سلام</system-reminder>"),
@@ -241,19 +261,7 @@ fn reply_language_detection_and_persistence_switch_cleanly() {
     assert_eq!(update_reply_language(Some(&fa_input)), "persian");
     assert_eq!(update_reply_language(Some(&en_input)), "english");
     assert_eq!(read_reply_language(Some(&en_input)), "english");
-
-    // Clean up state file if created.
-    if let Some(base) = std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(dirs::data_local_dir)
-    {
-        let path = base
-            .join("HookMaker")
-            .join("state")
-            .join(format!("ReplyLanguage-{}.txt", short_hash(&session)));
-        let _ = fs::remove_file(path);
-    }
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

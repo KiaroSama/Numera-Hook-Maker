@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod blocker;
+mod capture;
 pub mod cli;
 pub mod closure;
 pub mod docs_carryover;
@@ -25,7 +26,7 @@ mod tests;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_core::paths::normalize_path;
 use nhm_protocol::ci_provenance::convert_to_ci_utc_time;
@@ -37,17 +38,18 @@ use crate::common::{
     test_stop_stand_down,
 };
 
-use api::{CiRuntimeCtx, CiSettings, dotnet_to_lower_invariant, get_pushed_head_info};
+use api::{
+    CiRuntimeCtx, CiSettings, dotnet_to_lower_invariant, get_pushed_head_info_with_deadline,
+};
 use blocker::{
     CiBlockContext, EmptyRunsTarget, ExternalBlockerTarget, ExternalRecheckOutcome,
     ExternalRecheckTarget, HOOK_NAME, block_with_terminal, emit_ci_block,
     emit_external_blocker_context, handle_empty_runs_branch, recheck_external_blocker,
+    with_terminal_runner,
 };
 use gitleaks_aux::get_gitleaks_workflow_skip_defects;
 use private_infra::{emit_ci_visibility_reminder, get_ci_visibility_reminder};
-use runner_alive::{
-    get_ci_runner_retirement_advice, get_runner_left_running_text, invoke_runner_left_running_gate,
-};
+use runner_alive::{get_ci_runner_retirement_advice, invoke_runner_left_running_gate};
 use wait_state::{
     PendingWatchTarget, WaitAction, WaitTerminalTarget, build_pending_watch_block,
     format_ci_wait_report, get_ci_wait_path, save_ci_state, try_resolve_wait_terminal,
@@ -57,7 +59,7 @@ use workload::get_ci_run_snapshot;
 use workload_eval::CiRunSnapshot;
 
 /// Resolves the runtime `_ci-policy.json` path beside the hook when present.
-fn resolve_runtime_policy_path() -> PathBuf {
+pub fn resolve_runtime_policy_path() -> PathBuf {
     if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
         && !root.trim().is_empty()
     {
@@ -106,7 +108,26 @@ pub fn execute_with_policy(
         return receipt.finish(silent_output(event_name, client));
     }
     let cwd = normalize_path(cwd_raw);
-    let Some(info) = get_pushed_head_info(&cwd) else {
+    let config = read_hook_env_for(HOOK_NAME);
+    let settings = CiSettings::from_env(&config);
+    let budget = nhm_core::budget::HookDeadline::from_timeout_seconds(
+        settings.gh_budget_seconds.min(
+            crate::common::runtime_timeout(HOOK_NAME)
+                .unwrap_or(60)
+                .saturating_sub(5),
+        ),
+        0,
+    );
+    let Some(info) = get_pushed_head_info_with_deadline(&cwd, budget) else {
+        if budget.is_exhausted() {
+            return receipt.finish(message_output(
+                event_name,
+                HookResultKind::Advisory,
+                HOOK_NAME,
+                "CI inspection budget exhausted; pushed SHA unverified.".to_owned(),
+                client,
+            ));
+        }
         return receipt.finish(silent_output(event_name, client));
     };
     let repo_slug = info.repo_slug.clone();
@@ -114,8 +135,6 @@ pub fn execute_with_policy(
     let sha = info.sha.clone();
     let sha7 = if sha.len() > 7 { &sha[..7] } else { &sha };
 
-    let config = read_hook_env_for(HOOK_NAME);
-    let settings = CiSettings::from_env(&config);
     let Some(state_dir) = hookmaker_state_dir() else {
         return receipt.finish(silent_output(event_name, client));
     };
@@ -126,7 +145,7 @@ pub fn execute_with_policy(
     ));
     let state_path = state_dir.join(format!("CiStatusCheck-{state_key}.txt"));
     let external_state_path = state_dir.join(format!("CiStatusCheck-External-{state_key}.txt"));
-    let notice_path = state_dir.join(format!("CiStatusCheck-Notice-{state_key}.txt"));
+    let notice_path = state_dir.join(format!("CiStatusCheck-Notice-{state_key}.claims.json"));
     let wait_path = get_ci_wait_path(&state_dir, &repo_slug, &sha);
     let runtime_policy_path = policy.unwrap_or_else(resolve_runtime_policy_path);
 
@@ -143,7 +162,7 @@ pub fn execute_with_policy(
     };
 
     let mut ctx = CiRuntimeCtx::new(
-        settings.gh_budget_seconds,
+        budget.remaining_seconds(),
         &state_dir.to_string_lossy(),
         &cwd,
         &repo_slug,
@@ -229,11 +248,15 @@ pub fn execute_with_policy(
             } else if outcome == "failed"
                 && !wait_path.exists()
                 && let Some(ts) = convert_to_ci_utc_time(st_lines[2].trim())
-                && (Utc::now() - ts).num_minutes() < settings.failure_cooldown_minutes
+                && (Utc::now() - ts).as_mins() < settings.failure_cooldown_minutes
             {
                 let msg =
                     format!("pushed commit {sha7} failed. Repair/push or note external blocker.");
-                return receipt.finish(emit_ci_block(input, &bctx, "failed", "", msg));
+                return receipt.finish(with_terminal_runner(
+                    input,
+                    &bctx,
+                    emit_ci_block(input, &bctx, "failed", "", msg),
+                ));
             }
         }
     }
@@ -432,22 +455,27 @@ pub fn execute_with_policy(
             snapshot: Some(&snapshot),
         };
         if let Some(out) = try_resolve_wait_terminal(&mut ctx, &wt, event_name, client) {
-            return receipt.finish(out);
+            return receipt.finish(with_terminal_runner(input, &bctx, out));
         }
-        return receipt.finish(emit_external_blocker_context(
+        return receipt.finish(with_terminal_runner(
             input,
-            &mut ctx,
-            &ExternalBlockerTarget {
-                notice_path: &notice_path,
-                state_dir: &state_dir,
-                classification: "account-billing",
-                reason: billing_reason,
-                sha7,
-                sha: &sha,
-                repo_slug: &repo_slug,
-                event_name,
-                client,
-            },
+            &bctx,
+            emit_external_blocker_context(
+                input,
+                &mut ctx,
+                &ExternalBlockerTarget {
+                    notice_path: &notice_path,
+                    state_dir: &state_dir,
+                    classification: "account-billing",
+                    attempt: &snapshot.fingerprint,
+                    reason: billing_reason,
+                    sha7,
+                    sha: &sha,
+                    repo_slug: &repo_slug,
+                    event_name,
+                    client,
+                },
+            ),
         ));
     }
 
@@ -464,10 +492,6 @@ pub fn execute_with_policy(
                 "Abnormal: {}. Classify infra/access/flake; gh run rerun <id> once; -ReportExternalBlocker.",
                 snapshot.infra_runs.join("; ")
             ));
-        }
-        let runner_text = get_runner_left_running_text(&cwd);
-        if !runner_text.is_empty() {
-            parts.push(runner_text);
         }
         parts.push("Verify final pushed SHA + post-Ponytail commits.".to_owned());
         let reason = format!("Pushed {sha7}/{branch} ({repo_slug}): {}", parts.join(" "));
@@ -504,7 +528,7 @@ pub fn execute_with_policy(
         snapshot: Some(&snapshot),
     };
     if let Some(out) = try_resolve_wait_terminal(&mut ctx, &wt, event_name, client) {
-        return receipt.finish(out);
+        return receipt.finish(with_terminal_runner(input, &bctx, out));
     }
     let _ = save_ci_state(
         &state_path,
@@ -587,6 +611,19 @@ pub fn execute_with_policy(
     receipt.finish(silent_output(event_name, client))
 }
 
+pub(crate) fn below_coverage_threshold(text: &str) -> Option<f64> {
+    static THRESHOLD: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(?:--fail-under(?:-lines)?|--cov-fail-under|fail-under|cov-threshold|coverage[_-]threshold)(?:\s*[=:]\s*|[ \t]+)(\d{1,3}(?:\.\d+)?)(?:\b|%)",
+        ).ok()
+    });
+    THRESHOLD
+        .as_ref()?
+        .captures_iter(text)
+        .filter_map(|c| c.get(1)?.as_str().parse::<f64>().ok())
+        .find(|&pct| pct <= 85.0)
+}
+
 /// Returns a concise non-blocking `CI coverage: >85%` advisory when CI output
 /// reports `< 85%` coverage or a code repository's workflows lack/undercut `85%`.
 pub(crate) fn get_ci_coverage_advisory(cwd: &str, snapshot: &CiRunSnapshot) -> Option<String> {
@@ -598,10 +635,10 @@ pub(crate) fn get_ci_coverage_advisory(cwd: &str, snapshot: &CiRunSnapshot) -> O
         if let Some(pct) = re_pct
             .captures_iter(&text)
             .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
-            .find(|&n| n < 85.0)
+            .find(|&n| n <= 85.0)
         {
             return Some(format!(
-                "CI coverage: {pct:.1}% < 85% detected in CI output; enforce CI coverage: >85% on code repos."
+                "CI coverage: {pct}% <= 85% detected in CI output; enforce CI coverage: >85% on code repos."
             ));
         }
     }
@@ -628,10 +665,6 @@ pub(crate) fn get_ci_coverage_advisory(cwd: &str, snapshot: &CiRunSnapshot) -> O
         r"(?i)\b(?:llvm-cov|tarpaulin|grcov|pytest-cov|cov-fail-under|coverage|c8|istanbul|jacoco|lcov|coverlet|dotcover)\b|--cov\b|-cover\b",
     )
     .ok()?;
-    let re_thresh = regex::Regex::new(
-        r"(?i)(?:--fail-under(?:-lines)?|--cov-fail-under|fail-under|cov-threshold|coverage[_-]threshold)\s*[=:]\s*(\d{1,3}(?:\.\d+)?)",
-    )
-    .ok()?;
     let mut saw_wf = false;
     let mut saw_cov = false;
     for entry in fs::read_dir(&wf_dir).ok()?.flatten().take(20) {
@@ -651,17 +684,13 @@ pub(crate) fn get_ci_coverage_advisory(cwd: &str, snapshot: &CiRunSnapshot) -> O
         if re_cov.is_match(&text) {
             saw_cov = true;
         }
-        if let Some(pct) = re_thresh
-            .captures_iter(&text)
-            .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
-            .find(|&n| n < 85.0)
-        {
+        if let Some(pct) = below_coverage_threshold(&text) {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy())
                 .unwrap_or_default();
             return Some(format!(
-                "CI coverage: {name} threshold {pct}% < 85%; enforce CI coverage: >85% on code repos."
+                "CI coverage: {name} threshold {pct}% <= 85%; enforce CI coverage: >85% on code repos."
             ));
         }
     }
@@ -680,3 +709,26 @@ mod ci_wait_local;
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/ci_mod.rs"]
 mod coverage_ci_mod;
+
+#[cfg(test)]
+mod fleet_regressions {
+    use super::*;
+    #[test]
+    fn regression_ci165_coverage_threshold() {
+        for spelling in [
+            "--fail-under-lines 85",
+            "--cov-fail-under=84.99",
+            "coverage-threshold: 85",
+        ] {
+            assert!(below_coverage_threshold(spelling).is_some(), "{spelling}");
+        }
+        for spelling in [
+            "coverage: 20%",
+            "--fail-under 85.01",
+            "--fail-under-lines=90.01",
+            "--fail-under",
+        ] {
+            assert!(below_coverage_threshold(spelling).is_none(), "{spelling}");
+        }
+    }
+}

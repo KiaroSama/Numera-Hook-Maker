@@ -13,6 +13,7 @@ fn write(root: &Path, rel: &str, body: impl AsRef<[u8]>) {
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path, client: &str) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("LOCALAPPDATA", root.join("localdata"))
         .env("XDG_DATA_HOME", root.join("xdgdata"))
@@ -33,7 +34,7 @@ fn run_isolated(test_name: &str, sentinel: &str, root: &Path, client: &str) {
 #[test]
 fn rules_check_execute_covers_pretool_session_prompts_and_closing_gates() {
     const CHILD: &str = "NHM_COV_RULES_EXEC";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let proj = s.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -225,7 +226,7 @@ fn rules_check_execute_covers_pretool_session_prompts_and_closing_gates() {
 #[test]
 fn mcp_usage_check_execute_covers_pretool_session_prompts_and_stop_enforcement() {
     const CHILD: &str = "NHM_COV_MCP_EXEC";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let proj = s.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -392,7 +393,7 @@ fn mcp_usage_check_execute_covers_pretool_session_prompts_and_stop_enforcement()
 #[test]
 fn skills_check_execute_covers_conflicts_overrides_prompt_and_stop_paths() {
     const CHILD: &str = "NHM_COV_SKILLS_EXEC";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let proj = s.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -503,3 +504,6 @@ fn skills_check_execute_covers_conflicts_overrides_prompt_and_stop_paths() {
         "claude",
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

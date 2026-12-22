@@ -2,13 +2,13 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use regex::Regex;
 use serde_json::{Value, json};
 
 use super::api::{
     CiRuntimeCtx, is_pos_int, json_id_or_str, json_str, parse_utc_time,
-    read_ci_workload_collection, repo_identity_hash, test_ci_billing_blocked,
+    read_ci_workload_collection, repo_identity_hash, test_ci_billing_blocked_for_runs,
 };
 use super::gitleaks_aux::{
     check_workflow_path_valid, test_ci_literal_job_steps, test_is_gitleaks_check,
@@ -165,7 +165,7 @@ pub fn get_ci_run_snapshot(
     let mut skipped_check_ids = HashSet::new();
     let mut validated_check_ids = HashSet::new();
     let mut proof_runs = Vec::new();
-    let mut oldest: Option<DateTime<Utc>> = None;
+    let mut oldest: Option<Utc> = None;
     let now = Utc::now();
 
     if proven && let Some(ref exp) = expected {
@@ -260,7 +260,7 @@ pub fn get_ci_run_snapshot(
                 let mut job_ids = HashSet::new();
                 let mut job_names = HashSet::new();
                 let mut leg_keys = HashSet::new();
-                let mut run_end: Option<DateTime<Utc>> = None;
+                let mut run_end: Option<Utc> = None;
 
                 for job in jobs {
                     let jname = json_str(job.get("name"));
@@ -380,6 +380,15 @@ pub fn get_ci_run_snapshot(
                         .and_then(Value::as_array)
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
+                    if !req_steps.iter().any(|step| {
+                        step.as_str().is_some_and(|name| {
+                            !matches!(name, "Set up job" | "Complete job" | "Checkout")
+                                && !name.starts_with("Post ")
+                        })
+                    }) {
+                        proven = false;
+                        continue;
+                    }
                     for req_s in req_steps {
                         let Some(rs_name) = req_s.as_str() else {
                             continue;
@@ -505,11 +514,15 @@ pub fn get_ci_run_snapshot(
     if private_wf.is_some() && !(sengi_proven && push_scan_proven && circle_proven) {
         proven = false;
     }
-    if !main_proven || (scan_expected && !push_scan_proven) {
+    if !main_proven || !push_scan_proven {
+        if !scan_expected && workload_reason.is_empty() {
+            workload_reason =
+                "Gitleaks push workflow missing; CI completion unverified.".to_owned();
+        }
         proven = false;
     }
     let mut billing = Vec::new();
-    if !failed.is_empty() && test_ci_billing_blocked(ctx, repo_slug, sha) {
+    if !failed.is_empty() && test_ci_billing_blocked_for_runs(ctx, repo_slug, sha, &all) {
         billing = failed.clone();
         failed.clear();
     }
@@ -538,7 +551,7 @@ pub fn get_ci_run_snapshot(
         && failed.is_empty()
         && infra.is_empty()
         && billing.is_empty();
-    if all_success && private_wf.is_none() {
+    if main_proven && private_wf.is_none() {
         let vis = get_ci_repository_visibility(ctx, repo_slug);
         if vis != "public" {
             all_success = false;

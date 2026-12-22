@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-chrono.workspace = true
 dirs.workspace = true
 nhm-core = { path = "../nhm-core" }
 regex.workspace = true

@@ -1,6 +1,6 @@
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_hooks::ci_status_check::{
     api::{CiRuntimeCtx, repo_identity_hash},
     docs_carryover::{get_ci_carryover_destination, test_no_required_status_checks},
@@ -265,13 +265,13 @@ fn expired_wait_receipt_transitions_once_without_starting_another_watch() {
     for (outcome, first, due) in [
         (
             "pending",
-            now - Duration::minutes(31),
-            now - Duration::minutes(1),
+            now - Duration::from_mins(31),
+            now - Duration::from_mins(1),
         ),
         (
             "pending",
-            now - Duration::minutes(31),
-            now - Duration::minutes(2),
+            now - Duration::from_mins(31),
+            now - Duration::from_mins(2),
         ),
     ] {
         fs::write(&path,json!({
@@ -279,7 +279,7 @@ fn expired_wait_receipt_transitions_once_without_starting_another_watch() {
             "outcome":outcome,"ownerPid":0,"ownerStartedUtc":"","heartbeatUtc":"","continued":false,"reporter":""
         }).to_string()).unwrap();
         let report = update_ci_wait_receipt(&path, SHA, WaitAction::Observe);
-        if due - first == Duration::minutes(30) {
+        if due - first == Duration::from_mins(30) {
             assert!(report.ok && report.admitted);
             let receipt = report.receipt.unwrap();
             assert_eq!(receipt.outcome, "deadline");

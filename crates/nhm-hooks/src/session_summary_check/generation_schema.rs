@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use chrono::DateTime;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::get_hook_client_id;
 use nhm_protocol::stop_ledger::{get_stop_agent_key, get_stop_project_key};
@@ -150,7 +150,7 @@ pub fn test_generation_timestamp(value: &Value) -> Result<(), String> {
     let Some(s) = value.as_str() else {
         return Err("generation timestamp".to_owned());
     };
-    if DateTime::parse_from_rfc3339(s).is_err() {
+    if Utc::parse_from_rfc3339(s).is_err() {
         return Err("generation timestamp".to_owned());
     }
     Ok(())

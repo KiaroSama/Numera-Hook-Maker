@@ -1,8 +1,9 @@
+# Non-installed example. Adapt Exec and Icon to the paths of your own installed files.
 [Desktop Entry]
 Type=Application
 Name=Numera Hook Maker
 Comment=Build, install, and manage AI coding agent hooks and cross-project knowledge sync
-Exec=Numera\sHook\sMaker
+Exec="Numera Hook Maker"
 Icon=numera-hook-maker
 Terminal=true
 Categories=Development;Utility;

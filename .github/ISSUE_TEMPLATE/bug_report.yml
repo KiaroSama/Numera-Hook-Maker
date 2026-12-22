@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with Hook Maker
+description: Report a problem with Numera Hook Maker
 labels: ["bug"]
 body:
   - type: markdown
@@ -20,10 +20,15 @@ body:
     attributes:
       label: Area
       options:
-        - Launcher (run.ps1)
+        - Windows launcher (run.ps1)
+        - Linux launcher (run.sh)
+        - Native CLI
         - Sync group wizard
         - Custom hook creator
         - Custom hook installer (interactive or from .env)
+        - Fleet update or status
+        - Relocation or repair
+        - Antigravity or OpenCode bridge
         - A hook at runtime (SessionStart / UserPromptSubmit / Stop)
         - Config validation
         - Other
@@ -39,10 +44,12 @@ body:
     attributes:
       label: Client
       options:
-        - Claude Code
-        - Codex CLI
-        - Both
-        - Neither (wizard/scripts only)
+        - Claude Code (claude)
+        - Codex CLI (codex)
+        - Antigravity (antigravity)
+        - OpenCode (opencode)
+        - Multiple clients
+        - None (management only)
     validations:
       required: true
   - type: textarea
@@ -57,19 +64,48 @@ body:
     id: logs
     attributes:
       label: Error output / log excerpt
-      description: Full error output, or the relevant lines from logs\*.log (redact local paths).
+      description: A short relevant error or log excerpt (redact local paths and secrets).
       render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Binary version
+      description: Output of the binary or launcher with --version.
+      placeholder: Numera Hook Maker 2.4.0
+    validations:
+      required: true
+  - type: dropdown
+    id: entry-route
+    attributes:
+      label: Entry route
+      options:
+        - Windows PowerShell launcher
+        - Linux shell launcher
+        - Direct native CLI or wizard
+        - Installed client hook or bridge
+    validations:
+      required: true
   - type: input
     id: pwsh
     attributes:
-      label: PowerShell version
+      label: PowerShell version (if used)
       placeholder: e.g. 7.4.6 (pwsh) or 5.1.19041 (Windows PowerShell)
     validations:
-      required: true
+      required: false
   - type: input
     id: os
     attributes:
       label: Operating system
       placeholder: e.g. Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      options:
+        - x64
+        - arm64
+        - Other or unknown
     validations:
       required: true

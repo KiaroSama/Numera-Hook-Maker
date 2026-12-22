@@ -1,5 +1,5 @@
 <!--
-  Hook Maker is proprietary (All Rights Reserved). External pull requests are
+  Numera Hook Maker is proprietary (All Rights Reserved). External pull requests are
   accepted only by prior written agreement with the copyright holder.
 -->
 
@@ -25,5 +25,7 @@ Closes #
 - [ ] No secrets, tokens, local project paths, or `.env` values are included (only `.env.example`).
 - [ ] Code comments and docs are in English and match the existing style.
 - [ ] A new/changed hook stays silent when its trigger condition is not met (no unconditional noise).
-- [ ] `.\scripts\Validate-Config.ps1` passes.
-- [ ] `.\scripts\Test-Engine.ps1` passes (both `pwsh` and Windows PowerShell if the change touches the engine).
+- [ ] `cargo fmt --check` passes.
+- [ ] Relevant focused crate tests pass (`cargo test --locked -p <crate> <filter>`).
+- [ ] `cargo clippy --locked --workspace --all-targets -- -D warnings` passes.
+- [ ] Hosted CI runs the full native matrix and validates `sync-hooks.example.json`.

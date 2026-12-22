@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_protocol::scope::ProjectEnvFile;
 use regex::Regex;
 
@@ -346,8 +346,8 @@ pub fn scan_unused_secrets(
     if let Some(dir) = state_dir {
         let unused_path = dir.join(format!("Secrets-Check-Unused-{cwd_hash}.txt"));
         if let Ok(raw) = fs::read_to_string(&unused_path)
-            && let Ok(last) = DateTime::parse_from_rfc3339(raw.trim())
-            && (Utc::now() - last.with_timezone(&Utc)).num_minutes() < unused_cooldown_minutes
+            && let Ok(last) = Utc::parse_from_rfc3339(raw.trim())
+            && (Utc::now() - last).as_mins() < unused_cooldown_minutes
         {
             run_unused_scan = false;
         }

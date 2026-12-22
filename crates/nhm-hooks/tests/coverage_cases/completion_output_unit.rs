@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::time::{Duration as StdDuration, SystemTime};
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::RepositoryStateEvidence;
 use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
 use serde_json::json;
@@ -188,12 +188,12 @@ fn classify_historical_success_accounted_observations_and_pruning() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_str().unwrap();
     let mut ledger = CompletionLedger::load(dir.path(), root, "proj", 12);
-    let old = (Utc::now() - Duration::days(10)).to_rfc3339();
-    let old_start = (Utc::now() - Duration::days(10) - Duration::seconds(10)).to_rfc3339();
-    let obs_old = (Utc::now() - Duration::days(10) - Duration::seconds(15)).to_rfc3339();
-    let obs_new = (Utc::now() - Duration::hours(1)).to_rfc3339();
-    let new_start = (Utc::now() - Duration::minutes(55)).to_rfc3339();
-    let new_end = (Utc::now() - Duration::minutes(50)).to_rfc3339();
+    let old = (Utc::now() - Duration::from_hours(240)).to_rfc3339();
+    let old_start = (Utc::now() - Duration::from_hours(240) - Duration::from_secs(10)).to_rfc3339();
+    let obs_old = (Utc::now() - Duration::from_hours(240) - Duration::from_secs(15)).to_rfc3339();
+    let obs_new = (Utc::now() - Duration::from_hours(1)).to_rfc3339();
+    let new_start = (Utc::now() - Duration::from_mins(55)).to_rfc3339();
+    let new_end = (Utc::now() - Duration::from_mins(50)).to_rfc3339();
 
     let hist_entry = RunEntry {
         observed: Some(json!({
@@ -202,12 +202,12 @@ fn classify_historical_success_accounted_observations_and_pruning() {
         })),
         result_entry: Some(StateEntry {
             doc: json!({
-                "overall":"ok", "exitCode":0, "startedUtc": old_start, "endedUtc": old,
+                "overall":"ok", "exitCode":0, "terminated":false, "startedUtc": old_start, "endedUtc": old,
                 "recordedUtc": old, "commandFingerprint":"c1", "projectFingerprint":"exact",
                 "runId":"r-old", "leakedProcessIds":[]
             }),
             path: dir.path().join("r-old.json").to_string_lossy().into_owned(),
-            mtime_utc: Some(Utc::now() - Duration::days(10)),
+            mtime_utc: Some(Utc::now() - Duration::from_hours(240)),
         }),
         same_cmd_entry: None,
         has_observed: true,
@@ -245,7 +245,7 @@ fn classify_historical_success_accounted_observations_and_pruning() {
         })),
         result_entry: Some(StateEntry {
             doc: json!({
-                "overall":"ok", "exitCode":0, "startedUtc": new_start, "endedUtc": new_end,
+                "overall":"ok", "exitCode":0, "terminated":false, "startedUtc": new_start, "endedUtc": new_end,
                 "recordedUtc": new_end, "commandFingerprint":"c1", "projectFingerprint":"exact",
                 "runId":"r-new", "leakedProcessIds":[]
             }),
@@ -295,7 +295,7 @@ fn classify_historical_success_accounted_observations_and_pruning() {
     // prune_in_memory removes old clean/different-fp records and registers pending notes for superseded incidents.
     let old_mtime = SystemTime::now()
         .checked_sub(StdDuration::from_secs(60 * 60 * 24 * 10))
-        .map(chrono::DateTime::<Utc>::from);
+        .map(nhm_core::clock::Utc::from);
     let old_res_path = dir.path().join("TestRunGuard-result-proj-oldfail.json");
     let old_clean_path = dir.path().join("TestRunGuard-result-proj-oldok.json");
     let new_clean_path = dir.path().join("TestRunGuard-result-proj-newok.json");
@@ -315,12 +315,12 @@ fn classify_historical_success_accounted_observations_and_pruning() {
             mtime_utc: old_mtime,
         },
         StateEntry {
-            doc: json!({"runId":"oldok","overall":"ok","projectFingerprint":"other-fp","commandFingerprint":"c2","recordedUtc":old}),
+            doc: json!({"runId":"oldok","overall":"ok","exitCode":0,"terminated":false,"leakedProcessIds":[],"startedUtc":old_start,"endedUtc":old,"projectFingerprint":"other-fp","commandFingerprint":"c2","recordedUtc":old}),
             path: old_clean_path.to_string_lossy().into_owned(),
             mtime_utc: old_mtime,
         },
         StateEntry {
-            doc: json!({"runId":"newok","overall":"ok","projectFingerprint":"exact","commandFingerprint":"c1","recordedUtc":new_end}),
+            doc: json!({"runId":"newok","overall":"ok","exitCode":0,"terminated":false,"leakedProcessIds":[],"startedUtc":new_start,"endedUtc":new_end,"projectFingerprint":"exact","commandFingerprint":"c1","recordedUtc":new_end}),
             path: new_clean_path.to_string_lossy().into_owned(),
             mtime_utc: Some(Utc::now()),
         },

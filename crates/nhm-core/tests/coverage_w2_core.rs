@@ -26,6 +26,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("HOME", root)
         .env("USERPROFILE", root)
@@ -45,7 +46,7 @@ fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
 #[test]
 fn json_io_lock_atomic_carryover_timing_and_median_paths() {
     const CHILD: &str = "NHM_W2_CORE_JSON_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
 
         // Lock acquisition & atomic JSON write/read.
@@ -168,7 +169,7 @@ fn json_io_lock_atomic_carryover_timing_and_median_paths() {
 #[test]
 fn mcp_disable_edge_cases_and_repo_trust_lifecycle_and_paths() {
     const CHILD: &str = "NHM_W2_CORE_TRUST_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
 
         // mcp_disable edge cases.
@@ -299,3 +300,6 @@ fn mcp_disable_edge_cases_and_repo_trust_lifecycle_and_paths() {
         root.path(),
     );
 }
+
+#[path = "support/child_root.rs"]
+mod child_root;

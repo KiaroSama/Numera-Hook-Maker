@@ -214,9 +214,18 @@ pub(super) fn find_project_python(
     None
 }
 
+#[cfg(test)]
 pub(super) fn expand_python_closure(
     python: &Path,
     declared: &HashSet<String>,
+) -> Option<HashSet<String>> {
+    expand_python_closure_bounded(python, declared, 10)
+}
+
+pub(super) fn expand_python_closure_bounded(
+    python: &Path,
+    declared: &HashSet<String>,
+    timeout: u64,
 ) -> Option<HashSet<String>> {
     if declared.is_empty() {
         return Some(HashSet::new());
@@ -244,14 +253,15 @@ pub(super) fn expand_python_closure(
     .join("\n");
     let list: Vec<&str> = declared.iter().map(String::as_str).collect();
     let payload = serde_json::to_string(&list).ok()?;
-    let out = Command::new(python)
-        .args(["-c", &snippet, &payload])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let (ok, _, out) = crate::ci_status_check::api::capture_command(
+        Command::new(python).args(["-c", &snippet, &payload]),
+        timeout,
+        1_048_576,
+    );
+    if !ok {
         return None;
     }
-    let parsed: Vec<String> = serde_json::from_slice(&out.stdout).ok()?;
+    let parsed: Vec<String> = serde_json::from_str(&out).ok()?;
     let set = parsed
         .into_iter()
         .map(|s| get_normalized_python_name(&s))
@@ -295,14 +305,11 @@ pub(super) struct CachedReport {
 
 pub(super) fn read_cached_state(path: &Path) -> Option<CachedReport> {
     let txt = fs::read_to_string(path).ok()?;
-    let lines: Vec<&str> = txt.lines().collect();
-    if lines.len() < 3 {
-        return None;
-    }
+    let mut lines = txt.splitn(3, '\n');
     Some(CachedReport {
-        fingerprint: lines[0].trim().to_owned(),
-        checked_iso: lines[1].trim().to_owned(),
-        report: lines[2..].join("\n"),
+        fingerprint: lines.next()?.trim().to_owned(),
+        checked_iso: lines.next()?.trim().to_owned(),
+        report: lines.next()?.trim().to_owned(),
     })
 }
 

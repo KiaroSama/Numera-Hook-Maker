@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 type Files = BTreeMap<String, String>;
-const MAX_FILES: usize = 10_000;
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_FILES: usize = 10_000;
+pub(super) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MARKER_BYTES: u64 = 160 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -44,33 +44,51 @@ enum Transaction {
     Legacy(Legacy),
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static READS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    pub(super) static CHECKS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    pub(super) static WRITES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    pub(super) static DELTAS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    pub(super) static INTERRUPT: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+
 fn marker_path(root: &Path) -> PathBuf {
     get_install_state_dir(root).join(REGISTRY_TX_NAME)
+}
+
+pub(super) fn validate_kind(
+    path: &Path,
+    meta: &fs::Metadata,
+    directory: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = false;
+    if reparse
+        || meta.file_type().is_symlink()
+        || if directory {
+            !meta.is_dir()
+        } else {
+            !meta.is_file()
+        }
+    {
+        return Err(format!(
+            "Registry path is redirected or has the wrong type: {}",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn existing(path: &Path, directory: bool) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            #[cfg(windows)]
-            let reparse = {
-                use std::os::windows::fs::MetadataExt;
-                meta.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let reparse = false;
-            if reparse
-                || meta.file_type().is_symlink()
-                || if directory {
-                    !meta.is_dir()
-                } else {
-                    !meta.is_file()
-                }
-            {
-                return Err(format!(
-                    "Registry path is redirected or has the wrong type: {}",
-                    path.display()
-                ));
-            }
+            validate_kind(path, &meta, directory)?;
             Ok(true)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -164,13 +182,15 @@ fn valid_hex(s: &str, size: usize) -> bool {
     s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn read_text(path: &Path, limit: u64) -> Result<String, String> {
+pub(super) fn read_text(path: &Path, limit: u64) -> Result<String, String> {
     if !existing(path, false)? {
         return Err(format!("Missing registry file: {}", path.display()));
     }
     if fs::metadata(path).map_err(|e| e.to_string())?.len() > limit {
         return Err(format!("Oversized registry file: {}", path.display()));
     }
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
     fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
@@ -490,6 +510,8 @@ pub(super) fn atomic_text(path: &Path, raw: &str) -> Result<(), String> {
     temp.write_all(raw.as_bytes()).map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     temp.persist(path).map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    WRITES.set(WRITES.get() + 1);
     Ok(())
 }
 
@@ -679,12 +701,18 @@ pub(super) fn save(root: &Path, registry: &InstallRegistry) -> Result<(), String
         .chain(intended.keys())
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter(|name| before.get(*name) != intended.get(*name))
+        .filter(|name| {
+            #[cfg(test)]
+            CHECKS.set(CHECKS.get() + 1);
+            before.get(*name) != intended.get(*name)
+        })
         .map(|name| Change {
             name: name.clone(),
             before: before.get(name).cloned(),
         })
         .collect();
+    #[cfg(test)]
+    DELTAS.set(changes.len());
     if changes.is_empty() {
         return Ok(());
     }
@@ -717,6 +745,10 @@ pub(super) fn save(root: &Path, registry: &InstallRegistry) -> Result<(), String
             existing(&path, false)?;
             fs::remove_file(path).map_err(|e| e.to_string())?;
         }
+    }
+    #[cfg(test)]
+    if INTERRUPT.replace(false) {
+        return Err("Simulated interruption before activation".into());
     }
     activate(root)
 }

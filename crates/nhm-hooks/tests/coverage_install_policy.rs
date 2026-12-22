@@ -26,6 +26,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let status = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -203,7 +204,7 @@ fn cargo_policy_detects_local_builds_multiple_exes_wsl_and_rustup_rules() {
 #[test]
 fn cargo_config_env_checks_missing_build_dir_and_wsl_mnt_g() {
     const CHILD: &str = "NHM_COV_CARGO_CFG";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let cfg_path = root_path.join("wsl-config.toml");
         fs::write(
@@ -241,6 +242,7 @@ fn cargo_config_env_checks_missing_build_dir_and_wsl_mnt_g() {
             "cargo_config_env_checks_missing_build_dir_and_wsl_mnt_g",
             "--nocapture",
         ])
+        .current_dir(root.path())
         .env(CHILD, root.path())
         .env(
             "INSTALL_LOCATION_CARGO_WSL_CONFIG",
@@ -381,7 +383,7 @@ fn install_families_and_recognizers_handle_all_tool_variants() {
 #[test]
 fn physical_path_cache_and_advisory_deduplication_work_end_to_end() {
     const CHILD: &str = "NHM_COV_INSTALL_EXEC";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let project = root_path.join("proj");
         let state = root_path.join("state");
@@ -396,12 +398,14 @@ fn physical_path_cache_and_advisory_deduplication_work_end_to_end() {
 
         let cache = state.join("query-cache.txt");
         fs::create_dir_all(&state).unwrap();
-        let key = nhm_core::hash::short_hash("npm-prefix|npm|");
-        fs::write(&cache, format!("{key}\tC:\\cached-prefix\r\n")).unwrap();
-        assert_eq!(
-            get_cached_install_query(&cache, "npm-prefix", "npm", &[], 1),
-            Some(r"C:\cached-prefix".to_owned())
+        let legacy = format!(
+            "{}\tC:\\cached-prefix\r\n",
+            nhm_core::hash::short_hash("npm-prefix|npm|")
         );
+        fs::write(&cache, &legacy).unwrap();
+        // Legacy rows cannot authorize queries for a rejected program.
+        assert!(get_cached_install_query(&cache, "npm-prefix", "untrusted", &[], 1).is_none());
+        assert_eq!(fs::read_to_string(&cache).unwrap(), legacy);
 
         let toks = tokenize_command("cargo build; mkdir /tmp/outside-demo");
         let first = get_install_advisories(&toks, cwd, "inst-s1", &state, false, 1);
@@ -445,3 +449,6 @@ fn physical_path_cache_and_advisory_deduplication_work_end_to_end() {
         root.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

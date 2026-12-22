@@ -5,16 +5,19 @@ use nhm_core::cbm_transcript::{
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+#[path = "support/isolated.rs"]
+mod isolated;
 
 const CHILD_ENV: &str = "NHM_TEST_CBM_CONFIG_CHILD";
 
 fn run_isolated(test_name: &str, envs: &[(&str, &str)]) {
-    let exe = std::env::current_exe().expect("current test exe");
-    let mut cmd = Command::new(exe);
-    cmd.args(["--exact", test_name, "--nocapture"])
-        .env(CHILD_ENV, "1")
-        .env_remove("HOOKMAKER_CLIENT")
+    let root = envs
+        .iter()
+        .find(|(key, _)| *key == "HOME")
+        .expect("isolated root")
+        .1;
+    let mut cmd = isolated::command(test_name, CHILD_ENV, std::path::Path::new(root));
+    cmd.env_remove("HOOKMAKER_CLIENT")
         .env_remove("CLAUDE_PROJECT_DIR")
         .env_remove("CLAUDE_USER_JSON_PATH")
         .env_remove("CLAUDE_SETTINGS_FILES")
@@ -23,16 +26,7 @@ fn run_isolated(test_name: &str, envs: &[(&str, &str)]) {
         .env_remove("CBM_RUNTIME_DIR")
         .env_remove("TEMP")
         .env_remove("TMP");
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().expect("spawn isolated child test");
-    assert!(
-        out.status.success(),
-        "isolated test {test_name} failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    isolated::run(cmd, envs);
 }
 
 fn json_with_project(root: &str, project_val: Value) -> Value {
@@ -55,7 +49,7 @@ fn cbm_config_explicit_json_toml_and_validation_branches() {
         return;
     }
 
-    let root = PathBuf::from(std::env::var("HOME").expect("HOME set"));
+    let root = PathBuf::from(child_root::resolve("HOME").expect("verified fixture directory"));
     let project = root.join("proj");
     fs::create_dir_all(&project).expect("proj dir");
     let proj_str = project.to_string_lossy().into_owned();
@@ -261,8 +255,8 @@ fn cbm_config_disable_sources_and_default_client_discovery() {
         return;
     }
 
-    let root = PathBuf::from(std::env::var("HOME").expect("HOME set"));
-    let codex_home = PathBuf::from(std::env::var("CODEX_HOME").expect("CODEX_HOME set"));
+    let root = PathBuf::from(child_root::resolve("HOME").expect("verified fixture directory"));
+    let codex_home = root.join("codex-home");
     fs::create_dir_all(&codex_home).expect("codex dir");
     fs::write(
         codex_home.join("config.toml"),
@@ -348,8 +342,8 @@ fn cbm_config_claude_env_overrides_and_client_detection() {
         return;
     }
 
-    let root = PathBuf::from(std::env::var("HOME").expect("HOME set"));
-    let user_json = PathBuf::from(std::env::var("CLAUDE_USER_JSON_PATH").expect("user json set"));
+    let root = PathBuf::from(child_root::resolve("HOME").expect("verified fixture directory"));
+    let user_json = root.join("custom-claude.json");
     let proj = root.join("p");
     fs::create_dir_all(&proj).expect("p dir");
     let proj_str = proj.to_string_lossy().into_owned();
@@ -401,7 +395,7 @@ fn cbm_config_claude_client_discovery_without_disable() {
         return;
     }
 
-    let root = PathBuf::from(std::env::var("HOME").expect("HOME set"));
+    let root = PathBuf::from(child_root::resolve("HOME").expect("verified fixture directory"));
     let proj = root.join("app");
     fs::create_dir_all(&proj).expect("app dir");
     let proj_str = proj.to_string_lossy().into_owned();
@@ -414,3 +408,6 @@ fn cbm_config_claude_client_discovery_without_disable() {
     assert!(!svc.disabled);
     assert_eq!(svc.command, "mcp-cbm");
 }
+
+#[path = "support/child_root.rs"]
+mod child_root;

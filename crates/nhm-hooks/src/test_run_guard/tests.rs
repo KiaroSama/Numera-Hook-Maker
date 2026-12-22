@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::process_tree::ProcessSnapshotEntry;
 use nhm_core::tokens::tokenize_command;
 use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
@@ -119,7 +119,7 @@ fn command_verdict_and_guarded_recognition() {
     let own_hook = tokenize_command(r#"pwsh -File hooks\Test-Run-Guard\Test-Run-Guard.ps1"#);
     assert!(get_recognized_test_command(&own_hook, &[]).is_none());
 
-    assert_eq!(get_safe_run_id("AB-12_cd"), "ab12cd");
+    assert_ne!(get_safe_run_id("AB-12_cd"), get_safe_run_id("AB12cd"));
     assert!(test_literal_identity_token("abc_123-XYZ.1"));
     assert!(!test_literal_identity_token("$RUNID"));
 
@@ -282,7 +282,7 @@ fn runner_stop_visibility_and_active_owner_checks() {
 fn result_matching_and_execute_smoke() {
     let now = Utc::now();
     let obs = json!({
-        "observedUtc": (now - Duration::seconds(5)).to_rfc3339(),
+        "observedUtc": (now - Duration::from_secs(5)).to_rfc3339(),
         "commandFingerprint": "cmd123",
         "projectFingerprint": "proj123",
         "runId": "run1",
@@ -290,7 +290,7 @@ fn result_matching_and_execute_smoke() {
     });
     let res = json!({
         "startedUtc": now.to_rfc3339(),
-        "endedUtc": (now + Duration::seconds(2)).to_rfc3339(),
+        "endedUtc": (now + Duration::from_secs(2)).to_rfc3339(),
         "commandFingerprint": "cmd123",
         "projectFingerprint": "proj123",
         "runId": "run1",
@@ -320,11 +320,10 @@ fn result_matching_and_execute_smoke() {
         "abc1234567",
         "RUN-123",
     );
-    assert!(
-        state_p
-            .to_string_lossy()
-            .ends_with("TestRunGuard-observed-abc1234567-run123.json")
-    );
+    assert!(state_p.to_string_lossy().ends_with(&format!(
+        "TestRunGuard-observed-abc1234567-id-{}.json",
+        nhm_core::hash::sha256_hex(b"RUN-123")
+    )));
 
     let bin_cmd = new_guarded_invocation(&GuardedInvocationArgs {
         runner: &GuardedRunner::Binary("Numera Hook Maker.exe".to_owned()),

@@ -1,11 +1,8 @@
 use std::fmt;
-use std::io::{self, Read, Write};
-use std::path::Path;
+use std::io::{self, Read};
+use std::path::PathBuf;
 use std::str::FromStr;
 
-use crate::delivery::{get_delivery_identity, hookmaker_state_dir, invoke_delivery_claim};
-use nhm_core::hash::short_hash;
-use nhm_core::paths::normalize_path;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -296,6 +293,8 @@ pub struct HookOutput {
     pub explicit_client_unknown: bool,
     pub hook_name: String,
     pub condition: String,
+    pub delivery_markers: Vec<(PathBuf, String)>,
+    pub delivery_fingerprint: Option<String>,
 }
 
 impl HookOutput {
@@ -310,6 +309,8 @@ impl HookOutput {
             explicit_client_unknown: false,
             hook_name: String::new(),
             condition: "advisory".to_owned(),
+            delivery_markers: Vec::new(),
+            delivery_fingerprint: None,
         }
     }
 
@@ -331,6 +332,18 @@ impl HookOutput {
 
     pub fn with_hook_name(mut self, hook_name: impl Into<String>) -> Self {
         self.hook_name = hook_name.into();
+        self
+    }
+
+    pub fn with_delivery_fingerprint(mut self, fingerprint: String) -> Self {
+        self.delivery_fingerprint = Some(fingerprint);
+        self
+    }
+
+    pub fn with_delivery_marker(mut self, marker: Option<(PathBuf, String)>) -> Self {
+        if let Some(marker) = marker {
+            self.delivery_markers.push(marker);
+        }
         self
     }
 
@@ -618,101 +631,11 @@ pub fn format_hook_result(
     outcome
 }
 
-const HARD_DENY_CONDITIONS: &[&str] = &[
-    "skill-manifest-parity",
-    "bare-cargo-clean",
-    "rust-stable-channel",
-    "desktop-headed",
-    "local-ci-consent",
-];
-
-fn resolve_normalized_emitted_text(output: &HookOutput) -> String {
-    let raw_text = if output.kind == HookResultKind::Block {
-        if output.reason.trim().is_empty() {
-            &output.message
-        } else {
-            &output.reason
-        }
-    } else if output.message.trim().is_empty() {
-        &output.reason
-    } else {
-        &output.message
-    };
-    if !output.hook_name.is_empty() && !raw_text.trim().is_empty() {
-        normalize_hook_prose(raw_text, output.kind, &output.hook_name)
-    } else {
-        raw_text.to_owned()
-    }
-}
-
-pub(crate) fn claim_hook_finding_in(
-    state_dir: &Path,
-    output: &HookOutput,
-    hook_input: &HookInput,
-    emitted_text: &str,
-) -> bool {
-    let cwd = hook_input.cwd_str();
-    if cwd.trim().is_empty() {
-        return false;
-    }
-    let val = hook_input.to_value();
-    let identity = get_delivery_identity(&val);
-    if identity.trim().is_empty() {
-        return false;
-    }
-    let norm_cwd = normalize_path(cwd).to_lowercase();
-    let claim_path = state_dir.join(format!("HookFinding-{}.json", short_hash(&norm_cwd)));
-    let fp = short_hash(emitted_text);
-    let claim_id = format!("{identity}|{}|{}|{fp}", output.hook_name, output.event_name);
-    match invoke_delivery_claim(&claim_path, &claim_id, &fp, -1, false) {
-        Ok(claim) => claim.ok && claim.admitted,
-        Err(_) => false,
-    }
-}
-
-/// Formats and writes the hook result to stdout/stderr, returning the emission outcome and exit code (`0` or `2`).
-pub fn write_hook_result(
-    output: &HookOutput,
-    hook_input: Option<&HookInput>,
-) -> io::Result<WriteHookResultOutcome> {
-    let outcome = format_hook_result(output, hook_input);
-    if outcome.emitted
-        && output.kind != HookResultKind::Allow
-        && !output.hook_name.trim().is_empty()
-        && let Some(inp) = hook_input
-    {
-        let skip_claim = output.kind == HookResultKind::Deny
-            && HARD_DENY_CONDITIONS.contains(&output.condition.as_str());
-        if !skip_claim {
-            let emitted_text = resolve_normalized_emitted_text(output);
-            let admitted = hookmaker_state_dir()
-                .map(|dir| claim_hook_finding_in(&dir, output, inp, &emitted_text))
-                .unwrap_or(false);
-            if !admitted {
-                return Ok(WriteHookResultOutcome {
-                    emitted: false,
-                    shape: "none".to_owned(),
-                    exit_code: 0,
-                    degraded: false,
-                    degraded_reason: String::new(),
-                    stdout_json: None,
-                    stderr_line: None,
-                });
-            }
-        }
-    }
-    if let Some(ref json_line) = outcome.stdout_json {
-        let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{json_line}")?;
-        stdout.flush()?;
-    }
-    if let Some(ref err_line) = outcome.stderr_line {
-        let mut stderr = io::stderr().lock();
-        writeln!(stderr, "{err_line}")?;
-        stderr.flush()?;
-    }
-    Ok(outcome)
-}
+#[path = "client_delivery.rs"]
+mod client_delivery;
+#[cfg(test)]
+use client_delivery::claim_hook_finding_in;
+pub use client_delivery::{deliver_hook_result, write_hook_result};
 
 #[cfg(test)]
 mod tests {

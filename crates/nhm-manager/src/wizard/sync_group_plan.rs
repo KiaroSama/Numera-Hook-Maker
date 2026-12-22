@@ -159,6 +159,16 @@ pub(super) fn plan_group(
         .unwrap_or_else(|| json!({"id":id,"enabled":true}));
     profile["name"] = json!(name);
     profile["routes"] = json!(result);
+    let owned = overlaps
+        .iter()
+        .all(|(_, p, _)| super::create_hook::wizard_owned(p));
+    if let Some(fields) = profile.as_object_mut() {
+        fields.remove("numeraWizardFingerprint");
+    }
+    if owned {
+        profile["numeraWizardFingerprint"] =
+            json!(super::create_hook::wizard_fingerprint(&profile));
+    }
 
     let mut config = original.clone();
     if config.get("version").is_none() {

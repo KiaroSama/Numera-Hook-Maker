@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -68,22 +68,22 @@ where
     }
 }
 
-/// Parses an explicit-offset timestamp string into UTC (`DateTime<Utc>`).
+/// Parses an explicit-offset timestamp string into UTC (`Utc`).
 ///
 /// Rejects strings lacking an explicit `Z` or `[+-]HH:MM` offset so naive local
 /// timestamps are never treated as UTC CI proof.
-pub fn convert_to_ci_utc_time(value: &str) -> Option<DateTime<Utc>> {
+pub fn convert_to_ci_utc_time(value: &str) -> Option<Utc> {
     let trimmed = value.trim();
     let offset_re = Regex::new(r"(?:Z|[+-]\d{2}:\d{2})$").ok()?;
     if !offset_re.is_match(trimmed) {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(dt.with_timezone(&Utc));
+    if let Ok(dt) = Utc::parse_from_rfc3339(trimmed) {
+        return Some(dt);
     }
     for fmt in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%:z"] {
-        if let Ok(dt) = DateTime::parse_from_str(trimmed, fmt) {
-            return Some(dt.with_timezone(&Utc));
+        if let Ok(dt) = Utc::parse_offset(trimmed, fmt) {
+            return Some(dt);
         }
     }
     None
@@ -123,7 +123,7 @@ pub fn read_ci_carryover(
         || (!sha.is_empty() && proof.sha != sha)
         || time != observed
         || time > now
-        || (!notice_identity_only && (now - time) >= Duration::minutes(1))
+        || (!notice_identity_only && (now - time) >= Duration::from_mins(1))
     {
         return None;
     }
@@ -163,7 +163,7 @@ pub fn read_ci_provenance(
     let now = Utc::now();
     if line_time != observed
         || observed > now
-        || (now - observed) > Duration::minutes(60)
+        || (now - observed) > Duration::from_mins(60)
         || completed > observed
     {
         return None;
@@ -176,7 +176,7 @@ pub fn read_ci_provenance(
     let pos_int_re = Regex::new(r"^[1-9][0-9]*$").ok()?;
     let wf_path_re = Regex::new(r"^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$").ok()?;
     let mut ids = HashSet::with_capacity(proof.runs.len());
-    let mut oldest: Option<DateTime<Utc>> = None;
+    let mut oldest: Option<Utc> = None;
 
     for run in &proof.runs {
         if !pos_int_re.is_match(&run.id)
@@ -244,8 +244,8 @@ mod tests {
     #[test]
     fn validates_carryover_and_ci_provenance() {
         let now = Utc::now();
-        let observed = (now - Duration::seconds(10)).to_rfc3339();
-        let completed = (now - Duration::seconds(20)).to_rfc3339();
+        let observed = (now - Duration::from_secs(10)).to_rfc3339();
+        let completed = (now - Duration::from_secs(20)).to_rfc3339();
         let sha = "a".repeat(40);
         let parent = "b".repeat(40);
         let fp = "c".repeat(64);
@@ -301,7 +301,7 @@ mod tests {
         assert!(
             read_ci_provenance(&prov_lines, "KiaroSama/Numera-Hook-Maker", &sha, None).is_some()
         );
-        let fail_later = (now - Duration::seconds(5)).to_rfc3339();
+        let fail_later = (now - Duration::from_secs(5)).to_rfc3339();
         assert!(
             read_ci_provenance(
                 &prov_lines,

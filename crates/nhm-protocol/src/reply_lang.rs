@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::short_hash;
 use serde_json::Value;
 use uuid::Uuid;
@@ -146,7 +146,7 @@ fn prune_old_reply_language_files(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let cutoff = Utc::now() - Duration::days(REPLY_LANGUAGE_MAX_AGE_DAYS);
+    let cutoff = Utc::now() - Duration::from_hours(24 * REPLY_LANGUAGE_MAX_AGE_DAYS);
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -164,7 +164,7 @@ fn prune_old_reply_language_files(dir: &Path) {
         let Ok(modified) = meta.modified() else {
             continue;
         };
-        let modified_utc: chrono::DateTime<Utc> = modified.into();
+        let modified_utc: nhm_core::clock::Utc = modified.into();
         if modified_utc < cutoff {
             let _ = fs::remove_file(&path);
         }

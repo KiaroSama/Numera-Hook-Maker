@@ -148,7 +148,8 @@ fn route_matching_honors_scope_events_inheritance_and_current_configuration() {
     let lookup = |cfg: &Value, working: &Path, event: &str, profile: &str, route: &str| {
         get_matching_routes(cfg, working.to_str().unwrap(), event, profile, route)
     };
-    let found = lookup(&config, &own, "SessionStart", "PROFILE", "NOTES");
+    assert!(lookup(&config, &own, "SessionStart", "PROFILE", "notes").is_empty());
+    let found = lookup(&config, &own, "SessionStart", "profile", "notes");
     assert_eq!(found.len(), 1);
     let ctx = &found[0];
     assert!(ctx.source_directory.ends_with("records"));
@@ -161,6 +162,12 @@ fn route_matching_honors_scope_events_inheritance_and_current_configuration() {
     assert!(!test_sync_route_current(&path, ctx));
     fs::write(&path, config.to_string()).unwrap();
     assert!(test_sync_route_current(&path, ctx));
+    fs::write(&path, format!("\u{feff}{}", config)).unwrap();
+    assert!(test_sync_route_current(&path, ctx));
+    let mut inherited = config.clone();
+    inherited["defaults"]["excludePatterns"] = json!(["private/*"]);
+    fs::write(&path, inherited.to_string()).unwrap();
+    assert!(!test_sync_route_current(&path, ctx));
     config["profiles"][1]["routes"][1]["reviewFileLimit"] = json!(-2);
     fs::write(&path, config.to_string()).unwrap();
     assert!(!test_sync_route_current(&path, ctx));
@@ -198,7 +205,9 @@ fn sync_snapshot_tracks_real_content_separately_from_metadata() {
         changed.fingerprint
     );
     fs::remove_file(file).unwrap();
-    assert!(get_content_snapshot(&[fixture]).files.is_empty());
+    let incomplete = get_content_snapshot(&[fixture]);
+    assert!(incomplete.files.is_empty());
+    assert!(!incomplete.complete);
 }
 
 #[test]

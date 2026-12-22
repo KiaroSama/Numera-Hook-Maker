@@ -60,6 +60,7 @@ fn build_fake_gh(bin: &Path, json_body: &str) {
 fn run_child(test_name: &str, sentinel: &str, root: &Path, bin_dir: Option<&Path>) {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -152,7 +153,7 @@ fn setup_git_repo(proj: &Path) -> (String, String, String) {
 #[test]
 fn w5_ci_review_preview_enroll_mismatch_and_identity_reject() {
     const CHILD: &str = "NHM_W5_CI_REVIEW";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = dunce::canonicalize(PathBuf::from(sb)).unwrap();
         let tool = root.join("tool");
         let proj = root.join("proj");
@@ -289,7 +290,7 @@ fn w5_ci_review_preview_enroll_mismatch_and_identity_reject() {
 #[test]
 fn w5_ci_review_rejects_mismatched_workflow_identity() {
     const CHILD: &str = "NHM_W5_CI_REVIEW_BAD_WF";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = dunce::canonicalize(PathBuf::from(sb)).unwrap();
         let tool = root.join("tool");
         let proj = root.join("proj");
@@ -395,3 +396,6 @@ fn w5_wizard_client_selection_and_back_navigation() {
     let mut out2 = Vec::new();
     let _ = run_uninstall_flow(&mut input2, &mut out2, &tool, "w5-wiz");
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

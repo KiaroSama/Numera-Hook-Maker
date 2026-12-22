@@ -2,9 +2,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::RepositoryStateEvidence;
-use nhm_core::hash::short_hash;
 use nhm_core::paths::normalize_path;
 use nhm_core::process_tree::ProcessSnapshotEntry;
 use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
@@ -488,12 +487,12 @@ fn ci_evidence_matching_fields_failed_verdict_and_delivery_claim() {
 fn evidence_active_marker_states_reasons_and_superseded_observations() {
     let dir = tempdir().unwrap();
     let now = Utc::now();
-    let old = (now - Duration::hours(20)).to_rfc3339();
-    let recent = (now - Duration::minutes(1)).to_rfc3339();
+    let old = (now - Duration::from_hours(20)).to_rfc3339();
+    let recent = (now - Duration::from_mins(1)).to_rfc3339();
     let my_pid = std::process::id();
 
     let no_pid = get_active_marker_state(&json!({"ownerPid":0}), "", 12, &[], None);
-    assert_eq!(no_pid.state, "died");
+    assert_eq!(no_pid.state, "unknown");
 
     let snap = vec![ProcessSnapshotEntry {
         process_id: my_pid,
@@ -519,7 +518,7 @@ fn evidence_active_marker_states_reasons_and_superseded_observations() {
         &[],
         Some(&snap),
     );
-    assert_eq!(exe_diff.state, "died");
+    assert_eq!(exe_diff.state, "unknown");
     assert!(exe_diff.detail.contains("owner differs"));
 
     let reused = get_active_marker_state(
@@ -548,6 +547,7 @@ fn evidence_active_marker_states_reasons_and_superseded_observations() {
         Some(&snap_no_start),
     );
     assert!(unreadable.detail.contains("start unreadable"));
+    assert_eq!(unreadable.state, "unknown");
 
     let missing_start = get_active_marker_state(
         &json!({"ownerPid":my_pid,"markerCreatedUtc":recent}),
@@ -575,7 +575,7 @@ fn evidence_active_marker_states_reasons_and_superseded_observations() {
     let clean_res = StateEntry {
         doc: json!({
             "overall":"ok","terminated":false,"exitCode":0,"leakedProcessIds":[],
-            "commandFingerprint":"c1","projectFingerprint":"fp1","startedUtc":"2026-01-01T10:05:01Z"
+            "commandFingerprint":"c1","projectFingerprint":"fp1","startedUtc":"2026-01-01T10:05:01Z","endedUtc":"2026-01-01T10:06:00Z"
         }),
         path: "clean.json".into(),
         mtime_utc: None,
@@ -644,7 +644,7 @@ fn cli_validation_and_execute_guard_rails() {
     assert_eq!(out.kind, HookResultKind::Silent);
 
     if let Some(sd) = crate::common::hookmaker_state_dir() {
-        let pk = short_hash(&normalize_path(root).to_lowercase());
+        let pk = nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(root));
         for prefix in ["TestCompletionCheck-", "TestRunGuard-"] {
             if let Ok(rd) = fs::read_dir(&sd) {
                 for e in rd.flatten() {

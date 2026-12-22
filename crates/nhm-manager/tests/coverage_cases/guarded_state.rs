@@ -21,10 +21,15 @@ fn sample_result(cwd: &str, run_id: &str) -> GuardedRunResult {
         elapsed_seconds: 1.5,
         no_progress_seconds: 0.2,
         heartbeats: 2,
-        peak_memory_mb: 12.5,
-        cpu_seconds: 0.4,
-        peak_tree_size: 1,
+        peak_memory_mb: Some(12.5),
+        cpu_seconds: Some(0.4),
+        peak_tree_size: Some(1),
+        memory_scope: "fixture".to_owned(),
         leaked_process_ids: Vec::new(),
+        leaked_process_identities: Vec::new(),
+        leak_check_complete: true,
+        stdout_truncated: false,
+        stderr_truncated: false,
         last_progress: "done".to_owned(),
         stdout_bytes: 10,
         stderr_bytes: 0,
@@ -40,11 +45,17 @@ fn derivations_markers_and_result_persistence_roundtrip() {
     let fp2 = derive_command_fingerprint("cargo", &["test".to_owned()]);
     assert_eq!(fp1, fp2);
     assert_eq!(fp1.len(), 32);
-    assert_eq!(derive_project_key("a/b/").len(), 12);
-    assert_eq!(derive_project_key("a/b/"), derive_project_key("A/B"));
-    assert_eq!(derive_state_key("a/b/").len(), 10);
-    assert_eq!(derive_safe_run_id("Run-12_AB"), "run12ab");
-    assert_eq!(derive_safe_run_id("---").len(), 10);
+    assert_eq!(derive_project_key("a/b/"), derive_project_key("a/b"));
+    assert_eq!(
+        derive_project_key("a/b") == derive_project_key("A/B"),
+        cfg!(windows)
+    );
+    assert_eq!(derive_state_key("a/b/"), derive_project_key("a/b/"));
+    assert_ne!(
+        derive_safe_run_id("Run-12_AB"),
+        derive_safe_run_id("Run12AB")
+    );
+    assert_ne!(derive_safe_run_id("---"), derive_safe_run_id("..."));
     assert!(!hookmaker_app_state_dir().as_os_str().is_empty());
 
     let tmp = tempfile::tempdir().unwrap();
@@ -54,7 +65,7 @@ fn derivations_markers_and_result_persistence_roundtrip() {
     let payload = build_active_marker_payload(&res, 42);
     assert_eq!(payload["ownerPid"], 42);
     assert_eq!(payload["runId"], "run-1");
-    write_active_marker(&marker, &payload);
+    write_active_marker(&marker, &payload).unwrap();
     assert!(marker.is_file());
     remove_active_marker(&marker);
     assert!(!marker.exists());

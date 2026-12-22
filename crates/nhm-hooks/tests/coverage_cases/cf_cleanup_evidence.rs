@@ -1,6 +1,6 @@
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::get_repo_state_fingerprint;
 use nhm_core::hash::sha256_hex;
 use serde_json::{Map, Value, json};
@@ -88,7 +88,7 @@ fn cleanup_evidence_currency_and_verdict_validation() {
     ));
 
     // Pruned dir ignored even if newer than recorded timestamp
-    let past = Utc::now() - Duration::minutes(10);
+    let past = Utc::now() - Duration::from_mins(10);
     fs::create_dir_all(root_dir.join("node_modules")).unwrap();
     assert!(test_cleanup_evidence_still_current(&root_dir, past, &[]));
 
@@ -120,8 +120,8 @@ fn cleanup_evidence_currency_and_verdict_validation() {
     );
 
     // Invalid mutations all fall back to unknown
-    let old_str = (Utc::now() - Duration::minutes(200)).to_rfc3339();
-    let future_str = (Utc::now() + Duration::minutes(5)).to_rfc3339();
+    let old_str = (Utc::now() - Duration::from_mins(200)).to_rfc3339();
+    let future_str = (Utc::now() + Duration::from_mins(5)).to_rfc3339();
     for (field, val) in [
         ("schemaVersion", json!(2)),
         ("producerGeneration", json!(1)),
@@ -147,7 +147,7 @@ fn cleanup_evidence_currency_and_verdict_validation() {
 
     // Newer witness directory invalidates clean verdict
     fs::create_dir_all(root_dir.join("__pycache__")).unwrap();
-    let earlier = (Utc::now() - Duration::minutes(5)).to_rfc3339();
+    let earlier = (Utc::now() - Duration::from_mins(5)).to_rfc3339();
     let rec_earlier = valid_record(&root, "sess-1", "clean", &earlier);
     fs::write(&res_path, rec_earlier.to_string()).unwrap();
     assert_eq!(

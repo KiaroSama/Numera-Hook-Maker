@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-chrono.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
 dunce.workspace = true

@@ -1,6 +1,6 @@
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::repo_trust::get_repository_physical_root;
 use nhm_hooks::ci_status_check::{
     api::repo_identity_hash,
@@ -28,7 +28,7 @@ fn docs_carryover_full_happy_and_negative_branches_cross_platform() {
         "--format=%(refname:short)|%(upstream:remotename)|%(upstream:remoteref)|%(upstream:short)|%(objectname)",
         "refs/heads/main",
     ];
-    let done_at = (Utc::now() - Duration::seconds(60)).to_rfc3339();
+    let done_at = (Utc::now() - Duration::from_secs(60)).to_rfc3339();
     let wf_text = "name: CI\non: [workflow_dispatch]\njobs:\n  build:\n    name: Build\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Run tests\n        run: echo ok";
 
     let setup_base_ctx = |sid: &str| {
@@ -313,7 +313,7 @@ fn workload_private_dual_proof_reviewed_and_literal_edge_cases() {
     fs::create_dir_all(&repo_dir).unwrap();
     let cwd = get_repository_physical_root(&repo_dir.to_string_lossy()).unwrap();
     let policy_path = dir.path().join("_ci-policy.json");
-    let done_at = (Utc::now() - Duration::seconds(60)).to_rfc3339();
+    let done_at = (Utc::now() - Duration::from_secs(60)).to_rfc3339();
     let ci_wf = ".github/workflows/ci.yml";
     let gl_wf = ".github/workflows/gitleaks.yml";
     let tree = format!("100644 blob {BLOB}\t{ci_wf}\n100644 blob {BLOB}\t{gl_wf}");

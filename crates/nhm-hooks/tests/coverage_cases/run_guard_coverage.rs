@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
-use std::process::Command;
 
-use chrono::{Duration, Utc};
-use nhm_core::hash::short_hash;
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::paths::normalize_path;
 use nhm_core::process_tree::ProcessSnapshotEntry;
 use nhm_core::tokens::tokenize_command;
@@ -283,10 +281,7 @@ fn guards_local_build_and_command_analysis_cover_major_branches() {
 fn state_io_and_pre_post_tool_use_execute_paths() {
     let dir = tempdir().unwrap();
     let root = normalize_path(&dir.path().to_string_lossy());
-    let _ = Command::new("git")
-        .current_dir(dir.path())
-        .args(["init"])
-        .output();
+    // Use a plain, stable project. An unborn Git repository has no verified HEAD.
     let state = dir.path().join("state");
     fs::create_dir(&state).unwrap();
 
@@ -322,7 +317,7 @@ fn state_io_and_pre_post_tool_use_execute_paths() {
     );
 
     // PreToolUse: bare cargo clean denied, non-test silent, PostToolUse non-test silent.
-    let pk = short_hash(&root.to_lowercase());
+    let pk = nhm_protocol::stop_ledger::get_local_project_key(&root);
     let clean_in = HookInput {
         hook_event_name: Some("PreToolUse".into()),
         cwd: Some(root.clone()),
@@ -357,16 +352,21 @@ fn state_io_and_pre_post_tool_use_execute_paths() {
     );
 
     // PostToolUse with raw test command and matching terminated/leaked result receipt.
-    if let Some(sd) = crate::common::hookmaker_state_dir() {
+    {
+        let sd = super::state_io::guard_state_dir();
         let now = Utc::now();
         let res_path = sd.join(format!("TestRunGuard-result-{pk}-rpost.json"));
+        let command = get_command_fingerprint("pytest", &["-q".into()]);
+        let project = super::state_io::get_state_fingerprint_for(&root);
+        let obs_path = sd.join(format!("TestRunGuard-observed-{pk}-rpost.json"));
+        write_observed_record(&obs_path, &root, false, "rpost", true, &command, &project);
         let doc = json!({
-            "runId":"rpost","overall":"terminated","exitCode":124,
+            "commandFingerprint":command,"projectFingerprint":project,"runId":"rpost","overall":"terminated","exitCode":124,
             "terminateReason":"timeout","terminateDetail":"wall",
             "lastProgress":"step 3","elapsedSeconds":60,
             "peakMemoryMB":128.5,"peakTreeSize":4,
             "leakedProcessIds":[99999],"startedUtc":now.to_rfc3339(),
-            "endedUtc":(now + Duration::seconds(1)).to_rfc3339(),
+            "endedUtc":(now + Duration::from_secs(1)).to_rfc3339(),
         });
         let _ = fs::create_dir_all(&sd);
         let _ = fs::write(&res_path, doc.to_string());
@@ -378,7 +378,7 @@ fn state_io_and_pre_post_tool_use_execute_paths() {
         };
         let out = execute(&post_test, Some(ClientId::Codex));
         assert_eq!(out.kind, HookResultKind::Advisory);
-        assert!(out.message.contains("TERMINATED"));
+        assert!(out.message.contains("TERMINATED"), "{}", out.message);
         assert!(out.message.contains("PROCESS LEAK"));
         assert!(out.message.contains("peak memory"));
     }

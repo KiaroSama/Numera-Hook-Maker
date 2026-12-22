@@ -150,7 +150,7 @@ fn git_state_classifies_tracked_staged_ignored_and_untracked_candidates() {
 }
 
 #[test]
-fn temp_cleanup_helpers_and_lifecycle_sessionstart_review_and_residue_block() {
+fn temp_cleanup_helpers_and_lifecycle_sessionstart_review_and_residue_advisory() {
     assert_eq!(candidate_type_label("cache-dir"), "test-cache-dir");
     assert_eq!(
         candidate_type_label("task-created-dir"),
@@ -189,7 +189,7 @@ fn temp_cleanup_helpers_and_lifecycle_sessionstart_review_and_residue_block() {
     let (legacy_b, legacy_s) = resolve_session_paths(&state, "pk", "");
     assert!(legacy_b.ends_with("TestTempCleanup-baseline-pk.json"));
     assert!(legacy_s.ends_with("TestTempCleanup-state-pk.json"));
-    publish_baseline_atomic(&json!({"sessionId":"sess-l"}), &legacy_b);
+    publish_baseline_atomic(&json!({"sessionId":"sess-l"}), &legacy_b).unwrap();
     let (matched_b, _) = resolve_session_paths(&state, "pk", "sess-l");
     assert_eq!(matched_b, legacy_b);
     let (scoped_b, _) = resolve_session_paths(&state, "pk", "sess-other");
@@ -268,8 +268,9 @@ fn temp_cleanup_helpers_and_lifecycle_sessionstart_review_and_residue_block() {
     assert!(first_stop.message.contains("coverage.xml"));
     assert!(first_stop.message.contains("temp.pyc"));
 
-    // Second Stop confirms residue and blocks.
+    nhm_protocol::client::deliver_hook_result(&first_stop, Some(&stop_in), |_| Ok(())).unwrap();
+    // Second Stop confirms residue and remains advisory.
     let second_stop = execute(&stop_in, Some(ClientId::Claude));
-    assert_eq!(second_stop.kind, HookResultKind::Block);
+    assert_eq!(second_stop.kind, HookResultKind::Advisory);
     assert!(second_stop.message.contains("prior residue still present"));
 }

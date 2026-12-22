@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::{TimeZone, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_core::paths::normalize_path;
 use nhm_protocol::scope::is_reparse_or_symlink;
@@ -57,8 +57,8 @@ pub(super) fn read_skill_index(inp: &IndexBuildInputs<'_>) -> Option<SkillIndex>
     let ticks: i64 = head[3].parse().ok()?;
     if inp.index_ttl_minutes > 0 {
         let unix_ticks = ticks.checked_sub(621_355_968_000_000_000)?;
-        let built = Utc.timestamp_nanos(unix_ticks * 100);
-        let age_min = (Utc::now() - built).num_seconds() as f64 / 60.0;
+        let built = Utc::from_nanos(i128::from(unix_ticks) * 100)?;
+        let age_min = (Utc::now() - built).as_secs() as f64 / 60.0;
         if age_min < 0.0 || age_min > inp.index_ttl_minutes as f64 {
             return None;
         }

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_core::paths::normalize_path;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
@@ -46,7 +46,7 @@ pub enum CircleState {
     Pending,
     Unverified,
     Failed,
-    Success(DateTime<Utc>),
+    Success(Utc),
 }
 
 pub fn test_ci_circle_target(target: &str, prefix: &str) -> bool {
@@ -219,7 +219,7 @@ pub fn get_ci_circle_observation(
         return CircleState::Pending;
     }
     let now = Utc::now();
-    let mut oldest: Option<DateTime<Utc>> = None;
+    let mut oldest: Option<Utc> = None;
     for (state, time_val) in &rows {
         if matches!(
             state.as_str(),

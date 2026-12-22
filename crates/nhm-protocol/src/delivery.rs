@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::sha256_hex;
 use nhm_core::json_io::{acquire_file_lock, field};
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,7 @@ pub struct DeliveryClaimOutcome {
 }
 
 impl DeliveryClaimOutcome {
-    fn failed(reason: &str) -> Self {
+    pub(crate) fn failed(reason: &str) -> Self {
         Self {
             ok: false,
             admitted: false,
@@ -83,6 +83,20 @@ pub fn invoke_delivery_claim(
     cooldown_minutes: i64,
     force: bool,
 ) -> Result<DeliveryClaimOutcome, String> {
+    invoke_delivery_claim_then(path, identity, fingerprint, cooldown_minutes, force, || {
+        Ok(())
+    })
+}
+
+/// Keeps the claim lock until delivery completes, writing a receipt only after the callback succeeds.
+pub(crate) fn invoke_delivery_claim_then(
+    path: &Path,
+    identity: &str,
+    fingerprint: &str,
+    cooldown_minutes: i64,
+    force: bool,
+    deliver: impl FnOnce() -> std::io::Result<()>,
+) -> Result<DeliveryClaimOutcome, String> {
     if !(-1..=1440).contains(&cooldown_minutes) {
         return Err(format!(
             "CooldownMinutes {cooldown_minutes} is outside valid range -1..=1440"
@@ -97,7 +111,7 @@ pub fn invoke_delivery_claim(
 
     let now_utc = Utc::now();
     let now = datetime_to_dotnet_ticks(now_utc);
-    let max_reserved = datetime_to_dotnet_ticks(now_utc + chrono::Duration::minutes(5));
+    let max_reserved = datetime_to_dotnet_ticks(now_utc + nhm_core::clock::Duration::from_mins(5));
 
     let _lock = match acquire_file_lock(path, LOCK_TIMEOUT_MS) {
         Ok(guard) => guard,
@@ -188,12 +202,47 @@ pub fn invoke_delivery_claim(
         let _ = fs::remove_file(&temp_path);
         return Ok(DeliveryClaimOutcome::failed("state-unavailable"));
     }
+    if let Err(error) = deliver() {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("delivery-write: {error}"));
+    }
     if fs::rename(&temp_path, path).is_err() {
         let _ = fs::remove_file(&temp_path);
         return Ok(DeliveryClaimOutcome::failed("state-unavailable"));
     }
 
     Ok(DeliveryClaimOutcome::resolved(true, "reserved"))
+}
+
+/// Recognizes a proven duplicate in a legacy project-wide claim file without admitting a new row.
+pub(crate) fn legacy_delivery_duplicate(
+    path: &Path,
+    identity: &str,
+    fingerprint: &str,
+) -> Result<bool, &'static str> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let _lock = acquire_file_lock(path, LOCK_TIMEOUT_MS).map_err(|_| "busy")?;
+    let entries = read_delivery_entries(path)?;
+    let Some(entry) = entries.get(&get_delivery_hash(identity)) else {
+        return Ok(false);
+    };
+    let reserved = ps_field_str(Some(entry), "reservedTicks")
+        .parse::<i64>()
+        .map_err(|_| "invalid-state")?;
+    let expires = ps_field_str(Some(entry), "expiresTicks")
+        .parse::<i64>()
+        .map_err(|_| "invalid-state")?;
+    let now = datetime_to_dotnet_ticks(Utc::now());
+    if reserved <= 0
+        || reserved > now.saturating_add(5 * 60 * TICKS_PER_SECOND)
+        || (expires != 0 && (expires < reserved || expires > DOTNET_MAX_TICKS))
+    {
+        return Err("invalid-state");
+    }
+    Ok((expires == 0 || expires > now)
+        && ps_field_str(Some(entry), "fingerprint") == get_delivery_hash(fingerprint))
 }
 
 fn read_delivery_entries(path: &Path) -> Result<Map<String, Value>, &'static str> {
@@ -274,13 +323,7 @@ pub(crate) fn value_to_ps_bool(val: Option<&Value>) -> bool {
 }
 
 pub(crate) fn hookmaker_state_dir() -> Option<PathBuf> {
-    let base = std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::data_local_dir)?;
-    Some(base.join("HookMaker").join("state"))
+    nhm_core::paths::hookmaker_state_dir(dirs::data_local_dir)
 }
 
 pub(crate) fn append_extension(path: &Path, suffix: &str) -> PathBuf {
@@ -295,7 +338,7 @@ pub(crate) fn write_utf8_no_bom(path: &Path, content: &str) -> std::io::Result<(
     file.flush()
 }
 
-pub(crate) fn datetime_to_dotnet_ticks(dt: DateTime<Utc>) -> i64 {
+pub(crate) fn datetime_to_dotnet_ticks(dt: Utc) -> i64 {
     let secs = dt.timestamp();
     let subsec_ticks = i64::from(dt.timestamp_subsec_nanos() / 100);
     DOTNET_UNIX_EPOCH_TICKS
@@ -304,5 +347,5 @@ pub(crate) fn datetime_to_dotnet_ticks(dt: DateTime<Utc>) -> i64 {
 }
 
 pub(crate) fn utc_now_iso() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+    Utc::now().utc_nanos()
 }

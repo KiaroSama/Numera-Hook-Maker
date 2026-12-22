@@ -8,9 +8,9 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
-use nhm_core::json_io::{read_json_file, write_json_file_atomic};
+use nhm_core::json_io::{acquire_file_lock, read_json_file};
 use nhm_core::paths::normalize_path;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ use inspect::{
 };
 
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
+    let _budget = extras::GitBudget::start();
     if input.hook_event_name.as_deref().map(str::trim) == Some("PreToolUse") {
         let reminder = get_git_workflow_reminder(input);
         if !reminder.is_empty() {
@@ -63,6 +64,15 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     }
     let (in_ok, _, in_out) = git_cmd(cwd, &["rev-parse", "--is-inside-work-tree"]);
     if !in_ok || in_out.first().map(|s| s.trim()) != Some("true") {
+        if !extras::GitBudget::complete() {
+            return receipt.finish(message_output(
+                event_name,
+                HookResultKind::Advisory,
+                "Git-Sync-Check",
+                "Git repository inspection incomplete.".to_owned(),
+                client,
+            ));
+        }
         return receipt.finish(silent_output(event_name, client));
     }
     let (rem_ok, _, rem_out) = git_cmd(cwd, &["remote"]);
@@ -84,19 +94,24 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return receipt.finish(silent_output(event_name, client));
     };
     let repo_common_dir = get_repo_common_dir(cwd);
-    let baseline_path = state_dir.join(format!(
-        "GitSyncCheck-baseline-{}.json",
-        short_hash(&repo_common_dir.to_lowercase())
+    let physical_cwd = nhm_core::paths::resolve_real_directory_path(cwd);
+    let session_key = short_hash(&format!(
+        "{repo_common_dir}|{physical_cwd}|{}|{session_id}",
+        client.map(|id| id.as_str()).unwrap_or("unknown")
     ));
+    let baseline_path = state_dir.join(format!("GitSyncCheck-baseline-{session_key}.json"));
 
-    if event_name == "SessionStart" {
+    if event_name == "SessionStart"
+        && !session_id.is_empty()
+        && let Ok(lock) = acquire_file_lock(&baseline_path, 1000)
+    {
         let existing = read_json_file(baseline_path.to_string_lossy().into_owned()).ok();
         let has_current = existing
             .as_ref()
             .and_then(|v| v.get("sessionId").and_then(Value::as_str))
             == Some(session_id);
         if !has_current {
-            capture_baseline(cwd, session_id, &baseline_path);
+            capture_baseline(cwd, session_id, &lock);
         }
     }
 
@@ -136,6 +151,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let mut status_lines: Vec<String> = if sok {
         sout.into_iter().filter(|l| !l.trim().is_empty()).collect()
     } else {
+        findings.push("Git status inspection incomplete.".to_owned());
         Vec::new()
     };
     status_lines.sort();
@@ -201,6 +217,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     }
 
     if !is_stop {
+        if !extras::GitBudget::complete() {
+            findings.push("Git inspection deadline or output limit exhausted.".to_owned());
+        }
         let mut ctx_parts = Vec::new();
         if !findings.is_empty() {
             ctx_parts.push(format!(
@@ -276,6 +295,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         }
     }
 
+    if !extras::GitBudget::complete() {
+        advisory_extra.push(
+            "Git inspection deadline or output limit exhausted; status incomplete.".to_owned(),
+        );
+    }
     let mut blocking_findings = findings;
     blocking_findings.extend(blocking_extra.iter().cloned());
     if blocking_findings.is_empty() && advisory_extra.is_empty() {
@@ -296,24 +320,17 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         fingerprint_extra.join("\n")
     );
     let fingerprint = short_hash(&fp_source);
-    let state_path = state_dir.join(format!(
-        "GitSyncCheck-{}.txt",
-        short_hash(&cwd.to_lowercase())
-    ));
-    if let Ok(raw) = fs::read_to_string(&state_path) {
-        let mut lines = raw.lines();
-        if let (Some(prev_fp), Some(prev_sid)) = (lines.next(), lines.next())
-            && prev_fp.trim() == fingerprint
-            && prev_sid.trim() == session_id
-        {
-            return receipt.finish(silent_output(event_name, client));
-        }
-    }
-    let _ = fs::create_dir_all(&state_dir);
-    let _ = fs::write(
+    let state_path = state_dir.join(format!("GitSyncCheck-{session_key}.claims.json"));
+    let claim = nhm_protocol::delivery::invoke_delivery_claim(
         &state_path,
-        format!("{fingerprint}\n{session_id}\n{}\n", Utc::now().to_rfc3339()),
+        &format!("{session_key}|{fingerprint}"),
+        &fingerprint,
+        -1,
+        false,
     );
+    if claim.is_ok_and(|c| c.ok && !c.admitted) {
+        return receipt.finish(silent_output(event_name, client));
+    }
 
     let mut parts = Vec::new();
     if !blocking_findings.is_empty() {
@@ -367,7 +384,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     ))
 }
 
-fn capture_baseline(cwd: &str, session_id: &str, baseline_path: &Path) {
+fn capture_baseline(cwd: &str, session_id: &str, lock: &nhm_core::json_io::FileLockGuard) {
     let (pok, _, pout) = git_cmd(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]);
     let primary_branch = if pok
         && let Some(b) = pout.first()
@@ -402,7 +419,9 @@ fn capture_baseline(cwd: &str, session_id: &str, baseline_path: &Path) {
         "branches": brs,
         "capturedUtc": Utc::now().to_rfc3339(),
     });
-    let _ = write_json_file_atomic(baseline, baseline_path.to_string_lossy().into_owned());
+    if extras::GitBudget::complete() {
+        let _ = lock.write_json_atomic(baseline);
+    }
 }
 
 fn inspect_stop_deltas(

@@ -139,3 +139,63 @@ fn evaluate_distinguishes_unreachable_current_stale_and_missing_settings() {
     reg.installs.push(RegistryRecord::Managed(claude_rec));
     save_install_registry(&tool, &reg).unwrap();
 }
+
+#[test]
+fn regression_settings_snapshot() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let tool = tmp.path().join("tool");
+    let project = tmp.path().join("project");
+    fs::create_dir_all(tool.join("bin")).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let binary = if cfg!(windows) {
+        "Numera Hook Maker.exe"
+    } else {
+        "Numera Hook Maker"
+    };
+    fs::write(tool.join("bin").join(binary), []).unwrap();
+    let mut records = Vec::new();
+    for name in ["Session-Summary-Check", "Docs-Freshness-Check"] {
+        let report = install_hook(&InstallRequest {
+            tool_root: tool.clone(),
+            hook_name: name.into(),
+            scope: "project".into(),
+            target_project: project.to_string_lossy().into_owned(),
+            events: vec!["Stop".into()],
+            clients: ["claude", "codex", "antigravity", "opencode"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            timeout: Some(90),
+            profile: String::new(),
+            config_path: String::new(),
+            result_path: None,
+            batch_backup_stamp: String::new(),
+            skip_registry_write: false,
+        });
+        assert_eq!(
+            report.overall,
+            crate::results::OverallResult::Ok,
+            "{report:?}"
+        );
+        records.push(report.record.unwrap());
+    }
+    let mut snapshot = EvaluationSnapshot::default();
+    for _ in 0..4 {
+        for record in &records {
+            let result = evaluate_with_snapshot(record, &tool, &mut snapshot);
+            assert_eq!(result.state, RecordUpdateState::Current, "{result:?}");
+        }
+    }
+    assert_eq!(snapshot.settings.len(), 4);
+    fs::write(project.join(".codex/hooks.json"), "{}").unwrap();
+    for record in &records {
+        assert_eq!(
+            evaluate_with_snapshot(record, &tool, &mut snapshot).state,
+            RecordUpdateState::Current
+        );
+        assert_eq!(
+            evaluate_record_update_state(record, &tool).state,
+            RecordUpdateState::Stale
+        );
+    }
+}

@@ -1,7 +1,7 @@
 use std::fs;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::RepositoryStateEvidence;
 use nhm_core::hash::{sha256_hex, short_hash};
 use serde_json::json;
@@ -101,7 +101,7 @@ fn disposition_document_authorization_and_historical_verification() {
     fs::write(&rec_path, &rec_bytes).unwrap();
     let rec_sha = sha256_hex(rec_bytes.as_bytes());
 
-    let created = Utc::now() - Duration::minutes(5);
+    let created = Utc::now() - Duration::from_mins(5);
     let req_bytes = json!({
         "runId":"r-hist",
         "evidencePath": ev_path.to_string_lossy(),
@@ -128,7 +128,7 @@ fn disposition_document_authorization_and_historical_verification() {
         "type": "user",
         "sessionId": "sess-1",
         "cwd": root.to_string_lossy(),
-        "timestamp": (Utc::now() - Duration::seconds(10)).to_rfc3339(),
+        "timestamp": (Utc::now() - Duration::from_secs(10)).to_rfc3339(),
         "message": {
             "role": "user",
             "content": [{"type":"text","text": format!("::test-disposition {}", req.sha256)}]
@@ -147,7 +147,7 @@ fn disposition_document_authorization_and_historical_verification() {
         "type": "user",
         "sessionId": "sess-1",
         "cwd": root.to_string_lossy(),
-        "timestamp": (Utc::now() - Duration::seconds(10)).to_rfc3339(),
+        "timestamp": (Utc::now() - Duration::from_secs(10)).to_rfc3339(),
         "message": {"role":"user","content":"wrong"}
     });
     fs::write(&tx, bad_text.to_string()).unwrap();
@@ -320,8 +320,8 @@ fn recovery_rejects_live_died_active_markers_and_non_actionable_pending_notes() 
         "terminated": true,
         "terminateReason": "timeout",
         "leakedProcessIds": ["not-a-pid"],
-        "startedUtc": (now - Duration::minutes(10)).to_rfc3339(),
-        "endedUtc": (now - Duration::minutes(5)).to_rfc3339(),
+        "startedUtc": (now - Duration::from_mins(10)).to_rfc3339(),
+        "endedUtc": (now - Duration::from_mins(5)).to_rfc3339(),
     });
     fs::write(
         state.join(format!("TestRunGuard-result-{pk}-neg2.json")),
@@ -335,8 +335,8 @@ fn recovery_rejects_live_died_active_markers_and_non_actionable_pending_notes() 
         "overall": "ok",
         "terminated": false,
         "leakedProcessIds": [],
-        "startedUtc": (now - Duration::minutes(8)).to_rfc3339(),
-        "endedUtc": (now - Duration::minutes(4)).to_rfc3339(),
+        "startedUtc": (now - Duration::from_mins(8)).to_rfc3339(),
+        "endedUtc": (now - Duration::from_mins(4)).to_rfc3339(),
     });
     fs::write(
         state.join(format!("TestRunGuard-result-{pk}-rec2.json")),
@@ -351,7 +351,7 @@ fn recovery_rejects_live_died_active_markers_and_non_actionable_pending_notes() 
     let dead_act = state.join(format!("TestRunGuard-active-{pk}-dead.json"));
     fs::write(
         &dead_act,
-        json!({"pid": 99999999, "runId": "dead1", "startedUtc": (now - Duration::minutes(2)).to_rfc3339()}).to_string(),
+        json!({"pid": 99999999, "runId": "dead1", "startedUtc": (now - Duration::from_mins(2)).to_rfc3339()}).to_string(),
     )
     .unwrap();
     assert!(set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).is_err());

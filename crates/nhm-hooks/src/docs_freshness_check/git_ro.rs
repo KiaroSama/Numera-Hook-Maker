@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -12,7 +13,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use walkdir::WalkDir;
 
-use super::pack_inflate::read_object;
+use super::pack_inflate::{read_bounded, read_object};
 
 const MAX_ANCESTOR_VISITS: usize = 4_096;
 const MAX_LINE_DIFF_LINES: usize = 4_000;
@@ -109,7 +110,7 @@ fn resolve_ref(dirs: &GitDirs, ref_name: &str) -> Option<String> {
 }
 
 pub fn list_index_entries(dirs: &GitDirs) -> Vec<IndexEntry> {
-    let Ok(data) = fs::read(dirs.git_dir.join("index")) else {
+    let Some(data) = read_bounded(&dirs.git_dir.join("index"), 64 * 1024 * 1024) else {
         return Vec::new();
     };
     if data.len() < 12 || &data[0..4] != b"DIRC" {
@@ -185,7 +186,11 @@ pub fn list_index_entries(dirs: &GitDirs) -> Vec<IndexEntry> {
 }
 
 pub fn git_blob_sha1(content: &[u8]) -> [u8; 20] {
-    let header = format!("blob {}\0", content.len());
+    git_blob_sha1_reader(content, content.len() as u64).expect("slice length is known")
+}
+
+fn git_blob_sha1_reader(mut content: impl Read, len: u64) -> io::Result<[u8; 20]> {
+    let header = format!("blob {len}\0");
     let mut h: [u32; 5] = [
         0x6745_2301,
         0xEFCD_AB89,
@@ -193,17 +198,21 @@ pub fn git_blob_sha1(content: &[u8]) -> [u8; 20] {
         0x1032_5476,
         0xC3D2_E1F0,
     ];
-    let total_bits = ((header.len() + content.len()) as u64).wrapping_mul(8);
-    let mut buf = Vec::with_capacity(header.len() + content.len() + 72);
-    buf.extend_from_slice(header.as_bytes());
-    buf.extend_from_slice(content);
-    buf.push(0x80);
-    while (buf.len() % 64) != 56 {
-        buf.push(0);
+    let total = header.len() as u64 + len;
+    let total_bits = total.wrapping_mul(8);
+    let mut pad = vec![0x80];
+    while (total + pad.len() as u64) % 64 != 56 {
+        pad.push(0);
     }
-    buf.extend_from_slice(&total_bits.to_be_bytes());
-    let (chunks, _) = buf.as_chunks::<64>();
-    for chunk in chunks {
+    pad.extend_from_slice(&total_bits.to_be_bytes());
+    let blocks = (total + pad.len() as u64) / 64;
+    let mut reader = header
+        .as_bytes()
+        .chain((&mut content).take(len))
+        .chain(pad.as_slice());
+    for _ in 0..blocks {
+        let mut chunk = [0u8; 64];
+        reader.read_exact(&mut chunk)?;
         let mut w = [0u32; 80];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -248,7 +257,25 @@ pub fn git_blob_sha1(content: &[u8]) -> [u8; 20] {
     for (i, word) in h.iter().enumerate() {
         out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
-    out
+    if content.read(&mut [0])? != 0 {
+        return Err(io::Error::other("Git blob input grew"));
+    }
+    Ok(out)
+}
+
+fn worktree_blob_sha1(path: &Path) -> Option<[u8; 20]> {
+    let file = fs::File::open(path).ok()?;
+    let before = file.metadata().ok()?;
+    if before.len() > 256 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = BufReader::new(file);
+    let oid = git_blob_sha1_reader(&mut reader, before.len()).ok()?;
+    let after = reader.get_ref().metadata().ok()?;
+    if after.len() != before.len() || after.modified().ok()? != before.modified().ok()? {
+        return None;
+    }
+    Some(oid)
 }
 
 pub fn oid_hex(oid: &[u8; 20]) -> String {
@@ -299,9 +326,7 @@ pub fn diff_commit_vs_worktree(
             {
                 continue;
             }
-            if let Ok(bytes) = fs::read(&full)
-                && git_blob_sha1(&bytes) != *base_oid
-            {
+            if worktree_blob_sha1(&full)? != *base_oid {
                 out.push(ChangedEntry {
                     status: "M".to_owned(),
                     path: path.clone(),
@@ -398,7 +423,10 @@ pub fn has_real_content_change(
             let full = dirs
                 .repo_root
                 .join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
-            fs::read(full).unwrap_or_default()
+            let Some(bytes) = read_bounded(&full, 32 * 1024 * 1024) else {
+                return true;
+            };
+            bytes
         }
     };
     let (old_text, new_text) = (

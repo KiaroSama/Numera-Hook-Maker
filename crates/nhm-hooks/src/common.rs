@@ -21,50 +21,48 @@ use serde_json::Value;
 /// Drops cleanly, recording whether the Stop gate returned a block verdict.
 pub struct GateReceiptGuard {
     receipt: Option<StartedGateReceipt>,
-    is_block: bool,
 }
 
 impl GateReceiptGuard {
     pub fn start(input: &HookInput, hook_name: &str) -> Self {
         let val = input.to_value();
         let receipt = start_stop_gate_receipt(&val, hook_name);
-        Self {
-            receipt,
-            is_block: false,
-        }
+        Self { receipt }
     }
 
     pub fn finish(mut self, output: HookOutput) -> HookOutput {
-        self.is_block = output.kind == HookResultKind::Block;
+        complete_stop_gate_receipt(
+            self.receipt.take().as_ref(),
+            output.kind == HookResultKind::Block,
+        );
         output
     }
 }
 
 impl Drop for GateReceiptGuard {
     fn drop(&mut self) {
-        if self.receipt.is_some() {
-            complete_stop_gate_receipt(self.receipt.as_ref(), self.is_block);
+        if let Some(mut receipt) = self.receipt.take() {
+            receipt.crashed = true;
+            complete_stop_gate_receipt(Some(&receipt), false);
         }
     }
 }
 
 /// Returns `%LOCALAPPDATA%\HookMaker\state` (or XDG/data local fallback).
 pub fn hookmaker_state_dir() -> Option<PathBuf> {
-    let base = std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::data_local_dir)?;
-    Some(base.join("HookMaker").join("state"))
+    nhm_core::paths::hookmaker_state_dir(dirs::data_local_dir)
 }
 
 /// Each native hook invocation runs in its own process. Bind only the verified
 /// registration from the launcher, never a path from the incoming event.
-static RUNTIME: std::sync::OnceLock<(String, PathBuf, u64)> = std::sync::OnceLock::new();
+static RUNTIME: std::sync::OnceLock<(String, Option<PathBuf>, u64)> = std::sync::OnceLock::new();
 
 pub fn bind_runtime(hook: &str, directory: PathBuf, timeout: u64) {
-    let _ = RUNTIME.set((hook.to_owned(), directory, timeout));
+    let _ = RUNTIME.set((hook.to_owned(), Some(directory), timeout));
+}
+
+pub fn bind_invalid_runtime(hook: &str) {
+    let _ = RUNTIME.set((hook.to_owned(), None, 0));
 }
 
 pub(crate) fn runtime_timeout(hook: &str) -> Option<u64> {
@@ -99,9 +97,11 @@ pub fn parse_hook_env(raw: &str) -> HashMap<String, String> {
 pub(crate) fn resolve_hook_env_path(hook_dir_name: &str) -> Option<PathBuf> {
     if let Some((name, dir, _)) = RUNTIME.get()
         && name.eq_ignore_ascii_case(hook_dir_name)
-        && dir.join(".env").is_file()
     {
-        return Some(dir.join(".env"));
+        return dir
+            .as_ref()
+            .map(|dir| dir.join(".env"))
+            .filter(|path| path.is_file());
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(root) = std::env::var("HOOKMAKER_ROOT")
@@ -254,6 +254,18 @@ pub fn stop_block_output(
         register_stop_block_ledger(&val, hook_name, false, &fp)
     };
     if !admit.admitted {
+        if admit.degraded
+            && (input.session_id_str().trim().is_empty()
+                || input.extra.contains_key("hookmaker_identity_error"))
+        {
+            return message_output(
+                event_name,
+                HookResultKind::Advisory,
+                hook_name,
+                raw_text,
+                client,
+            );
+        }
         return silent_output(event_name, client);
     }
 

@@ -2,16 +2,14 @@
 //!
 //! Repository files and global Git configuration are never written.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
-use chrono::{SecondsFormat, Utc};
-use fs2::FileExt;
+use crate::clock::Utc;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 const APPROVAL_MAX_BYTES: u64 = 16_384;
 #[cfg(windows)]
@@ -468,10 +466,15 @@ pub fn get_repository_approval_path(root: &str) -> Result<PathBuf, String> {
         Ok(val) if !val.trim().is_empty() => PathBuf::from(val),
         _ => default_state_root()?.join("HookMaker").join("state"),
     };
+    if !state_dir.is_absolute() {
+        return Err("Repository approval state requires an absolute directory.".into());
+    }
     let hash = get_repository_identity_hash(&root.to_lowercase());
-    Ok(state_dir
+    let path = state_dir
         .join("repository-approvals")
-        .join(format!("{hash}.json")))
+        .join(format!("{hash}.json"));
+    crate::paths::check_state_file(&path).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 fn default_state_root() -> Result<PathBuf, String> {
@@ -576,85 +579,34 @@ pub fn set_repository_root_approval(
     let dir = path
         .parent()
         .ok_or_else(|| "Approval path has no parent directory.".to_string())?;
-    fs::create_dir_all(dir)
-        .map_err(|e| format!("Failed to create repository approval directory: {e}"))?;
-    let dir_str = dir.to_string_lossy();
-    let _ = get_repository_physical_root(&dir_str)?;
-
     let lock_path = PathBuf::from(format!("{}.lock", path.display()));
-    for target in [&path, &lock_path] {
-        if let Ok(meta) = fs::symlink_metadata(target)
-            && is_reparse_or_symlink(&meta)
-        {
-            return Err("Approval state cannot be a reparse point.".to_string());
+    crate::paths::check_state_file(&lock_path).map_err(|e| e.to_string())?;
+    let lock = crate::json_io::acquire_file_lock(&path, 2000)?;
+    get_repository_physical_root(&dir.to_string_lossy())?;
+    crate::paths::check_state_file(&path).map_err(|e| e.to_string())?;
+    if revoke {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Failed to remove approval file: {e}")),
         }
+        return Ok(());
     }
 
-    let lock_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|e| format!("Failed to open approval lock file: {e}"))?;
-    lock_file
-        .lock_exclusive()
-        .map_err(|e| format!("Failed to acquire approval lock: {e}"))?;
-
-    let tmp_path = PathBuf::from(format!(
-        "{}.{}.tmp",
-        path.display(),
-        Uuid::new_v4().simple()
-    ));
-    struct TmpCleanup<'a>(&'a Path);
-    impl Drop for TmpCleanup<'_> {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(self.0);
-        }
+    let record = StoredApprovalRecord {
+        schema: 1,
+        root: identity.root.clone(),
+        git_directory: identity.git_directory.clone(),
+        repository_identity: identity.identity.clone(),
+        owner_identity: identity.owner.clone(),
+        approved_utc: Utc::now().utc_nanos(),
+    };
+    let json = serde_json::to_value(record).map_err(|e| e.to_string())?;
+    lock.write_json_atomic(json)?;
+    if !test_repository_root_approval(&identity) {
+        return Err("Repository approval publication could not be verified.".to_string());
     }
-    let _tmp_cleanup = TmpCleanup(&tmp_path);
-
-    let outcome = (|| -> Result<(), String> {
-        if revoke {
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Failed to remove approval file: {e}")),
-            }
-            return Ok(());
-        }
-
-        let record = StoredApprovalRecord {
-            schema: 1,
-            root: identity.root.clone(),
-            git_directory: identity.git_directory.clone(),
-            repository_identity: identity.identity.clone(),
-            owner_identity: identity.owner.clone(),
-            approved_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
-        };
-        let json = serde_json::to_string_pretty(&record)
-            .map_err(|e| format!("Failed to serialize approval record: {e}"))?;
-
-        {
-            let mut f = File::create(&tmp_path)
-                .map_err(|e| format!("Failed to create temporary approval file: {e}"))?;
-            f.write_all(json.as_bytes())
-                .map_err(|e| format!("Failed to write temporary approval file: {e}"))?;
-            f.sync_all()
-                .map_err(|e| format!("Failed to flush temporary approval file: {e}"))?;
-        }
-
-        fs::rename(&tmp_path, &path)
-            .map_err(|e| format!("Failed to publish repository approval file: {e}"))?;
-
-        if !test_repository_root_approval(&identity) {
-            return Err("Repository approval publication could not be verified.".to_string());
-        }
-        Ok(())
-    })();
-
-    let _ = lock_file.unlock();
-    outcome
+    Ok(())
 }
 
 fn read_utf8_strict(path: &Path, max_bytes: u64) -> io::Result<String> {

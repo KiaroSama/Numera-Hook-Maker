@@ -11,7 +11,6 @@ use nhm_core::hash::short_hash;
 use nhm_core::json_io::{read_json_file, write_json_file_atomic};
 use nhm_core::mcp_disable::{get_project_disabled_mcp_servers, test_mcp_server_disabled};
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind, get_hook_client_id};
-use nhm_protocol::delivery::{get_delivery_identity, invoke_delivery_claim};
 use nhm_protocol::evidence::{get_task_closing_evidence, test_closing_declaration};
 use nhm_protocol::scope::{get_operation_mcp_reminder, test_project_changing_prompt};
 use nhm_protocol::stop_ledger_closing::get_evidence_transcript_path;
@@ -19,9 +18,8 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::common::{
-    GateReceiptGuard, StopTarget, get_suppression_identity, hookmaker_state_dir, message_output,
-    read_hook_env_for, read_transcript_tail, silent_output, stop_block_output,
-    test_stop_stand_down,
+    GateReceiptGuard, StopTarget, hookmaker_state_dir, message_output, read_hook_env_for,
+    read_transcript_tail, silent_output, stop_block_output, test_stop_stand_down,
 };
 
 use triggers::{
@@ -32,38 +30,6 @@ use triggers::{
 const HOOK_NAME: &str = "Mcp-Usage-Check";
 const RESEARCH_REMINDER: &str = "RESEARCH: substantive task: global-research-rules.md FULL; live official + three GitHub passes -> .ai/RESEARCH/ digest.
 - Calls/old notes != research; source failure blocks dependents only. Hook proves nothing.";
-
-fn should_report(
-    input: &HookInput,
-    gate_path: Option<&Path>,
-    event_name: &str,
-    token: &str,
-) -> bool {
-    let Some(gp) = gate_path else {
-        return true;
-    };
-    let scope_ev = if event_name == "PreToolUse" {
-        "PreToolUse"
-    } else if matches!(event_name, "Stop" | "SubagentStop") {
-        "Stop"
-    } else {
-        event_name
-    };
-    let mut cpath = gp.as_os_str().to_os_string();
-    cpath.push(".claims.json");
-    let val = input.to_value();
-    let fp = format!("{}|{scope_ev}|{token}", get_suppression_identity(input));
-    match invoke_delivery_claim(
-        Path::new(&cpath),
-        &get_delivery_identity(&val),
-        &fp,
-        -1,
-        false,
-    ) {
-        Ok(c) => c.admitted,
-        Err(_) => false,
-    }
-}
 
 /// Executes `Mcp-Usage-Check` for the supplied hook input and resolved client.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
@@ -106,17 +72,17 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     let cwd = input.cwd_str();
     let session_id = input.session_id.as_deref().unwrap_or("");
-    let project_key = short_hash(&cwd.to_ascii_lowercase());
+    let project_key = nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd);
+    let client_label = nhm_protocol::client::client_label(client.or_else(get_hook_client_id));
     let state_dir = hookmaker_state_dir();
     let session_path = state_dir
         .as_ref()
-        .map(|d| d.join(format!("McpUsageCheck-{project_key}.json")));
-    let gate_path = state_dir
-        .as_ref()
-        .map(|d| d.join(format!("McpUsageCheck-close-{project_key}.txt")));
-    let trigger_path = state_dir
-        .as_ref()
-        .map(|d| d.join(format!("McpUsageCheck-trigger-{project_key}.json")));
+        .map(|d| d.join(format!("McpUsageCheck-{client_label}-{project_key}.json")));
+    let trigger_path = state_dir.as_ref().map(|d| {
+        d.join(format!(
+            "McpUsageCheck-trigger-{client_label}-{project_key}.json"
+        ))
+    });
     let requirement = "Final standalone: \"MCP used: <servers>\" or \"MCP used: none - <reason>\".";
     let input_val = input.to_value();
 
@@ -130,18 +96,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .unwrap_or_default();
         let mut pre_notes = Vec::new();
         for pn in connector_pretool_notes(tool, input.tool_input.as_ref(), &raw_tail, &disabled) {
-            let tok = if pn.starts_with("DESKTOP ROUTE:") {
-                "desktop-route".to_owned()
-            } else if pn.starts_with("DESKTOP HEADLESS:") {
-                "desktop-headless".to_owned()
-            } else {
-                format!("pairing|{}", pn.split(':').next().unwrap_or(""))
-            };
-            if pn.starts_with("DESKTOP HEADED:")
-                || should_report(input, gate_path.as_deref(), event_name, &tok)
-            {
-                pre_notes.push(pn);
-            }
+            pre_notes.push(pn);
         }
         return guard.finish(if pre_notes.is_empty() {
             silent_output(event_name, client)
@@ -193,9 +148,27 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         let cur_triggers = get_connector_trigger_keys(trigger_prompt, &disabled, cwd);
         let raw_disabled_note = get_disabled_connector_prompt_advisory(trigger_prompt, &disabled);
         let prompt_hash = short_hash(&format!("{session_id}|{prompt}"));
-        let mut same_trigger_prompt = false;
+        let trigger_notice = state_dir
+            .as_ref()
+            .filter(|_| {
+                !session_id.is_empty()
+                    && (!raw_trigger_line.is_empty() || !raw_disabled_note.is_empty())
+            })
+            .map(|dir| {
+                (
+                    dir.join(format!(
+                        "McpUsageCheck-trigger-notice-{client_label}-{project_key}.txt"
+                    )),
+                    prompt_hash.clone(),
+                )
+            });
+        let same_trigger_prompt = trigger_notice.as_ref().is_some_and(|(path, key)| {
+            fs::read_to_string(path).is_ok_and(|seen| seen.trim() == key)
+        });
 
-        if let Some(ref tp) = trigger_path {
+        if let Some(ref tp) = trigger_path
+            && !session_id.is_empty()
+        {
             let mut sess_map: Map<String, Value> = Map::new();
             if let Ok(old) = read_json_file(tp.to_string_lossy().into_owned())
                 && let Some(sessions) = old.get("sessions").and_then(Value::as_object)
@@ -203,8 +176,6 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 for (k, v) in sessions {
                     if k != session_id {
                         sess_map.insert(k.clone(), v.clone());
-                    } else if v.get("promptHash").and_then(Value::as_str) == Some(&prompt_hash) {
-                        same_trigger_prompt = true;
                     }
                 }
             }
@@ -245,22 +216,22 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             || !raw_trigger_line.is_empty()
             || rel_re.is_some_and(|r| r.is_match(prompt));
 
-        let mut research_due = false;
-        if !prompt.trim().is_empty()
+        let mut research_marker = None;
+        if !session_id.is_empty()
+            && !prompt.trim().is_empty()
             && !text_only
             && (relevant || test_project_changing_prompt(prompt))
+            && let Some(ref dir) = state_dir
         {
             let rkey = short_hash(&format!("{session_id}|{prompt}"));
-            if let Some(ref dir) = state_dir {
-                let rpath = dir.join(format!("McpUsageCheck-research-{project_key}.txt"));
-                let seen = fs::read_to_string(&rpath).unwrap_or_default();
-                if seen.trim() != rkey {
-                    research_due = true;
-                    let _ = fs::create_dir_all(dir);
-                    let _ = fs::write(&rpath, &rkey);
-                }
+            let rpath = dir.join(format!(
+                "McpUsageCheck-research-{client_label}-{project_key}.txt"
+            ));
+            if !fs::read_to_string(&rpath).is_ok_and(|seen| seen.trim() == rkey) {
+                research_marker = Some((rpath, rkey));
             }
         }
+        let research_due = research_marker.is_some();
 
         if !relevant {
             let mut extra = Vec::new();
@@ -283,21 +254,28 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     extra.join("\n"),
                     client,
                 )
+                .with_delivery_marker(research_marker)
+                .with_delivery_marker(trigger_notice)
             });
         }
 
         let mut already_reminded = false;
-        if let Some(ref sp) = session_path {
+        let mut session_marker = None;
+        if let Some(ref sp) = session_path
+            && !session_id.is_empty()
+        {
             if let Ok(m) = read_json_file(sp.to_string_lossy().into_owned())
                 && !session_id.is_empty()
                 && m.get("sessionId").and_then(Value::as_str) == Some(session_id)
             {
                 already_reminded = true;
             }
-            let _ = write_json_file_atomic(
-                json!({ "schema": 1, "sessionId": session_id, "relevant": true, "recordedUtc": chrono::Utc::now().to_rfc3339() }),
-                sp.to_string_lossy().into_owned(),
-            );
+            if !already_reminded {
+                session_marker = Some((
+                    sp.clone(),
+                    json!({ "schema": 1, "sessionId": session_id, "relevant": true }).to_string(),
+                ));
+            }
         }
 
         let mut note_lines = if already_reminded {
@@ -332,6 +310,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 note_lines.join("\n"),
                 client,
             )
+            .with_delivery_marker(research_marker)
+            .with_delivery_marker(trigger_notice)
+            .with_delivery_marker(session_marker)
         });
     }
 
@@ -454,14 +435,6 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     if !servers.is_empty() {
         servers.sort();
         let names = servers.join(", ");
-        if !should_report(
-            input,
-            gate_path.as_deref(),
-            event_name,
-            &format!("missing|{names}"),
-        ) {
-            return guard.finish(silent_output(event_name, client));
-        }
         let reason = format!(
             "MCP calls; final server names missing.\nServers observed in this session: {names}.\nFinal standalone actual servers: \"MCP used: {names}\".\nActual calls only."
         );
@@ -508,7 +481,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         ));
     }
 
-    if !session_relevant || !should_report(input, gate_path.as_deref(), event_name, "none-used") {
+    if !session_relevant {
         return guard.finish(silent_output(event_name, client));
     }
 

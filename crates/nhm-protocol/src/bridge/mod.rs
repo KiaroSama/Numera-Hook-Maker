@@ -160,10 +160,12 @@ pub(super) fn base_claude_payload(
     project_root: &Path,
 ) -> Map<String, Value> {
     let mut payload = Map::new();
-    payload.insert(
-        "session_id".to_owned(),
-        Value::String(session_id.to_owned()),
-    );
+    if !session_id.trim().is_empty() {
+        payload.insert(
+            "session_id".to_owned(),
+            Value::String(session_id.to_owned()),
+        );
+    }
     payload.insert(
         "transcript_path".to_owned(),
         Value::String(transcript_path.to_owned()),
@@ -200,43 +202,51 @@ pub fn antigravity_prompt_signature(project_root: &Path, prompt: &str) -> String
 
 /// Deduplicates repeated Antigravity `PreInvocation` calls for the same `(conversationId, projectRoot, prompt)`.
 pub fn should_dedupe_antigravity_pre_invocation(agy_json: &Value, project_root: &Path) -> bool {
-    let conv_raw = agy_json
+    let Some(conversation) = agy_json
         .get("conversationId")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("default");
-    let conv_id: String = conv_raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return false;
+    };
+    let Some(invocation) = agy_json
+        .get("invocationId")
+        .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()) || v.is_number())
+    else {
+        return false;
+    };
     let prompt = agy_json
         .get("lastUserInput")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if prompt.is_empty()
-        && agy_json
-            .get("invocationNum")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            > 0
+    let sig = sha256_hex(
+        format!(
+            "{invocation}|{}",
+            antigravity_prompt_signature(project_root, prompt)
+        )
+        .as_bytes(),
+    );
+    let scope = sha256_hex(format!("{}|{conversation}", project_root.display()).as_bytes());
+    let Some(dir) = crate::delivery::hookmaker_state_dir() else {
+        return false;
+    };
+    if dir.ancestors().any(crate::scope::is_reparse_or_symlink) || fs::create_dir_all(&dir).is_err()
     {
-        return true;
+        return false;
     }
-    let sig = antigravity_prompt_signature(project_root, prompt);
-    let stamp_path = std::env::temp_dir().join(format!("agy-proj-hook-prompt-{conv_id}.txt"));
-    if let Ok(existing) = fs::read_to_string(&stamp_path)
-        && existing.trim() == sig
+    let stamp_path = dir.join(format!("AntigravityPrompt-{scope}-{sig}.stamp"));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&stamp_path)
     {
-        return true;
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            !crate::scope::is_reparse_or_symlink(&stamp_path)
+                && fs::symlink_metadata(stamp_path).is_ok_and(|meta| meta.is_file())
+        }
+        Err(_) => false,
     }
-    let _ = fs::write(&stamp_path, &sig);
-    false
 }
 
 /// Translates an Antigravity camelCase protojson event into a Claude Code hook invocation payload.
@@ -361,10 +371,12 @@ pub fn translate_antigravity_to_claude(
                 Value::String("Stop".to_owned()),
             );
             payload.insert("stop_hook_active".to_owned(), Value::Bool(active));
-            payload.insert(
-                "last_assistant_message".to_owned(),
-                Value::String(String::new()),
-            );
+            if let Some(message) = agy_json
+                .get("lastAssistantMessage")
+                .or_else(|| agy_json.get("last_assistant_message"))
+            {
+                payload.insert("last_assistant_message".to_owned(), message.clone());
+            }
             Some(TranslatedClaudeCall {
                 original_event: ev.to_owned(),
                 claude_event: "Stop".to_owned(),
@@ -568,3 +580,5 @@ pub use opencode::{
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/bridge.rs"]
 mod coverage_bridge_tests;
+
+pub(crate) use opencode::{bridge_registration_paths, collect_bridge_handlers_from_configs};

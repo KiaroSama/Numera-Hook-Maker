@@ -1,5 +1,5 @@
 use super::wait_state::{WaitAction, get_ci_wait_path, save_ci_state, update_ci_wait_receipt};
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -65,8 +65,8 @@ fn wait_receipt_continues_once_and_preserves_a_terminal_decision() {
 fn wait_receipt_expires_once_and_never_rewrites_invalid_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wait.json");
-    let first = Utc::now() - Duration::hours(2);
-    let due = first + Duration::minutes(30);
+    let first = Utc::now() - Duration::from_hours(2);
+    let due = first + Duration::from_mins(30);
     let pending = json!({
         "schema": 1, "sha": SHA, "firstUtc": first.to_rfc3339(),
         "deadlineUtc": due.to_rfc3339(), "outcome": "pending", "ownerPid": 0,

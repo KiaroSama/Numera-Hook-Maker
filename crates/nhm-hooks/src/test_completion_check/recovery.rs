@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::{RepositoryStateEvidence, get_repository_state_evidence};
 use nhm_core::paths::normalize_path;
 use nhm_core::process_tree::test_process_gone;
@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use super::evidence::{
     RecoveryReceipt, StateEntry, convert_to_utc_time, get_active_marker_state,
-    get_completion_state_entries, get_result_incident_key, load_process_snapshot_cached,
-    non_empty_leaks, read_recovery_receipt, val_str,
+    get_completion_state_entries_for_project, get_result_incident_key,
+    load_process_snapshot_cached, non_empty_leaks, read_recovery_receipt, val_str,
 };
 use super::ledger::{CompletionLedger, MAX_RESOLVED_INCIDENTS, MIN_NOTE_BYTES, get_note_text};
 
@@ -47,10 +47,11 @@ pub fn set_verified_incident_recovery(
         ));
     }
     let mut malformed = Vec::new();
-    let entries = get_completion_state_entries(
+    let entries = get_completion_state_entries_for_project(
         &ledger.state_dir,
         &ledger.project_key,
         "result",
+        Some(&ledger.cwd),
         &mut malformed,
     );
     if !malformed.is_empty() {
@@ -148,17 +149,18 @@ pub fn set_verified_incident_recovery(
             "Recovery: strictly after incident end; valid ordered nonfuture timestamps.".to_owned(),
         );
     };
-    if rec_end < rec_start || rec_end > Utc::now() + Duration::seconds(2) {
+    if rec_end < rec_start || rec_end > Utc::now() + Duration::from_secs(2) {
         return Err(
             "Recovery: strictly after incident end; valid ordered nonfuture timestamps.".to_owned(),
         );
     }
 
     let snap = load_process_snapshot_cached();
-    let actives = get_completion_state_entries(
+    let actives = get_completion_state_entries_for_project(
         &ledger.state_dir,
         &ledger.project_key,
         "active",
+        Some(&ledger.cwd),
         &mut malformed,
     );
     if !malformed.is_empty() {
@@ -175,7 +177,7 @@ pub fn set_verified_incident_recovery(
         if st.state == "live" {
             return Err("A guarded run is still active for this project. Recovery cannot be recorded while owned work is running.".to_owned());
         }
-        if st.state == "died" {
+        if matches!(st.state, "died" | "unknown") {
             return Err("An active marker has unresolved ownership or outcome; recovery cannot certify unfinished work.".to_owned());
         }
     }
@@ -186,12 +188,25 @@ pub fn set_verified_incident_recovery(
         if rec_start <= neg_end {
             return Err("Recovery starts strictly after ALL incident originals ended.".to_owned());
         }
+        let identities = super::evidence::leaked_identities(&orig.doc);
+        if orig.doc.get("leakedProcessIdentities").is_some() && identities.is_none() {
+            return Err(
+                "Leaked process identities are inconsistent; recovery unverified.".to_owned(),
+            );
+        }
+        if orig.doc.get("leakCheckComplete").and_then(Value::as_bool) == Some(false) {
+            return Err("Leaked process inventory was incomplete; recovery unverified.".to_owned());
+        }
         for lk in non_empty_leaks(&orig.doc) {
             let pid: i64 =
                 lk.parse().ok().filter(|&p| p > 0).ok_or_else(|| {
                     "A recorded leaked process ID cannot be validated.".to_owned()
                 })?;
-            if !test_process_gone(pid, Some(neg_end)) {
+            let expected = identities
+                .as_ref()
+                .and_then(|rows| rows.iter().find(|row| i64::from(row.id) == pid))
+                .map(|row| row.created);
+            if !test_process_gone(pid, expected) {
                 return Err("Leaked PID present/ownership uncertain: verify identity + cleanup before recovery.".to_owned());
             }
         }
@@ -308,7 +323,7 @@ pub fn get_disposition_authorization(
     record_id: &str,
     request_hash: &str,
     root: &str,
-    created: DateTime<Utc>,
+    created: Utc,
 ) -> Result<Value, String> {
     let re_uuid =
         Regex::new(r"^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$").map_err(|e| e.to_string())?;
@@ -357,7 +372,7 @@ pub fn get_disposition_authorization(
         || val_str(r, "sessionId").trim().is_empty()
         || !normalize_path(&val_str(r, "cwd")).eq_ignore_ascii_case(&normalize_path(root))
         || at.is_none_or(|t| {
-            t < created || t < now - Duration::hours(1) || t > now + Duration::seconds(2)
+            t < created || t < now - Duration::from_hours(1) || t > now + Duration::from_secs(2)
         })
     {
         return Err(

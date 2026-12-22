@@ -70,14 +70,13 @@ fn antigravity_translation_dedupe_and_tag_unwrapping() {
     assert_eq!(sig1.len(), 64);
     assert_ne!(sig1, sig2);
 
-    // Empty prompt with invocationNum > 0 dedupes immediately.
-    assert!(should_dedupe_antigravity_pre_invocation(
+    // A counter alone cannot establish invocation identity.
+    assert!(!should_dedupe_antigravity_pre_invocation(
         &json!({"conversationId": "c/bad", "lastUserInput": "", "invocationNum": 2}),
         root
     ));
 
     let conv = format!("nhm-cov-{}", Uuid::new_v4().simple());
-    let stamp = std::env::temp_dir().join(format!("agy-proj-hook-prompt-{conv}.txt"));
     let pre = json!({
         "hookEventName": "PreInvocation",
         "conversationId": conv,
@@ -90,8 +89,7 @@ fn antigravity_translation_dedupe_and_tag_unwrapping() {
     assert_eq!(first.payload["transcript_path"], "/custom/tx.jsonl");
     assert!(!first.deduped);
     let second = translate_antigravity_to_claude(&pre, root).unwrap();
-    assert!(second.deduped);
-    let _ = fs::remove_file(&stamp);
+    assert!(!second.deduped);
 
     let ss = translate_antigravity_to_claude(&json!({}), root).unwrap();
     assert_eq!(ss.claude_event, "SessionStart");

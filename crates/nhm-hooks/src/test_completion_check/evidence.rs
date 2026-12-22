@@ -4,10 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::json_io::read_json_file;
-use nhm_core::process_tree::{get_process_snapshot, test_process_creation_match};
+use nhm_core::process_tree::{
+    ProcessIdentity, get_process_snapshot, process_creation_times_match,
+    test_process_creation_match,
+};
 use nhm_protocol::scope::is_reparse_or_symlink;
 use serde_json::{Value, json};
 
@@ -15,7 +18,7 @@ use serde_json::{Value, json};
 pub struct StateEntry {
     pub doc: Value,
     pub path: String,
-    pub mtime_utc: Option<DateTime<Utc>>,
+    pub mtime_utc: Option<Utc>,
 }
 
 pub struct ObservedAssignment {
@@ -46,19 +49,19 @@ pub struct RunEntry {
     pub matches: bool,
 }
 
-pub fn convert_to_utc_time(val: Option<&Value>) -> Option<DateTime<Utc>> {
+pub fn convert_to_utc_time(val: Option<&Value>) -> Option<Utc> {
     let s = val.and_then(Value::as_str)?.trim();
     if s.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.with_timezone(&Utc));
+    if let Ok(dt) = Utc::parse_from_rfc3339(s) {
+        return Some(dt);
     }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S"))
+    if let Ok(naive) = nhm_core::clock::Utc::parse_legacy(s, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| nhm_core::clock::Utc::parse_legacy(s, "%Y-%m-%dT%H:%M:%S"))
+        .or_else(|_| nhm_core::clock::Utc::parse_legacy(s, "%Y-%m-%d %H:%M:%S"))
     {
-        return Some(naive.and_utc());
+        return Some(naive);
     }
     None
 }
@@ -94,30 +97,86 @@ pub fn non_empty_leaks(doc: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub fn leaked_identities(doc: &Value) -> Option<Vec<ProcessIdentity>> {
+    let ids = doc.get("leakedProcessIds")?.as_array()?;
+    let identities: Vec<ProcessIdentity> =
+        serde_json::from_value(doc.get("leakedProcessIdentities")?.clone()).ok()?;
+    let listed: HashSet<u32> = ids
+        .iter()
+        .map(|id| {
+            id.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+        })
+        .collect::<Option<_>>()?;
+    let pinned: HashSet<u32> = identities.iter().map(|entry| entry.id).collect();
+    (listed.len() == ids.len() && pinned.len() == identities.len() && listed == pinned)
+        .then_some(identities)
+}
+
+pub fn verified_live_leaks(doc: &Value) -> Vec<String> {
+    let Some(identities) = leaked_identities(doc) else {
+        return Vec::new();
+    };
+    let Some(snapshot) = get_process_snapshot(5) else {
+        return Vec::new();
+    };
+    identities
+        .into_iter()
+        .filter(|identity| {
+            snapshot.iter().any(|entry| {
+                entry.process_id == identity.id
+                    && process_creation_times_match(entry.creation_date, Some(identity.created))
+            })
+        })
+        .map(|identity| identity.id.to_string())
+        .collect()
+}
+
 pub fn get_completion_state_entries(
     state_dir: &Path,
     project_key: &str,
     kind: &str,
     malformed: &mut Vec<String>,
 ) -> Vec<StateEntry> {
-    if !state_dir.is_dir() {
-        return Vec::new();
-    }
-    let prefix = format!("TestRunGuard-{kind}-{project_key}-");
-    let legacy_name = format!("TestRunGuard-{kind}-{project_key}.json");
-    let mut paths: Vec<String> = Vec::new();
-    if let Ok(rd) = fs::read_dir(state_dir) {
-        for entry in rd.filter_map(Result::ok) {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".json") && (name.starts_with(&prefix) || name == legacy_name) {
-                paths.push(entry.path().to_string_lossy().into_owned());
-            }
+    get_completion_state_entries_for_project(state_dir, project_key, kind, None, malformed)
+}
+
+pub fn get_completion_state_entries_for_project(
+    state_dir: &Path,
+    project_key: &str,
+    kind: &str,
+    project_root: Option<&str>,
+    malformed: &mut Vec<String>,
+) -> Vec<StateEntry> {
+    let mut paths = match nhm_core::guarded_identity::candidate_paths(
+        state_dir,
+        kind,
+        project_key,
+        project_root,
+    ) {
+        Ok(paths) => paths,
+        Err(error) => {
+            malformed.push(format!("State inventory: {error}"));
+            return Vec::new();
         }
-    }
-    paths.sort();
+    };
+    paths.sort_by_key(|path| {
+        (
+            path.parent() != Some(state_dir)
+                || path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_none_or(|name| {
+                        !nhm_core::guarded_identity::filename_matches(name, kind, project_key)
+                    }),
+            path.clone(),
+        )
+    });
 
     let mut entries = Vec::new();
-    for full in paths {
+    for path in paths {
+        let full = path.to_string_lossy().into_owned();
         let Ok(doc) = read_json_file(full.clone()) else {
             malformed.push(full);
             continue;
@@ -126,20 +185,60 @@ pub fn get_completion_state_entries(
             malformed.push(full);
             continue;
         }
+        if !nhm_core::guarded_identity::document_matches(
+            &path,
+            state_dir,
+            kind,
+            project_key,
+            project_root,
+            &doc,
+        ) {
+            // A legacy file whose project cannot be verified remains untouched.
+            if path.parent() == Some(state_dir)
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        nhm_core::guarded_identity::filename_matches(name, kind, project_key)
+                    })
+            {
+                malformed.push(full);
+            }
+            continue;
+        }
+        if entries.iter().any(|entry: &StateEntry| entry.doc == doc) {
+            continue;
+        }
         let mtime_utc = fs::metadata(&full)
             .ok()
             .and_then(|m| m.modified().ok())
-            .map(DateTime::<Utc>::from);
+            .map(Utc::from);
         entries.push(StateEntry {
             doc,
             path: full,
             mtime_utc,
         });
     }
+    let mut found = HashSet::new();
+    let mut conflicts = HashSet::new();
+    for entry in &entries {
+        let id = val_str(&entry.doc, "runId");
+        if !id.is_empty() && !found.insert(id.clone()) {
+            conflicts.insert(id);
+        }
+    }
+    entries.retain(|entry| {
+        if conflicts.contains(&val_str(&entry.doc, "runId")) {
+            malformed.push(entry.path.clone());
+            false
+        } else {
+            true
+        }
+    });
     entries
 }
 
-pub fn get_result_recorded_time(doc: &Value, path: &str) -> Option<DateTime<Utc>> {
+pub fn get_result_recorded_time(doc: &Value, path: &str) -> Option<Utc> {
     convert_to_utc_time(doc.get("recordedUtc"))
         .or_else(|| convert_to_utc_time(doc.get("endedUtc")))
         .or_else(|| {
@@ -149,7 +248,7 @@ pub fn get_result_recorded_time(doc: &Value, path: &str) -> Option<DateTime<Utc>
                 fs::metadata(path)
                     .ok()
                     .and_then(|m| m.modified().ok())
-                    .map(DateTime::<Utc>::from)
+                    .map(Utc::from)
             }
         })
 }
@@ -242,11 +341,11 @@ pub fn test_result_matches_observed(
         return false;
     }
     if let Some(obs_t) = o_obs
-        && r_start < obs_t - Duration::seconds(2)
+        && r_start < obs_t - Duration::from_secs(2)
     {
         return false;
     }
-    if r_end < r_start - Duration::seconds(2) {
+    if r_end < r_start - Duration::from_secs(2) {
         return false;
     }
     if o_controlled && r_run != o_run {
@@ -277,7 +376,7 @@ pub fn get_observed_result_assignment(
     let mut by_run: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, re) in sorted_results.iter().enumerate() {
         let cmd = val_str(&re.doc, "commandFingerprint").to_ascii_lowercase();
-        let rid = val_str(&re.doc, "runId").to_ascii_lowercase();
+        let rid = val_str(&re.doc, "runId");
         by_cmd.entry(cmd).or_default().push(idx);
         by_run.entry(rid).or_default().push(idx);
     }
@@ -296,9 +395,8 @@ pub fn get_observed_result_assignment(
             let key = if controlled {
                 val_str(&oe.doc, "runId")
             } else {
-                val_str(&oe.doc, "commandFingerprint")
-            }
-            .to_ascii_lowercase();
+                val_str(&oe.doc, "commandFingerprint").to_ascii_lowercase()
+            };
             let buckets = if controlled { &by_run } else { &by_cmd };
             let Some(idxs) = buckets.get(&key) else {
                 continue;
@@ -324,30 +422,52 @@ pub fn get_observed_result_assignment(
 }
 
 pub fn get_latest_clean_result_entries(entries: &[StateEntry]) -> Vec<StateEntry> {
-    let mut best: HashMap<String, (DateTime<Utc>, StateEntry)> = HashMap::new();
+    let mut best: HashMap<(String, String), (Utc, StateEntry)> = HashMap::new();
     for re in entries {
         let cmd = val_str(&re.doc, "commandFingerprint").to_ascii_lowercase();
-        if cmd.is_empty()
-            || !val_str(&re.doc, "overall").eq_ignore_ascii_case("ok")
-            || re.doc.get("terminated").and_then(Value::as_bool) == Some(true)
-            || !non_empty_leaks(&re.doc).is_empty()
-        {
+        if cmd.is_empty() || !clean_result(&re.doc) {
             continue;
         }
-        let Some(t) = get_result_recorded_time(&re.doc, &re.path) else {
+        let Some(t) = convert_to_utc_time(re.doc.get("endedUtc")) else {
             continue;
         };
-        let replace = best.get(&cmd).is_none_or(|(bt, _)| t > *bt);
+        let identity = (val_str(&re.doc, "projectKey"), cmd);
+        let replace = best.get(&identity).is_none_or(|(bt, _)| t > *bt);
         if replace {
-            best.insert(cmd, (t, re.clone()));
+            best.insert(identity, (t, re.clone()));
         }
     }
     best.into_values().map(|(_, e)| e).collect()
 }
 
+pub fn clean_result(doc: &Value) -> bool {
+    let start = convert_to_utc_time(doc.get("startedUtc"));
+    let end = convert_to_utc_time(doc.get("endedUtc"));
+    val_str(doc, "overall").eq_ignore_ascii_case("ok")
+        && doc.get("exitCode").and_then(Value::as_i64) == Some(0)
+        && doc.get("terminated").and_then(Value::as_bool) == Some(false)
+        && val_str(doc, "terminateReason").is_empty()
+        && doc
+            .get("leakedProcessIds")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        && doc
+            .get("leakCheckComplete")
+            .is_none_or(|v| v.as_bool() == Some(true))
+        && doc
+            .get("leakedProcessIdentities")
+            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+        && doc.get("recordedUtc").is_none_or(|v| {
+            convert_to_utc_time(Some(v)).is_some_and(|recorded| {
+                recorded <= Utc::now() && end.is_some_and(|end| end <= recorded)
+            })
+        })
+        && matches!((start, end), (Some(a), Some(b)) if a <= b && b <= Utc::now())
+}
+
 pub fn test_result_superseded(
     neg_doc: &Value,
-    neg_time: Option<DateTime<Utc>>,
+    neg_time: Option<Utc>,
     clean_entries: &[StateEntry],
 ) -> bool {
     let Some(nt) = neg_time else {
@@ -358,14 +478,17 @@ pub fn test_result_superseded(
         return false;
     }
     for re in clean_entries {
-        if val_str(&re.doc, "commandFingerprint") != cmd
-            || !val_str(&re.doc, "overall").eq_ignore_ascii_case("ok")
-            || re.doc.get("terminated").and_then(Value::as_bool) == Some(true)
-            || !non_empty_leaks(&re.doc).is_empty()
+        let negative_project = val_str(neg_doc, "projectKey");
+        let clean_project = val_str(&re.doc, "projectKey");
+        if (!negative_project.is_empty()
+            && !clean_project.is_empty()
+            && negative_project != clean_project)
+            || val_str(&re.doc, "commandFingerprint") != cmd
+            || !clean_result(&re.doc)
         {
             continue;
         }
-        if let Some(t) = get_result_recorded_time(&re.doc, &re.path)
+        if let Some(t) = convert_to_utc_time(re.doc.get("endedUtc"))
             && t > nt
         {
             return true;
@@ -399,10 +522,7 @@ pub fn test_observation_superseded(
         if p_at <= obs_at {
             continue;
         }
-        if !val_str(&re.doc, "overall").eq_ignore_ascii_case("ok")
-            || re.doc.get("terminated").and_then(Value::as_bool) == Some(true)
-            || val_str(&re.doc, "exitCode") != "0"
-            || !non_empty_leaks(&re.doc).is_empty()
+        if !clean_result(&re.doc)
             || val_str(&re.doc, "commandFingerprint") != cmd
             || val_str(&re.doc, "projectFingerprint") != state_fp
         {
@@ -436,11 +556,21 @@ pub fn get_active_marker_state(
 
     let mut detail = String::new();
     let mut is_live = false;
+    let unknown = |detail: String| ActiveMarkerState {
+        state: "unknown",
+        owner_pid: candidate,
+        run_id: run_id.clone(),
+        detail,
+    };
     if candidate <= 0 {
-        detail = "no usable owner PID".to_owned();
+        return unknown("No usable owner PID.".to_owned());
     } else if let Some(marker_start) = convert_to_utc_time(doc.get("ownerProcessStartUtc")) {
-        let live_proc =
-            snapshot.and_then(|s| s.iter().find(|p| i64::from(p.process_id) == candidate));
+        let Some(snapshot) = snapshot else {
+            return unknown("Process inventory unavailable/incomplete.".to_owned());
+        };
+        let live_proc = snapshot
+            .iter()
+            .find(|p| i64::from(p.process_id) == candidate);
         let Some(lp) = live_proc else {
             detail = format!("owner process {candidate} is gone");
             return classify_inactive_marker(
@@ -454,16 +584,7 @@ pub fn get_active_marker_state(
             );
         };
         let Some(live_start) = lp.creation_date else {
-            detail = format!("PID {candidate} alive, start unreadable.");
-            return classify_inactive_marker(
-                doc,
-                path,
-                max_age_hours,
-                result_entries,
-                run_id,
-                candidate,
-                detail,
-            );
+            return unknown(format!("PID {candidate} alive, start unreadable."));
         };
         let expected_json = json!(marker_start.to_rfc3339());
         let actual_json = json!(live_start.to_rfc3339());
@@ -479,13 +600,18 @@ pub fn get_active_marker_state(
                 && !lp.executable_path.is_empty()
                 && !lp.executable_path.eq_ignore_ascii_case(&marker_exe)
             {
-                detail = format!("PID {candidate} exe={}; owner differs.", lp.executable_path);
+                return unknown(format!(
+                    "PID {candidate} exe={}; owner differs.",
+                    lp.executable_path
+                ));
             } else {
                 is_live = true;
             }
         }
     } else {
-        detail = format!("Owner start missing/invalid; PID {candidate} unverified.");
+        return unknown(format!(
+            "Owner start missing/invalid; PID {candidate} unverified."
+        ));
     }
 
     if is_live {
@@ -532,12 +658,12 @@ fn classify_inactive_marker(
         fs::metadata(path)
             .ok()
             .and_then(|m| m.modified().ok())
-            .map(DateTime::<Utc>::from)
+            .map(Utc::from)
     });
     if let Some(c) = created {
-        let cutoff = Utc::now() - Duration::hours(max_age_hours.abs());
+        let cutoff = Utc::now() - Duration::from_hours(max_age_hours.abs());
         if c < cutoff {
-            let age = (Utc::now() - c).num_hours();
+            let age = (Utc::now() - c).as_hours();
             return ActiveMarkerState {
                 state: "expired",
                 owner_pid: 0,
@@ -563,6 +689,9 @@ pub fn read_recovery_receipt(path: &Path) -> Result<RecoveryReceipt, String> {
         return Err("Recovery: regular bounded receipt required.".to_owned());
     }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.len() > 1_048_576 {
+        return Err("Recovery: receipt grew beyond its size limit.".to_owned());
+    }
     let raw = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
     let doc: Value =
         serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;

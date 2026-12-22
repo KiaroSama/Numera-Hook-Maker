@@ -1,12 +1,12 @@
 //! Ledger persistence and `.ai/` note-file inspection helpers for `Test-Completion-Check`.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
-use nhm_core::json_io::{acquire_file_lock, read_json_file};
+use nhm_core::json_io::acquire_file_lock;
 use nhm_protocol::scope::is_reparse_or_symlink;
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -23,9 +23,6 @@ pub const NOTE_FILES: &[&str] = &[
 
 impl CompletionLedger {
     pub fn backup_completion_ledger(&mut self) -> Result<String, String> {
-        if !self.legacy_backup.is_empty() {
-            return Ok(self.legacy_backup.clone());
-        }
         let original = read_recovery_receipt(&self.state_path)?;
         let dir = self.state_dir.join("completion-backups");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -37,20 +34,24 @@ impl CompletionLedger {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("ledger.json");
-        let path = dir.join(format!(
-            "{leaf}.{}-{}.bak",
-            Utc::now().format("%Y%m%d-%H%M%S"),
-            Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
+        let path = dir.join(format!("{leaf}.{}.bak", original.sha256));
         let bytes = fs::read(&self.state_path).map_err(|e| e.to_string())?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| e.to_string())?;
-        f.write_all(&bytes).map_err(|e| e.to_string())?;
-        drop(f);
-        if read_recovery_receipt(&path)?.sha256 != original.sha256 {
+        if nhm_core::hash::sha256_hex(&bytes) != original.sha256 {
+            return Err("Completion ledger changed before backup.".to_owned());
+        }
+        if !path.exists() {
+            let mut f = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+            f.write_all(&bytes).map_err(|e| e.to_string())?;
+            f.as_file().sync_all().map_err(|e| e.to_string())?;
+            if let Err(error) = f.persist_noclobber(&path)
+                && error.error.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                return Err(error.to_string());
+            }
+        }
+        if read_recovery_receipt(&path)?.sha256 != original.sha256
+            || read_recovery_receipt(&self.state_path)?.sha256 != original.sha256
+        {
             return Err(
                 "Completion ledger changed while its backup was being verified.".to_owned(),
             );
@@ -60,24 +61,40 @@ impl CompletionLedger {
         Ok(s)
     }
 
-    pub fn save_with_lock<F>(&mut self, strict: bool, hook_fn: F) -> Result<(), String>
+    pub fn save_with_lock<F>(&mut self, _strict: bool, hook_fn: F) -> Result<(), String>
     where
         F: FnOnce(&mut Self) -> Result<(), String>,
     {
-        let Ok(guard) = acquire_file_lock(&self.state_path, 5000) else {
-            if strict {
-                return Err(
-                    "The incident ledger is busy or inaccessible. Retry after the current writer finishes."
-                        .to_owned(),
-                );
-            }
-            return Ok(());
-        };
-        if let Ok(disk) = read_json_file(self.state_path.to_string_lossy().into_owned()) {
-            self.apply_disk_document(&disk, false);
+        let original = self.clone();
+        let result = self.save_locked(hook_fn);
+        if let Err(error) = &result {
+            let overflow = self.pending_overflow;
+            *self = original;
+            self.pending_overflow |= overflow;
+            self.write_failed = error.clone();
         }
-        self.repair_legacy_obligations();
+        result
+    }
+
+    fn save_locked<F>(&mut self, hook_fn: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut Self) -> Result<(), String>,
+    {
+        let guard = acquire_file_lock(&self.state_path, 5000).map_err(|_| {
+            "The incident ledger is busy or inaccessible. Retry after the current writer finishes.".to_owned()
+        })?;
+        let disk = read_ledger_document(&self.state_path)?;
+        let mut payload = disk
+            .as_object()
+            .cloned()
+            .ok_or_else(|| "Invalid incident ledger object.".to_owned())?;
+        self.apply_disk_document(&disk, false);
+        self.repair_legacy_obligations()?;
         hook_fn(self)?;
+        if self.pending_notes.len() > super::ledger::MAX_PENDING_NOTES || self.pending_overflow {
+            self.pending_overflow = true;
+            return Err("Incident ledger pending note capacity exceeded.".to_owned());
+        }
 
         let mut notes_arr = Vec::new();
         for (k, entry) in &self.pending_notes {
@@ -85,11 +102,6 @@ impl CompletionLedger {
             obj.insert("key".to_owned(), Value::String(k.clone()));
             notes_arr.push(Value::Object(obj));
         }
-        let mut payload: Map<String, Value> =
-            read_json_file(self.state_path.to_string_lossy().into_owned())
-                .ok()
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
         for legacy_k in [
             "resolvedIncident",
             "pendingNoteKey",
@@ -144,15 +156,55 @@ impl CompletionLedger {
             Value::String(Utc::now().to_rfc3339()),
         );
 
-        let res = guard.write_json_atomic(Value::Object(payload));
-        if let Err(e) = res {
-            if strict {
-                return Err(e);
-            }
-            self.write_failed = e;
-        }
-        Ok(())
+        guard.write_json_atomic(Value::Object(payload)).map(|_| ())
     }
+}
+
+pub(super) fn read_ledger_document(path: &Path) -> Result<Value, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Value::Object(Map::new()));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if !metadata.is_file() || metadata.len() > 1_048_576 || is_reparse_or_symlink(path) {
+        return Err("Incident ledger must be a regular bounded file.".to_owned());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if raw.len() > 1_048_576 {
+        return Err("Incident ledger exceeds its size limit.".to_owned());
+    }
+    let doc: Value =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    if !doc.is_object() {
+        return Err("Invalid incident ledger object.".to_owned());
+    }
+    if doc.get("schema").is_some_and(|v| v.as_u64() != Some(1))
+        || doc.get("resolvedIncidents").is_some_and(|v| {
+            v.as_array()
+                .is_none_or(|rows| rows.iter().any(|row| row.as_str().is_none()))
+        })
+        || [
+            ("pendingNotes", "key"),
+            ("expiredMarkers", "runId"),
+            ("retiredNotes", "key"),
+            ("recoveryAssociations", "incidentKey"),
+            ("historicalDispositions", "runId"),
+        ]
+        .iter()
+        .any(|(field, key)| {
+            doc.get(field).is_some_and(|v| {
+                v.as_array().is_none_or(|rows| {
+                    rows.iter()
+                        .any(|row| row.get(key).and_then(Value::as_str).is_none())
+                })
+            })
+        })
+    {
+        return Err("Unsupported incident ledger format.".to_owned());
+    }
+    Ok(doc)
 }
 
 pub fn get_abandoned_incident_key(doc: &Value) -> String {

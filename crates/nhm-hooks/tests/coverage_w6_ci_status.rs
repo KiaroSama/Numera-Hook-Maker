@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_hooks::ci_status_check::api::{CiRuntimeCtx, CiSettings, repo_identity_hash};
 use nhm_hooks::ci_status_check::blocker::{
     CiBlockContext, EmptyRunsTarget, ExternalBlockerTarget, ExternalRecheckOutcome,
@@ -96,7 +96,7 @@ fn w6_ci_wait_state_carryover_green_dual_proof_and_expired_watch() {
     let missing_obs = update_ci_wait_receipt(&wait_path, SHA, WaitAction::Observe);
     assert!(missing_obs.ok && !missing_obs.admitted && missing_obs.receipt.is_none());
 
-    let obs = (Utc::now() - Duration::seconds(5)).to_rfc3339();
+    let obs = (Utc::now() - Duration::from_secs(5)).to_rfc3339();
     let fp = "c".repeat(64);
     let co_lines = |sfp: &str| {
         let doc = json!({
@@ -124,7 +124,7 @@ fn w6_ci_wait_state_carryover_green_dual_proof_and_expired_watch() {
         &co_lines(&"d".repeat(64))
     ));
 
-    let completed = (Utc::now() - Duration::seconds(20)).to_rfc3339();
+    let completed = (Utc::now() - Duration::from_secs(20)).to_rfc3339();
     let mut green = empty_snap("fp-green");
     green.all_success = true;
     green.private_dual_proof = true;
@@ -167,9 +167,9 @@ fn w6_ci_wait_state_carryover_green_dual_proof_and_expired_watch() {
     );
 
     let expired_wait = state_dir.join("expired-wait.json");
-    let old_first_dt = Utc::now() - Duration::minutes(40);
+    let old_first_dt = Utc::now() - Duration::from_mins(40);
     let old_first = old_first_dt.to_rfc3339();
-    let old_due = (old_first_dt + Duration::minutes(30)).to_rfc3339();
+    let old_due = (old_first_dt + Duration::from_mins(30)).to_rfc3339();
     write_json(
         &expired_wait,
         &json!({
@@ -227,6 +227,7 @@ fn w6_ci_blocker_same_fp_recheck_and_no_ci_for_ref() {
         notice_path: &notice_path,
         state_dir: &state_dir,
         classification: "github-outage",
+        attempt: "fixture-attempt",
         reason: "Upstream outage",
         sha7: SHA7,
         sha: SHA,
@@ -241,7 +242,7 @@ fn w6_ci_blocker_same_fp_recheck_and_no_ci_for_ref() {
 
     let snap = get_ci_run_snapshot(&mut ctx, REPO, SHA, &cwd, "main", "main", &policy).unwrap();
     let now = Utc::now().to_rfc3339();
-    let old_check = (Utc::now() - Duration::minutes(60)).to_rfc3339();
+    let old_check = (Utc::now() - Duration::from_mins(60)).to_rfc3339();
     let ext_body = format!(
         "{SHA}\n{REPO}\ngithub-outage\nUpstream outage\n{now}\n{}\n{old_check}\n",
         snap.fingerprint

@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::{read_json_file, write_json_file_atomic};
 use nhm_core::paths::test_is_marker_pruned_directory;
@@ -59,12 +59,12 @@ fn parse_env_u64(
         .unwrap_or(default)
 }
 
-fn parse_baseline_ticks(val: &str) -> Option<DateTime<Utc>> {
+fn parse_baseline_ticks(val: &str) -> Option<Utc> {
     let ticks = val.trim().parse::<i64>().ok()?;
     let rel_ticks = ticks.checked_sub(DOTNET_UNIX_EPOCH_TICKS)?;
     let secs = rel_ticks.div_euclid(10_000_000);
     let nanos = (rel_ticks.rem_euclid(10_000_000) * 100) as u32;
-    DateTime::from_timestamp(secs, nanos)
+    Utc::from_timestamp(secs, nanos)
 }
 
 /// Executes `Large-File-Check` (`git_pre_push = true` always stays silent).
@@ -178,8 +178,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     if is_stop
         && let Some(ref sp) = state_path
         && let Ok(txt) = fs::read_to_string(sp)
-        && let Ok(dt) = DateTime::parse_from_rfc3339(txt.trim())
-        && (Utc::now() - dt.with_timezone(&Utc)).num_minutes() < cooldown_minutes as i64
+        && let Ok(dt) = Utc::parse_from_rfc3339(txt.trim())
+        && (Utc::now() - dt).as_mins() < cooldown_minutes as i64
     {
         cooldown_active = true;
     }
@@ -209,6 +209,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let mut dir_limit_reached = false;
     let mut time_limit_reached = false;
     let mut scan_incomplete = false;
+    let mut oversized = false;
 
     while let Some(current_dir) = stack.pop() {
         if scanned_files >= max_files {
@@ -285,21 +286,26 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 continue;
             };
             if meta.len() > MAX_SOURCE_FILE_BYTES {
+                oversized = true;
                 continue;
             }
             let Ok(f) = File::open(&file) else {
                 scan_incomplete = true;
                 continue;
             };
-            let mut reader = BufReader::new(f);
+            let mut reader = BufReader::new(f.take(MAX_SOURCE_FILE_BYTES + 1));
             let mut line_count = 0usize;
             let mut line_buf = Vec::new();
+            let mut bytes_read = 0u64;
             let mut read_err = false;
             loop {
                 line_buf.clear();
                 match reader.read_until(b'\n', &mut line_buf) {
                     Ok(0) => break,
-                    Ok(_) => line_count += 1,
+                    Ok(n) => {
+                        bytes_read += n as u64;
+                        line_count += 1;
+                    }
                     Err(_) => {
                         read_err = true;
                         break;
@@ -307,6 +313,14 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 }
             }
             if read_err {
+                scan_incomplete = true;
+                continue;
+            }
+            if bytes_read > MAX_SOURCE_FILE_BYTES {
+                oversized = true;
+                continue;
+            }
+            if bytes_read != meta.len() {
                 scan_incomplete = true;
                 continue;
             }
@@ -342,25 +356,38 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     if scan_incomplete {
         causes.push("unreadable files/directories".to_owned());
     }
+    if oversized {
+        causes.push(format!(
+            "source byte ceiling {MAX_SOURCE_FILE_BYTES} exceeded"
+        ));
+    }
     let partial = !causes.is_empty();
     let partial_cause = causes.join(" and ");
 
     if record_baseline {
         if let Some(ref bp) = baseline_path {
             let ticks = Utc::now().timestamp() * 10_000_000 + DOTNET_UNIX_EPOCH_TICKS;
-            let _ = write_json_file_atomic(
-                json!({
-                    "schema": 1,
-                    "baseline": {
-                        "createdUtcTicks": ticks.to_string(),
-                        "partial": partial,
-                        "files": baseline_entries,
-                    },
-                    "lastBlockFingerprint": "",
-                    "updatedUtc": Utc::now().to_rfc3339(),
-                }),
-                bp.to_string_lossy().into_owned(),
-            );
+            let mut doc = json!({
+                "schema": 1,
+                "baseline": {
+                    "createdUtcTicks": ticks.to_string(),
+                    "partial": partial,
+                    "partialCause": partial_cause,
+                    "files": baseline_entries,
+                },
+                "lastBlockFingerprint": "",
+                "updatedUtc": Utc::now().to_rfc3339(),
+            });
+            if partial
+                && bp.is_file()
+                && let Ok(mut previous) = read_json_file(bp.to_string_lossy().into_owned())
+                && let Some(baseline) = previous.get_mut("baseline").and_then(Value::as_object_mut)
+            {
+                baseline.insert("partial".into(), json!(true));
+                baseline.insert("partialCause".into(), json!(partial_cause));
+                doc = previous;
+            }
+            let _ = write_json_file_atomic(doc, bp.to_string_lossy().into_owned());
         }
         return guard
             .finish(pre_task_guidance.unwrap_or_else(|| silent_output(event_name, client)));
@@ -384,8 +411,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         && let Some(created) = parse_baseline_ticks(ticks_str)
     {
         let age = Utc::now() - created;
-        if age <= Duration::days(7)
-            && age >= Duration::days(-1)
+        if age <= Duration::from_hours(168)
+            && age >= Duration::from_hours(-24)
             && node.get("partial").and_then(Value::as_bool) != Some(true)
         {
             baseline_usable = true;

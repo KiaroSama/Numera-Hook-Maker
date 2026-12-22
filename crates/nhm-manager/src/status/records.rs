@@ -2,7 +2,8 @@
 
 use crate::path_canonical::canonical_path_key;
 use crate::registry::discovered::{
-    DiscoveredIdInput, DiscoveredMergeAction, derive_discovered_record_id, merge_discovered_record,
+    DiscoveredIdInput, ManagedEvidenceIndex, derive_discovered_record_id,
+    validate_discovered_record,
 };
 use crate::registry::model::RegistryStateKind;
 use crate::registry::model::{
@@ -14,7 +15,7 @@ use crate::registry::storage::{
 };
 use crate::status::is_contained_in;
 use crate::status::scan::WalkState;
-use chrono::{SecondsFormat, Utc};
+use nhm_core::clock::Utc;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
@@ -33,8 +34,18 @@ pub fn build_discovered_records(
     scan_roots: &[String],
     walk: &WalkState,
 ) -> Vec<DiscoveredRecord> {
-    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
-    type GroupKey = (String, String, String, String);
+    let now = Utc::now().utc_nanos();
+    type GroupKey = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    );
     let mut reg_groups: BTreeMap<GroupKey, Vec<_>> = BTreeMap::new();
 
     for reg in &walk.registrations {
@@ -43,12 +54,18 @@ pub fn build_discovered_records(
             reg.scope.clone(),
             canonical_path_key(&reg.settings_path),
             reg.friendly_name.to_ascii_lowercase(),
+            reg.parsed_target.clone(),
+            reg.profile.clone(),
+            reg.record_id.clone(),
+            reg.command_fingerprint.clone(),
+            reg.is_nhm_managed,
         );
         reg_groups.entry(key).or_default().push(reg);
     }
 
     let mut records = Vec::new();
-    for ((client, scope, _s_key, _name_key), items) in reg_groups {
+    for ((client, scope, _, _, _, profile, record_id, command_fingerprint, _), items) in reg_groups
+    {
         let Some(first) = items.first() else {
             continue;
         };
@@ -60,12 +77,11 @@ pub fn build_discovered_records(
             .map(|i| i.parsed_target.clone())
             .filter(|s| !s.is_empty())
             .collect();
-        let fps: Vec<String> = items
+        let mut fps: Vec<String> = items
             .iter()
             .map(|i| i.handler_fingerprint.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
             .collect();
+        fps.sort();
         let mfps: Vec<String> = items
             .iter()
             .map(|i| i.matcher_fingerprint.clone())
@@ -129,7 +145,14 @@ pub fn build_discovered_records(
                 parsed_targets: targets.into_iter().collect(),
                 handler_fingerprints: fps,
                 matcher_fingerprints: mfps,
-                extra: BTreeMap::new(),
+                extra: BTreeMap::from([
+                    ("profile".into(), serde_json::json!(profile)),
+                    ("recordId".into(), serde_json::json!(record_id)),
+                    (
+                        "commandFingerprint".into(),
+                        serde_json::json!(command_fingerprint),
+                    ),
+                ]),
             }],
             native_git: None,
             runtime_artifacts: Vec::new(),
@@ -213,6 +236,24 @@ pub fn save_discovered_records(
     records: &mut [DiscoveredRecord],
     coverage_complete: bool,
 ) -> Result<PersistDiscoveredStats, String> {
+    save_discovered_records_with_global(
+        tool_root,
+        scan_id,
+        scan_roots,
+        &[],
+        records,
+        coverage_complete,
+    )
+}
+
+pub(crate) fn save_discovered_records_with_global(
+    tool_root: &Path,
+    scan_id: &str,
+    scan_roots: &[String],
+    global_files: &[String],
+    records: &mut [DiscoveredRecord],
+    coverage_complete: bool,
+) -> Result<PersistDiscoveredStats, String> {
     with_install_registry_lock(tool_root, || {
         let mut stats = PersistDiscoveredStats::default();
         let state = read_install_registry_state(tool_root);
@@ -225,57 +266,76 @@ pub fn save_discovered_records(
         }
 
         let mut registry = state.registry;
+        let mut existing = BTreeMap::new();
+        registry.installs.retain(|r| {
+            if let RegistryRecord::Discovered(record) = r {
+                existing.insert(record.id.clone(), record.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let managed_index = ManagedEvidenceIndex::new(&registry);
         let mut incoming_ids = HashSet::new();
         for rec in records.iter_mut() {
             incoming_ids.insert(rec.id.clone());
-            let outcome = merge_discovered_record(&mut registry, rec.clone());
-            match outcome.action {
-                DiscoveredMergeAction::Added => stats.added += 1,
-                DiscoveredMergeAction::Updated => stats.updated += 1,
-                DiscoveredMergeAction::CoveredByManaged => {
-                    stats.matched += 1;
-                    rec.removal_policy = "managedInstall".to_owned();
-                    rec.status_reason =
-                        "installed and tracked by Numera Hook Maker; remove it with uninstall"
-                            .to_owned();
+            let verdict = validate_discovered_record(rec);
+            if !verdict.ok {
+                stats
+                    .warnings
+                    .push(format!("a finding was not recorded: {}", verdict.reason));
+            } else if managed_index.covered(rec).is_some() {
+                stats.matched += 1;
+                existing.remove(&rec.id);
+                rec.removal_policy = "managedInstall".to_owned();
+                rec.status_reason =
+                    "installed and tracked by Numera Hook Maker; remove it with uninstall"
+                        .to_owned();
+            } else {
+                if let Some(previous) = existing.get(&rec.id) {
+                    if !previous.first_seen_utc.trim().is_empty() {
+                        rec.first_seen_utc = crate::registry::model::normalize_utc_timestamp(
+                            &previous.first_seen_utc,
+                        );
+                    }
+                    stats.updated += 1;
+                } else {
+                    stats.added += 1;
                 }
-                DiscoveredMergeAction::Rejected => {
-                    stats
-                        .warnings
-                        .push(format!("a finding was not recorded: {}", outcome.reason));
-                }
+                existing.insert(rec.id.clone(), rec.clone());
             }
         }
 
         if coverage_complete {
-            let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
-            let existing: Vec<DiscoveredRecord> = registry
-                .installs
-                .iter()
-                .filter_map(|r| match r {
-                    RegistryRecord::Discovered(d)
-                        if !incoming_ids.contains(&d.id)
-                            && d.status != "notSeen"
-                            && test_record_covered_by_scan(d, scan_roots) =>
-                    {
-                        Some(d.clone())
+            for d in existing.values_mut().filter(|d| {
+                !incoming_ids.contains(&d.id)
+                    && d.status != "notSeen"
+                    && if d.scope == "global" {
+                        !d.clients.is_empty()
+                            && d.clients.iter().all(|client| {
+                                global_files.iter().any(|path| {
+                                    crate::path_canonical::paths_equal_platform(
+                                        path,
+                                        &client.settings_path,
+                                    )
+                                })
+                            })
+                    } else {
+                        test_record_covered_by_scan(d, scan_roots)
                     }
-                    _ => None,
-                })
-                .collect();
-            for mut d in existing {
+            }) {
                 d.status = "notSeen".to_owned();
                 d.status_reason =
                     "covered by a later scan of the same roots but no longer present".to_owned();
                 d.last_scan_id = scan_id.to_owned();
-                d.last_seen_utc = now.clone();
-                let outcome = merge_discovered_record(&mut registry, d);
-                if outcome.action == DiscoveredMergeAction::Updated {
-                    stats.updated += 1;
-                }
+                stats.updated += 1;
             }
         }
 
+        drop(managed_index);
+        registry
+            .installs
+            .extend(existing.into_values().map(RegistryRecord::Discovered));
         save_install_registry_unlocked(tool_root, &registry)?;
         let verify = read_install_registry_state(tool_root);
         if verify.state != RegistryStateKind::Ok {

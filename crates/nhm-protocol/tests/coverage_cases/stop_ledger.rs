@@ -137,7 +137,7 @@ fn remove_retired_stop_chains_and_resolve_stop_chain_preserve_active_sessions() 
     assert!(remove_retired_stop_chains(&mut no_chains, "s-now").is_err());
     assert!(resolve_stop_chain(&mut no_chains, "k", false, "t:1").is_err());
 
-    let old_ts = (Utc::now() - Duration::days(30)).to_rfc3339();
+    let old_ts = (Utc::now() - Duration::from_hours(720)).to_rfc3339();
     let now_ts = Utc::now().to_rfc3339();
     let mut ledger = json!({
         "version": 1,

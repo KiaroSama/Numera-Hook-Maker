@@ -2,7 +2,7 @@
 use super::checked_file;
 use crate::path_canonical::{canonical_path_key, paths_equal_platform};
 use crate::registry::model::{
-    InstallRecord, InstallRegistry, RegistryRecord, derive_install_record_id,
+    InstallRecord, InstallRegistry, RegistryRecord, install_record_id_matches,
 };
 use nhm_core::{hash::short_hash, paths::normalize_path};
 use std::path::{Path, PathBuf};
@@ -197,7 +197,7 @@ pub(super) fn plan(
     let root = record.target_project_root.as_str();
     if record.scope != "project"
         || !Path::new(root).is_dir()
-        || record.id != derive_install_record_id(name, root, &record.profile)
+        || !install_record_id_matches(record)
         || record.installed_client_names().is_empty()
         || (name == "Cross-Project-.ai-Knowledge-Sync" && record.hook_type != "Engine")
     {

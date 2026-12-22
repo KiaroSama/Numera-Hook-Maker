@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::tokens::tokenize_command;
 use nhm_hooks::test_run_guard::{
     BindingFindingKind, CommandVerdictKind, GuardedInvocationArgs, GuardedRunner, RawCommandInput,
@@ -240,7 +240,7 @@ fn local_build_and_command_analysis_remaining_branches() {
         get_command_fingerprint("\u{0130}", &[]),
         get_command_fingerprint("i", &[])
     );
-    assert_eq!(get_safe_run_id("---").len(), 10);
+    assert_ne!(get_safe_run_id("---"), get_safe_run_id("..."));
     for ts in [
         "2026-01-02T03:04:05.123",
         "2026-01-02T03:04:05",
@@ -256,8 +256,8 @@ fn local_build_and_command_analysis_remaining_branches() {
     let now = Utc::now();
     let obs_leg = json!({"observedUtc": now.to_rfc3339(), "commandFingerprint": "c1", "fingerprint": "p1", "runId": "r1", "runIdControlled": false});
     let res_ok = json!({"startedUtc": now.to_rfc3339(), "endedUtc": now.to_rfc3339(), "commandFingerprint": "c1", "projectFingerprint": "p1", "runId": "other"});
-    let res_early = json!({"startedUtc": (now - Duration::seconds(10)).to_rfc3339(), "endedUtc": now.to_rfc3339(), "commandFingerprint": "c1", "projectFingerprint": "p1"});
-    let res_inv = json!({"startedUtc": now.to_rfc3339(), "endedUtc": (now - Duration::seconds(10)).to_rfc3339(), "commandFingerprint": "c1", "projectFingerprint": "p1"});
+    let res_early = json!({"startedUtc": (now - Duration::from_secs(10)).to_rfc3339(), "endedUtc": now.to_rfc3339(), "commandFingerprint": "c1", "projectFingerprint": "p1"});
+    let res_inv = json!({"startedUtc": now.to_rfc3339(), "endedUtc": (now - Duration::from_secs(10)).to_rfc3339(), "commandFingerprint": "c1", "projectFingerprint": "p1"});
     assert!(test_result_matches_observed(
         Some(&res_ok),
         Some(&obs_leg),

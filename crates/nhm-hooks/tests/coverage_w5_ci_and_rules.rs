@@ -17,6 +17,7 @@ use tempfile::tempdir;
 fn run_child(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -48,7 +49,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 #[test]
 fn w5_rules_check_unread_apk_ts_and_missing_closing_modes() {
     const CHILD: &str = "NHM_W5_RULES_CLOSE";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -149,7 +150,7 @@ fn w5_rules_check_unread_apk_ts_and_missing_closing_modes() {
 #[test]
 fn w5_speckit_env_long_prompt_block_and_duplicate_silence() {
     const CHILD: &str = "NHM_W5_SPECKIT_BLOCK";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -265,3 +266,6 @@ fn w5_docs_carryover_helpers_and_semantic_consumer_paths() {
         &policy_file,
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

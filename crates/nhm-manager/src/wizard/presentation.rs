@@ -298,8 +298,8 @@ pub fn read_answer<R: BufRead, W: Write>(
     writer: &mut W,
     prompt: &str,
 ) -> Result<String, &'static str> {
-    let _ = write!(writer, "{prompt}");
-    let _ = writer.flush();
+    write!(writer, "{prompt}").map_err(|_| "WIZ:IO")?;
+    writer.flush().map_err(|_| "WIZ:IO")?;
     let mut line = String::new();
     match reader.read_line(&mut line) {
         Ok(0) => Err("WIZ:EXIT"),
@@ -311,7 +311,7 @@ pub fn read_answer<R: BufRead, W: Write>(
                 Ok(trimmed)
             }
         }
-        Err(_) => Err("WIZ:EXIT"),
+        Err(_) => Err("WIZ:IO"),
     }
 }
 
@@ -322,17 +322,27 @@ pub fn read_yes_no<R: BufRead, W: Write>(
     prompt: &str,
     default_yes: bool,
 ) -> Result<bool, &'static str> {
+    read_yes_no_back(reader, writer, prompt, default_yes).map(|answer| answer.unwrap_or(false))
+}
+
+pub(super) fn read_yes_no_back<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    prompt: &str,
+    default_yes: bool,
+) -> Result<Option<bool>, &'static str> {
     let def = if default_yes { "Y" } else { "N" };
     loop {
         let full = format_question_prompt(prompt, Some("y/n"), Some(def), false);
         let raw = read_answer(reader, writer, &full)?;
         if raw.is_empty() {
-            return Ok(default_yes);
+            return Ok(Some(default_yes));
         }
         match raw.to_ascii_lowercase().as_str() {
-            "y" | "yes" => return Ok(true),
-            "n" | "no" | "0" => return Ok(false),
-            _ => write_error_line("Enter y or n (or 0 to cancel)."),
+            "y" | "yes" => return Ok(Some(true)),
+            "n" | "no" => return Ok(Some(false)),
+            "0" => return Ok(None),
+            _ => write_error_line("Enter y, n, or 0."),
         }
     }
 }

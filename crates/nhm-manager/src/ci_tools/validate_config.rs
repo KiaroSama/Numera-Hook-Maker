@@ -54,7 +54,7 @@ pub fn validate_sync_config_value(config: &Value) -> SyncConfigValidation {
         if profile_id.is_empty() {
             return SyncConfigValidation::fail("every profile requires a non-empty id");
         }
-        if !profile_ids.insert(profile_id.to_lowercase()) {
+        if !profile_ids.insert(profile_id.to_owned()) {
             return SyncConfigValidation::fail(format!("duplicate profile id: {profile_id}"));
         }
 

@@ -37,6 +37,18 @@ fn summary_fences_only_close_with_matching_marker_and_length() {
 }
 
 #[test]
+fn hidden_multiline_comments_do_not_supply_summary() {
+    let hidden = "<!-- example\r\n```\r\n\r\n**DONE: Example work.**\r\n\r\n**REMAINING: Example plan.**\r\n-->";
+    assert!(!test_generation_summary_text(hidden));
+    assert!(test_generation_summary_text(&format!(
+        "{hidden}\n\n**DONE: Updated a fixture.**\n\n**REMAINING: Review results.**"
+    )));
+    assert!(!test_generation_summary_text(
+        "<!--\n\n**DONE: Example work.**\n\n**REMAINING: Example plan.**"
+    ));
+}
+
+#[test]
 fn generation_prunes_only_ready_finalized_entries_and_preserves_known_tasks() {
     let mut doc = json!({
         "generations": [

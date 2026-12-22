@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::get_repo_state_fingerprint;
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::paths::{is_path_inside, normalize_path, test_is_marker_pruned_directory};
@@ -167,7 +167,7 @@ fn test_cleanup_witness_match(name: &str, is_dir: bool, names: &[String]) -> boo
 
 fn test_cleanup_evidence_still_current(
     root: &Path,
-    recorded_utc: DateTime<Utc>,
+    recorded_utc: Utc,
     witness_names: &[String],
 ) -> bool {
     if !root.is_dir() {
@@ -215,8 +215,8 @@ fn test_cleanup_evidence_still_current(
                 continue;
             }
             if test_cleanup_witness_match(&name, is_dir, witness_names) {
-                let mtime = meta.modified().ok().map(DateTime::<Utc>::from);
-                let ctime = meta.created().ok().map(DateTime::<Utc>::from);
+                let mtime = meta.modified().ok().map(Utc::from);
+                let ctime = meta.created().ok().map(Utc::from);
                 let latest = match (mtime, ctime) {
                     (Some(m), Some(c)) => Some(m.max(c)),
                     (Some(m), None) | (None, Some(m)) => Some(m),
@@ -290,18 +290,14 @@ pub fn get_cleanup_evidence_verdict(root: &str, session_id: &str, state_dir: &Pa
     let Some(raw_stamp) = record.get("scanStartedUtc").and_then(Value::as_str) else {
         return "unknown".to_owned();
     };
-    let Ok(recorded_utc) = DateTime::parse_from_rfc3339(raw_stamp)
-        .map(|dt| dt.with_timezone(&Utc))
-        .or_else(|_| {
-            chrono::NaiveDateTime::parse_from_str(raw_stamp, "%Y-%m-%dT%H:%M:%S%.f")
-                .map(|n| n.and_utc())
-        })
+    let Ok(recorded_utc) = Utc::parse_from_rfc3339(raw_stamp)
+        .or_else(|_| nhm_core::clock::Utc::parse_legacy(raw_stamp, "%Y-%m-%dT%H:%M:%S%.f"))
     else {
         return "unknown".to_owned();
     };
     let now = Utc::now();
-    if recorded_utc > now + Duration::seconds(CLEANUP_RESULT_SKEW_SECONDS)
-        || (now - recorded_utc).num_minutes() > CLEANUP_RESULT_MAX_AGE_MINUTES
+    if recorded_utc > now + Duration::from_secs(CLEANUP_RESULT_SKEW_SECONDS)
+        || (now - recorded_utc).as_mins() > CLEANUP_RESULT_MAX_AGE_MINUTES
     {
         return "unknown".to_owned();
     }

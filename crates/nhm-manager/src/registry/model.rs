@@ -1,7 +1,7 @@
 //! Strongly typed schema v2/v3 install registry record models.
 
 use crate::capability::client_ids;
-use chrono::{DateTime, SecondsFormat, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -374,10 +374,37 @@ pub fn derive_install_record_id(friendly_name: &str, scope_key: &str, profile_id
     let key = format!(
         "{}|{}|{}",
         friendly_name.to_ascii_lowercase(),
-        scope_key.to_ascii_lowercase(),
+        if cfg!(windows) {
+            scope_key.to_ascii_lowercase()
+        } else {
+            scope_key.to_owned()
+        },
         profile_id
     );
     short_hash(&key)
+}
+
+pub(crate) fn legacy_install_record_id(
+    friendly_name: &str,
+    scope_key: &str,
+    profile_id: &str,
+) -> String {
+    short_hash(&format!(
+        "{}|{}|{}",
+        friendly_name.to_ascii_lowercase(),
+        scope_key.to_ascii_lowercase(),
+        profile_id
+    ))
+}
+
+pub(crate) fn install_record_id_matches(record: &InstallRecord) -> bool {
+    let scope = if record.scope == "global" {
+        "global"
+    } else {
+        &record.target_project_root
+    };
+    record.id == derive_install_record_id(&record.friendly_name, scope, &record.profile)
+        || record.id == legacy_install_record_id(&record.friendly_name, scope, &record.profile)
 }
 
 pub fn normalize_utc_timestamp(raw: &str) -> String {
@@ -385,18 +412,14 @@ pub fn normalize_utc_timestamp(raw: &str) -> String {
     if trimmed.is_empty() {
         return raw.to_owned();
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return dt
-            .with_timezone(&Utc)
-            .to_rfc3339_opts(SecondsFormat::AutoSi, true);
+    if let Ok(dt) = Utc::parse_from_rfc3339(trimmed) {
+        return dt.utc_text();
     }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
-        return DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
-            .to_rfc3339_opts(SecondsFormat::Secs, true);
+    if let Ok(naive) = nhm_core::clock::Utc::parse_legacy(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return naive.utc_seconds();
     }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, "%m/%d/%Y %H:%M:%S") {
-        return DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
-            .to_rfc3339_opts(SecondsFormat::Secs, true);
+    if let Ok(naive) = nhm_core::clock::Utc::parse_legacy(trimmed, "%m/%d/%Y %H:%M:%S") {
+        return naive.utc_seconds();
     }
     raw.to_owned()
 }
@@ -448,7 +471,7 @@ impl InstallRecord {
 
 impl InstallRegistry {
     pub fn upsert_managed(&mut self, mut record: InstallRecord) {
-        let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
+        let now_iso = Utc::now().utc_nanos();
         let touched = record.installed_client_names();
         let entry = InstallHistoryEntry {
             ts: now_iso.clone(),

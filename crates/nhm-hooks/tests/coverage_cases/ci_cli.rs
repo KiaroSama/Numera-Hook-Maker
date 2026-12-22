@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -112,8 +112,8 @@ fn invoke_ci_wait_command_rejects_unpushed_mismatch_and_already_claimed_receipt(
     // Pre-claim wait receipt as already finished with failure -> immediate terminal return without network.
     let wait_path = get_ci_wait_path(&state, "Acme/Fixture", &sha);
     fs::create_dir_all(&state).unwrap();
-    let first = Utc::now() - Duration::minutes(5);
-    let due = first + Duration::minutes(30);
+    let first = Utc::now() - Duration::from_mins(5);
+    let due = first + Duration::from_mins(30);
     fs::write(
         &wait_path,
         json!({

@@ -15,7 +15,7 @@ use crate::uninstaller::discovered::uninstall_discovered_record;
 use crate::uninstaller::uninstall::{RemovalMode, UninstallRequest, uninstall_with_options};
 use crate::wizard::create_hook::{run_create_custom_hook, run_reset_sync_groups};
 use crate::wizard::presentation::{
-    PhaseColor, TagHue, format_question_prompt, read_answer, read_yes_no, write_error_line,
+    PhaseColor, TagHue, format_question_prompt, read_answer, read_yes_no_back, write_error_line,
     write_field, write_hook_menu_line, write_menu_line, write_menu_title, write_note_line,
     write_ok_line, write_phase_header, write_tagged_menu_line,
 };
@@ -99,8 +99,10 @@ pub fn run_custom_hook_menu<R: BufRead, W: Write>(
                 let Some(name) = run_create_custom_hook(reader, writer, tool_root)? else {
                     continue;
                 };
-                if !read_yes_no(reader, writer, "Install it into projects now?", true)? {
-                    return Ok(StepOutcome::Done);
+                match read_yes_no_back(reader, writer, "Install it into projects now?", true)? {
+                    None => continue,
+                    Some(false) => return Ok(StepOutcome::Done),
+                    Some(true) => {}
                 }
                 if install_selected_hooks(
                     reader,
@@ -133,7 +135,11 @@ pub fn run_custom_hook_menu<R: BufRead, W: Write>(
                 }
             }
             "4" => {
-                run_update_fleet_flow(tool_root, config_path);
+                if no_install {
+                    write_note_line("Dry run: fleet update requires an installation session.");
+                } else {
+                    run_update_fleet_flow(tool_root, config_path);
+                }
                 return Ok(StepOutcome::Done);
             }
             "0" => return Ok(StepOutcome::Back),
@@ -156,7 +162,10 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
     let uninstall_index = status_index + 1;
     let reset_index = uninstall_index + 1;
     let relocate_index = reset_index + 1;
-    let custom = crate::custom_hooks::names(tool_root);
+    let (custom, diagnostics) = crate::custom_hooks::discover_names(tool_root);
+    for diagnostic in diagnostics {
+        write_note_line(&diagnostic);
+    }
     let max_index = relocate_index + custom.len();
     let hook_end = hooks.len() + 2;
 
@@ -261,12 +270,24 @@ fn run_install_existing_hook<R: BufRead, W: Write>(
                 ));
                 continue;
             }
+            if no_install && parsed[0] != status_index {
+                if parsed[0] == reset_index {
+                    super::create_hook::show_reset_preview(config_path);
+                } else {
+                    write_note_line(
+                        "Dry run: management action would change or persist configuration.",
+                    );
+                }
+                return Ok(StepOutcome::Done);
+            }
             let outcome = match parsed[0] {
                 x if x == update_index => {
                     run_update_fleet_flow(tool_root, config_path);
                     StepOutcome::Done
                 }
-                x if x == status_index => run_status_scan_flow(reader, writer, tool_root)?,
+                x if x == status_index => {
+                    run_status_scan_flow(reader, writer, tool_root, no_install)?
+                }
                 x if x == uninstall_index => {
                     run_uninstall_flow(reader, writer, tool_root, backup_stamp)?
                 }
@@ -381,9 +402,10 @@ pub fn parse_client_menu_selection(raw: &str) -> Result<Option<Vec<String>>, Str
     Ok(Some(out))
 }
 
-fn prompt_clients<R: BufRead, W: Write>(
+fn prompt_clients_from<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
+    previous: &[String],
 ) -> Result<Option<Vec<String>>, &'static str> {
     write_menu_title("Target AI clients:");
     write_menu_line(
@@ -395,14 +417,20 @@ fn prompt_clients<R: BufRead, W: Write>(
     write_menu_line(3, "Codex", "");
     write_menu_line(4, "Antigravity", "");
     write_menu_line(5, "OpenCode", "");
+    if !previous.is_empty() {
+        write_field("Current clients", &previous.join(", "));
+    }
     loop {
         let prompt = format_question_prompt(
             "Select client(s)",
             Some("number, list, or range, e.g. 2,4 or 2-5"),
-            Some("1"),
+            Some(if previous.is_empty() { "1" } else { "previous" }),
             false,
         );
         let raw = read_answer(reader, writer, &prompt)?;
+        if raw.is_empty() && !previous.is_empty() {
+            return Ok(Some(previous.to_vec()));
+        }
         match parse_client_menu_selection(&raw) {
             Ok(clients) => return Ok(clients),
             Err(e) => write_error_line(&e),
@@ -438,6 +466,7 @@ fn run_status_scan_flow<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
     tool_root: &Path,
+    no_install: bool,
 ) -> Result<StepOutcome, &'static str> {
     let mut step = 0usize;
     let mut root_input = String::new();
@@ -477,7 +506,7 @@ fn run_status_scan_flow<R: BufRead, W: Write>(
         include_global,
         tool_root: tool_root.to_path_buf(),
         result_path: None,
-        no_persist: false,
+        no_persist: no_install,
         max_depth: 0,
     }) {
         Ok(res) => write_ok_line(&res.summary_line),
@@ -617,7 +646,13 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
                                 ids.extend(group);
                             }
                         }
-                        break ids.into_iter().collect();
+                        let selected: Vec<_> = ids.into_iter().collect();
+                        let question = format!("Remove {} selected hook(s)?", selected.len());
+                        match read_yes_no_back(reader, writer, &question, false)? {
+                            None => continue,
+                            Some(false) => return Ok(StepOutcome::Done),
+                            Some(true) => break selected,
+                        }
                     }
                     Err(e) => write_error_line(&e),
                 }
@@ -625,10 +660,6 @@ pub fn run_uninstall_flow<R: BufRead, W: Write>(
         }
     };
 
-    let question = format!("Remove {} selected hook(s)?", selected.len());
-    if !read_yes_no(reader, writer, &question, false)? {
-        return Ok(StepOutcome::Done);
-    }
     for idx in selected {
         let (id, label, is_disc, mode) = &matching_ids[idx - 1];
         if *is_disc {

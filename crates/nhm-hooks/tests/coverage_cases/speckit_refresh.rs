@@ -1,7 +1,28 @@
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use std::fs;
 
 use super::check_monthly_refresh;
+
+#[test]
+fn feature_metadata_requires_a_direct_physical_child() {
+    let temp = tempfile::tempdir().unwrap();
+    let specs = temp.path().join("specs");
+    let active = specs.join("001-feature");
+    let other = temp.path().join("different").join("001-feature");
+    fs::create_dir_all(&active).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    assert!(super::verified_feature(&active, &specs));
+    assert!(!super::verified_feature(&other, &specs));
+    #[cfg(not(windows))]
+    {
+        let sibling = temp.path().join("Specs").join("001-feature");
+        fs::create_dir_all(&sibling).unwrap();
+        assert!(!super::verified_feature(&sibling, &specs));
+        let link = specs.join("redirect");
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert!(!super::verified_feature(&link, &specs));
+    }
+}
 
 #[test]
 fn speckit_refresh_uses_latest_relevant_date_and_deduplicates_an_old_record() {
@@ -11,8 +32,12 @@ fn speckit_refresh_uses_latest_relevant_date_and_deduplicates_an_old_record() {
     let state = dir.path().join("state");
     fs::create_dir_all(&docs).unwrap();
     let commands = docs.join("COMMANDS.md");
-    let old = Utc::now().date_naive() - Duration::days(60);
-    let recent = Utc::now().date_naive() - Duration::days(2);
+    let old = (Utc::now() - Duration::from_hours(1440))
+        .format("%Y-%m-%d")
+        .to_string();
+    let recent = (Utc::now() - Duration::from_hours(48))
+        .format("%Y-%m-%d")
+        .to_string();
     let cwd = project.to_str().unwrap();
 
     fs::write(

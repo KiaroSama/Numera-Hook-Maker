@@ -16,6 +16,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -37,7 +38,7 @@ fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
 #[test]
 fn manager_w4_covers_bridges_subprocess_cost_discovery_heartbeat_and_status_global() {
     const CHILD: &str = "NHM_W4_MGR";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
         let tool = root.join("tool");
@@ -201,3 +202,6 @@ fn manager_w4_covers_bridges_subprocess_cost_discovery_heartbeat_and_status_glob
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

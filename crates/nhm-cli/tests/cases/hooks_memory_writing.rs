@@ -65,6 +65,8 @@ fn ai_memory_check_blocks_stale_memory_after_recent_commit() {
     );
     assert_eq!(out.code, 0);
     assert!(out.stdout.contains("memory.md"));
+    assert!(out.stdout.contains("No Markdown files currently in .ai/"));
+    assert!(!out.stdout.contains("Only memory.md exists"));
 }
 
 #[test]

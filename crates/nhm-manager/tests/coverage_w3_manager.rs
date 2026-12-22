@@ -15,6 +15,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -64,7 +65,7 @@ fn client_menu_selection_covers_all_ranges_lists_and_errors() {
 #[test]
 fn install_uninstall_guarded_runner_and_review_cover_lifecycle_and_errors() {
     const CHILD: &str = "NHM_W3_MGR_LIFE";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let tool = root.join("tool");
         let proj = root.join("proj");
@@ -266,3 +267,6 @@ fn install_uninstall_guarded_runner_and_review_cover_lifecycle_and_errors() {
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

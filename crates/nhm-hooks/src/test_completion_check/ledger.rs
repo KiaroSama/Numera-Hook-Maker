@@ -3,14 +3,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
-use nhm_core::json_io::read_json_file;
 use nhm_core::paths::normalize_path;
 use serde_json::{Value, json};
 
 use super::evidence::{
-    StateEntry, get_active_marker_state, get_completion_state_entries,
+    StateEntry, get_active_marker_state, get_completion_state_entries_for_project,
     get_incident_reason_from_doc, get_result_incident_key, get_result_incident_key_legacy,
     load_process_snapshot_cached, read_recovery_receipt, val_str,
 };
@@ -24,6 +23,7 @@ pub use super::ledger_notes::{
     get_abandoned_incident_key, get_note_bytes, get_note_text, test_note_tag_present,
 };
 
+#[derive(Clone)]
 pub struct CompletionLedger {
     pub state_dir: PathBuf,
     pub state_path: PathBuf,
@@ -76,8 +76,9 @@ impl CompletionLedger {
             pending_overflow: false,
             write_failed: String::new(),
         };
-        if let Ok(prev) = read_json_file(state_path.to_string_lossy().into_owned()) {
-            ledger.apply_disk_document(&prev, true);
+        match super::ledger_notes::read_ledger_document(&state_path) {
+            Ok(prev) => ledger.apply_disk_document(&prev, true),
+            Err(error) => ledger.write_failed = error,
         }
         ledger
     }
@@ -191,13 +192,7 @@ impl CompletionLedger {
         let res_set: HashSet<String> = self.resolved_incidents.iter().cloned().collect();
         self.pending_notes
             .retain(|k, _| !res_set.contains(k) && !self.retired_notes.contains_key(k));
-        while self.pending_notes.len() > MAX_PENDING_NOTES {
-            if let Some(oldest) = self.pending_notes.keys().next().cloned() {
-                self.pending_notes.remove(&oldest);
-            } else {
-                break;
-            }
-        }
+        self.pending_overflow |= self.pending_notes.len() > MAX_PENDING_NOTES;
     }
 
     pub fn add_expired_marker(&mut self, run_id: &str, detail: &str) {
@@ -453,12 +448,22 @@ impl CompletionLedger {
         )]
     }
 
-    pub fn repair_legacy_obligations(&mut self) {
+    pub fn repair_legacy_obligations(&mut self) -> Result<(), String> {
         let mut dummy = Vec::new();
-        let results =
-            get_completion_state_entries(&self.state_dir, &self.project_key, "result", &mut dummy);
-        let actives =
-            get_completion_state_entries(&self.state_dir, &self.project_key, "active", &mut dummy);
+        let results = get_completion_state_entries_for_project(
+            &self.state_dir,
+            &self.project_key,
+            "result",
+            Some(&self.cwd),
+            &mut dummy,
+        );
+        let actives = get_completion_state_entries_for_project(
+            &self.state_dir,
+            &self.project_key,
+            "active",
+            Some(&self.cwd),
+            &mut dummy,
+        );
         let snap = load_process_snapshot_cached();
         let keys: Vec<String> = self.pending_notes.keys().cloned().collect();
         for key in keys {
@@ -502,7 +507,7 @@ impl CompletionLedger {
                 {
                     continue;
                 }
-                let _ = self.backup_completion_ledger();
+                self.backup_completion_ledger()?;
                 let base = entry.get("baseline").and_then(Value::as_i64).unwrap_or(-1);
                 self.pending_notes.insert(
                     key,
@@ -537,7 +542,7 @@ impl CompletionLedger {
             if cause.is_empty() && !(ordinary && val_str(&entry, "reason").trim().is_empty()) {
                 continue;
             }
-            let backup = self.backup_completion_ledger().unwrap_or_default();
+            let backup = self.backup_completion_ledger()?;
             if ordinary {
                 self.retired_notes.insert(
                     key.clone(),
@@ -565,6 +570,7 @@ impl CompletionLedger {
                 break;
             }
         }
+        Ok(())
     }
 }
 

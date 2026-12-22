@@ -12,6 +12,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -65,7 +66,7 @@ fn findings_for(
 #[test]
 fn speckit_check_covers_session_states_feature_pointer_and_stop_findings() {
     const CHILD: &str = "NHM_W2_SPECKIT_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -304,3 +305,6 @@ fn install_location_recognizers_cover_all_package_manager_and_launcher_families(
     assert!(!findings_for("sudo cargo install fd-find", root).is_empty());
     assert!(!findings_for("call npm install -g pnpm", root).is_empty());
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

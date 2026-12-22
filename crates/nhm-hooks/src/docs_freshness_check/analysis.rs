@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -13,10 +14,11 @@ use nhm_protocol::ci_provenance::read_ci_provenance;
 use nhm_protocol::client::HookInput;
 use regex::Regex;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::git_ro::{
-    ChangedEntry, GitDirs, diff_commit_vs_worktree, git_blob_sha1, has_real_content_change,
-    list_index_entries, oid_hex, rev_parse_head,
+    ChangedEntry, GitDirs, diff_commit_vs_worktree, has_real_content_change, list_index_entries,
+    rev_parse_head,
 };
 use super::manifests::{get_bool_config, get_int_config, test_git_tag_creation};
 
@@ -315,15 +317,45 @@ pub(super) fn get_impact_fingerprint(
             .repo_root
             .join(f.replace('/', std::path::MAIN_SEPARATOR_STR));
         let blob_hash = if full.is_file() {
-            fs::read(&full)
-                .map(|b| oid_hex(&git_blob_sha1(&b)))
-                .unwrap_or_else(|_| "unreadable".to_owned())
+            worktree_hash(&full).unwrap_or_else(|| "unreadable".to_owned())
         } else {
             "deleted".to_owned()
         };
         parts.push(format!("{f}:{blob_hash}"));
     }
     short_hash(&format!("{starting_head}|{}", parts.join(",")))
+}
+
+fn worktree_hash(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let before = file.metadata().ok()?;
+    const LIMIT: u64 = 256 * 1024 * 1024;
+    if before.len() > LIMIT {
+        return None;
+    }
+    let mut reader = (&mut file).take(LIMIT + 1);
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        if size > LIMIT {
+            return None;
+        }
+        hash.update(&buf[..n]);
+    }
+    let after = file.metadata().ok()?;
+    if size != before.len()
+        || after.len() != before.len()
+        || after.modified().ok()? != before.modified().ok()?
+    {
+        return None;
+    }
+    Some(hex::encode(hash.finalize()))
 }
 
 pub(super) fn get_review_request_lines(

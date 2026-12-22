@@ -1,6 +1,6 @@
 //! Guided custom-hook descriptor creation and sync-group profile management.
 
-use crate::ci_tools::validate_sync_config_file;
+use crate::ci_tools::{validate_sync_config_file, validate_sync_config_value};
 use crate::path_canonical::{resolve_real_directory_path, trim_trailing_dir_sep};
 use crate::wizard::presentation::{
     PhaseColor, format_question_prompt, read_answer, read_yes_no, write_error_line, write_field,
@@ -8,7 +8,7 @@ use crate::wizard::presentation::{
 };
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
@@ -145,10 +145,6 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
                     continue;
                 };
                 let custom_dir = tool_root.join("state").join("custom-hooks");
-                if let Err(e) = fs::create_dir_all(&custom_dir) {
-                    write_error_line(&format!("Failed creating custom-hooks dir: {e}"));
-                    return Ok(None);
-                }
                 let manifest_path = custom_dir.join(format!("{slug}.json"));
                 let doc = json!({
                     "schema": 1,
@@ -160,12 +156,13 @@ pub fn run_create_custom_hook<R: BufRead, W: Write>(
                 });
                 match serde_json::to_string_pretty(&doc) {
                     Ok(s) => {
-                        if let Err(e) = fs::OpenOptions::new()
-                            .create_new(true)
-                            .write(true)
-                            .open(&manifest_path)
-                            .and_then(|mut f| f.write_all(s.as_bytes()))
-                        {
+                        let saved = (|| -> Result<(), String> {
+                            crate::custom_hooks::CustomHook::parse(&slug, s.as_bytes())?;
+                            fs::create_dir_all(&custom_dir).map_err(|e| e.to_string())?;
+                            publish_new(&manifest_path, s.as_bytes())?;
+                            Ok(())
+                        })();
+                        if let Err(e) = saved {
                             write_error_line(&format!("Could not save custom hook manifest: {e}"));
                         } else {
                             write_ok_line(&format!(
@@ -188,9 +185,64 @@ pub fn ensure_sync_config_seeded(tool_root: &Path, config_path: &Path) {
         return;
     }
     let example = tool_root.join("sync-hooks.example.json");
-    if example.is_file() {
-        let _ = fs::copy(example, config_path);
+    let seed = (|| -> Result<(), String> {
+        let bytes = read_config_bytes(&example)?;
+        parse_config(&bytes)?;
+        match publish_new(config_path, &bytes) {
+            Ok(()) => Ok(()),
+            Err(_) if config_path.is_file() => Ok(()),
+            Err(e) => Err(e),
+        }
+    })();
+    if let Err(e) = seed {
+        write_note_line(&format!("Could not seed sync configuration: {e}"));
     }
+}
+
+fn publish_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("Missing parent directory")?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    staged.write_all(bytes).map_err(|e| e.to_string())?;
+    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    staged.persist_noclobber(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn read_config_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("Sync configuration exceeds 4 MiB".into());
+    }
+    Ok(bytes)
+}
+
+fn parse_config(bytes: &[u8]) -> Result<Value, String> {
+    let doc = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+        .map_err(|e| e.to_string())?;
+    let valid = validate_sync_config_value(&doc);
+    if !valid.ok {
+        return Err(valid.reason);
+    }
+    Ok(doc)
+}
+
+pub(super) fn wizard_fingerprint(profile: &Value) -> String {
+    let mut data = profile.clone();
+    if let Some(fields) = data.as_object_mut() {
+        fields.remove("numeraWizardFingerprint");
+    }
+    nhm_core::hash::sha256_hex(data.to_string().as_bytes())
+}
+
+pub(super) fn wizard_owned(profile: &Value) -> bool {
+    profile
+        .get("numeraWizardFingerprint")
+        .and_then(Value::as_str)
+        .is_some_and(|fingerprint| fingerprint == wizard_fingerprint(profile))
 }
 
 pub fn show_configured_profiles(config_path: &Path) {
@@ -244,6 +296,32 @@ pub fn run_reset_sync_groups<R: BufRead, W: Write>(
         write_note_line("No sync-hooks.json exists to reset.");
         return Ok(());
     }
+    let original = match read_config_bytes(config_path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            write_error_line(&e);
+            return Ok(());
+        }
+    };
+    let mut doc = match parse_config(&original) {
+        Ok(doc) => doc,
+        Err(e) => {
+            write_error_line(&e);
+            return Ok(());
+        }
+    };
+    let Some(profiles) = doc.get_mut("profiles").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for profile in profiles.iter().filter(|p| wizard_owned(p)) {
+        write_field("Remove profile", profile["id"].as_str().unwrap_or_default());
+    }
+    let count = profiles.len();
+    profiles.retain(|p| !wizard_owned(p));
+    if profiles.len() == count {
+        write_note_line("No verified wizard-created profiles found.");
+        return Ok(());
+    }
     if !read_yes_no(
         reader,
         writer,
@@ -253,10 +331,33 @@ pub fn run_reset_sync_groups<R: BufRead, W: Write>(
         write_note_line("Reset canceled.");
         return Ok(());
     }
-    let reset_doc = json!({ "profiles": [] });
-    let text = serde_json::to_string_pretty(&reset_doc).unwrap_or_else(|_| "{}".to_owned());
-    match fs::write(config_path, text) {
-        Ok(()) => write_ok_line("Sync groups cleared."),
+    let result = (|| -> Result<(), String> {
+        let lock = nhm_core::json_io::acquire_file_lock(config_path, 5000)?;
+        if read_config_bytes(config_path)? != original {
+            return Err("Configuration changed during confirmation; retry".into());
+        }
+        let backup = config_path.with_file_name(format!(
+            "{}.backup-{}-{}",
+            config_path
+                .file_name()
+                .ok_or("Missing config filename")?
+                .to_string_lossy(),
+            nhm_core::clock::Utc::now().format("%Y%m%d-%H%M%S%.9f"),
+            std::process::id()
+        ));
+        publish_new(&backup, &original)?;
+        if read_config_bytes(&backup)? != original {
+            return Err("Backup verification failed".into());
+        }
+        let validated = validate_sync_config_value(&doc);
+        if !validated.ok {
+            return Err(validated.reason);
+        }
+        lock.write_json_atomic(doc)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => write_ok_line("Verified wizard-created sync groups cleared."),
         Err(e) => write_error_line(&format!("Failed writing {}: {e}", config_path.display())),
     }
     Ok(())
@@ -267,6 +368,27 @@ pub fn run_validate_config_flow(config_path: &Path) {
     match validate_sync_config_file(config_path) {
         Ok(msg) => write_ok_line(&msg),
         Err(err) => write_error_line(&err),
+    }
+}
+
+pub(super) fn show_reset_preview(config_path: &Path) {
+    match read_config_bytes(config_path).and_then(|bytes| parse_config(&bytes)) {
+        Ok(doc) => {
+            let mut count = 0;
+            if let Some(profiles) = doc["profiles"].as_array() {
+                for profile in profiles.iter().filter(|p| wizard_owned(p)) {
+                    write_field(
+                        "Would remove profile",
+                        profile["id"].as_str().unwrap_or_default(),
+                    );
+                    count += 1;
+                }
+            }
+            write_note_line(&format!(
+                "Dry run: {count} verified wizard-created profile(s)."
+            ));
+        }
+        Err(e) => write_note_line(&format!("Dry run: sync configuration unavailable ({e}).")),
     }
 }
 
@@ -336,5 +458,38 @@ pub(super) fn prompt_project_roots_from<R: BufRead, W: Write>(
         }
         write_ok_line(&format!("+ {real}"));
         roots.push(real);
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    #[test]
+    fn reset_preserves_manual_edited_and_unmarked_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("sync-hooks.json");
+        let mut owned = json!({"id":"owned", "name":"Managed", "routes":[]});
+        owned["numeraWizardFingerprint"] = json!(wizard_fingerprint(&owned));
+        let mut edited = owned.clone();
+        edited["id"] = json!("edited");
+        let manual = json!({"id":"sync-group-manual", "name":"Manual", "routes":[]});
+        let doc = json!({"profiles":[manual,owned,edited], "metadata":{"retain":true}});
+        let original = doc.to_string();
+        fs::write(&cfg, &original).unwrap();
+        run_reset_sync_groups(&mut std::io::Cursor::new("n\n"), &mut Vec::new(), &cfg).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), original);
+        run_reset_sync_groups(&mut std::io::Cursor::new("y\n"), &mut Vec::new(), &cfg).unwrap();
+        let actual: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            actual,
+            json!({"profiles":[manual,edited], "metadata":{"retain":true}})
+        );
+        let backup = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().contains("backup-"))
+            .unwrap();
+        assert_eq!(fs::read_to_string(backup.path()).unwrap(), original);
     }
 }

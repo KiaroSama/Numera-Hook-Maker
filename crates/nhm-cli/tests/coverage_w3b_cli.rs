@@ -107,6 +107,20 @@ fn cli_covers_help_version_status_validate_cost_bridge_hook_fleet_and_errors() {
     assert!(br_bad.status.success());
     assert_eq!(String::from_utf8_lossy(&br_bad.stdout).trim(), "{}");
 
+    for args in [&["hook", "Rules-Check"][..], &["bridge", "opencode"]] {
+        for invalid in [
+            "{private-sentinel",
+            "[]",
+            r#"{"cwd":"private-sentinel","CWD":2}"#,
+        ] {
+            let bad = run(args, Some(invalid));
+            assert!(!bad.status.success());
+            assert!(bad.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&bad.stderr).contains("private-sentinel"));
+        }
+    }
+    let bom = run(&["bridge", "opencode"], Some("\u{feff}{}"));
+    assert!(bom.status.success());
     let hook_in = json!({
         "hook_event_name": "SessionStart",
         "cwd": proj.to_string_lossy(),

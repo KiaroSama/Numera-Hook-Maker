@@ -4,9 +4,7 @@ use super::native_git::{
 };
 use crate::path_canonical::{path_has_reparse_component, paths_equal_platform};
 use crate::registry::model::{InstallRecord, InstallRegistry, RegistryRecord};
-use crate::registry::storage::{
-    read_install_registry_state, record_path, with_install_registry_lock,
-};
+use crate::registry::storage::{read_install_registry_state, with_install_registry_lock};
 use nhm_core::json_io::{acquire_file_lock, write_json_file_atomic};
 use std::fs;
 use std::io::Write;
@@ -76,6 +74,7 @@ pub(crate) fn update(
     let _guard = (!preview)
         .then(|| acquire_file_lock(&wrapper, 2000))
         .transpose()?;
+    super::native_git::preserved_hook_state(&wrapper, native)?;
     let old = fs::read_to_string(&wrapper).map_err(|e| e.to_string())?;
     let expected = build_stage_wrapper(&owner.source_script, &native.expected_stages);
     if !compare_pre_push_wrapper_body(&expected, &old) {
@@ -93,7 +92,8 @@ pub(crate) fn update(
         })
         .collect();
     let new = build_stage_wrapper(&owner.source_script, &native.expected_stages);
-    let path = record_path(tool, &owner.id)?;
+    let path = crate::registry::storage::find_record_file(tool, &owner.id)?
+        .ok_or("Missing managed owner file.")?;
     if !path.is_file() || path_has_reparse_component(&path) {
         return Err("Missing managed owner file.".into());
     }

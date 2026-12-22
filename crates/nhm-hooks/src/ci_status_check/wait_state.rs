@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::acquire_file_lock;
 use nhm_core::process_tree::test_process_gone;
@@ -49,15 +49,15 @@ pub enum WaitAction<'a> {
     },
     Claim {
         owner_pid: i64,
-        owner_started: DateTime<Utc>,
+        owner_started: Utc,
     },
     Heartbeat {
         owner_pid: i64,
-        owner_started: DateTime<Utc>,
+        owner_started: Utc,
     },
     Close {
         owner_pid: i64,
-        owner_started: Option<DateTime<Utc>>,
+        owner_started: Option<Utc>,
         outcome: &'a str,
     },
 }
@@ -148,7 +148,7 @@ pub fn update_ci_wait_receipt(path: &Path, sha: &str, action: WaitAction<'_>) ->
             schema: 1,
             sha: sha.to_owned(),
             first_utc: now_utc.to_rfc3339(),
-            deadline_utc: (now_utc + Duration::minutes(30)).to_rfc3339(),
+            deadline_utc: (now_utc + Duration::from_mins(30)).to_rfc3339(),
             outcome: "pending".to_owned(),
             owner_pid: 0,
             owner_started_utc: String::new(),
@@ -164,7 +164,7 @@ pub fn update_ci_wait_receipt(path: &Path, sha: &str, action: WaitAction<'_>) ->
     let Some(due) = convert_to_ci_utc_time(&receipt.deadline_utc) else {
         return fail;
     };
-    if due != first + Duration::minutes(30) {
+    if due != first + Duration::from_mins(30) {
         return fail;
     }
 
@@ -176,7 +176,7 @@ pub fn update_ci_wait_receipt(path: &Path, sha: &str, action: WaitAction<'_>) ->
             terminal = "deadline".to_owned();
         } else if receipt.owner_pid > 0 {
             let hb = convert_to_ci_utc_time(&receipt.heartbeat_utc);
-            if hb.is_none_or(|t| t + Duration::seconds(120) <= now_utc)
+            if hb.is_none_or(|t| t + Duration::from_secs(120) <= now_utc)
                 || !test_ci_wait_owner(&receipt)
             {
                 terminal = "owner-lost".to_owned();
@@ -511,6 +511,25 @@ pub struct PendingWatchTarget<'a> {
     pub client: Option<ClientId>,
 }
 
+fn pending_watch_reason(input: &HookInput, target: &PendingWatchTarget<'_>) -> String {
+    let binding = input
+        .extra
+        .get("nhm_ci_record_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| id.len() == 10 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .zip(target.client)
+        .map(|(id, client)| format!(" --record-id {id} --client {}", client.as_str()))
+        .unwrap_or_default();
+    let invoke = if cfg!(windows) { "& " } else { "" };
+    let program = crate::cross_project_sync::route_state::convert_to_sync_command_argument(
+        "Numera Hook Maker",
+    );
+    format!(
+        "From this repo, attach one silent background watcher: {invoke}{program} hook Ci-Status-Check --wait-for-ci --expected-sha {}{binding}. Wait silently (jq and gh --jq); no dispatch or partial fixes.",
+        target.sha
+    )
+}
+
 pub fn build_pending_watch_block(
     input: &HookInput,
     ctx: &mut CiRuntimeCtx,
@@ -518,7 +537,7 @@ pub fn build_pending_watch_block(
 ) -> HookOutput {
     let can_continue = target.event_name == "Stop"
         && matches!(target.client, Some(ClientId::Claude | ClientId::Codex))
-        && resolve_hook_finding_kind("Ci-Status-Check", "required-workflow", target.config)
+        && resolve_hook_finding_kind("Ci-Status-Check", "ci-status", target.config)
             == HookResultKind::Block;
     let claim = update_ci_wait_receipt(
         target.wait_path,
@@ -543,10 +562,7 @@ pub fn build_pending_watch_block(
         } else if target.event_name == "Stop"
             && matches!(target.client, Some(ClientId::Claude | ClientId::Codex))
         {
-            let reason = format!(
-                "From this repo, attach one silent background watcher: \"Numera Hook Maker\" hook Ci-Status-Check --wait-for-ci --expected-sha {}. Wait silently (jq and gh --jq); no dispatch or partial fixes.",
-                target.sha
-            );
+            let reason = pending_watch_reason(input, target);
             let fp = short_hash(&format!("{}|watch-pending", target.sha));
             return stop_block_output(
                 input,
@@ -554,13 +570,40 @@ pub fn build_pending_watch_block(
                     hook_name: "Ci-Status-Check",
                     event_name: target.event_name,
                     finding_fingerprint: &fp,
-                    condition: "required-workflow",
+                    condition: "ci-status",
                 },
                 reason,
                 target.config,
                 target.client,
             );
         }
+    }
+    if !can_continue
+        && claim.ok
+        && claim
+            .receipt
+            .is_some_and(|receipt| receipt.outcome == "pending" && receipt.owner_pid == 0)
+    {
+        let fingerprint = short_hash(&format!("{}|watch-pending", target.sha));
+        let identity = nhm_protocol::delivery::get_delivery_identity(&input.to_value());
+        let path = target.wait_path.with_extension("notice.claims.json");
+        if nhm_protocol::delivery::invoke_delivery_claim(&path, &identity, &fingerprint, -1, false)
+            .is_ok_and(|claim| claim.ok && !claim.admitted)
+        {
+            return silent_output(target.event_name, target.client);
+        }
+        return stop_block_output(
+            input,
+            StopTarget {
+                hook_name: "Ci-Status-Check",
+                event_name: target.event_name,
+                finding_fingerprint: &short_hash(&format!("{}|watch-pending", target.sha)),
+                condition: "ci-status",
+            },
+            pending_watch_reason(input, target),
+            target.config,
+            target.client,
+        );
     }
     silent_output(target.event_name, target.client)
 }

@@ -1,7 +1,7 @@
 //! Structured install/uninstall component outcomes and overall verdict calculation.
 
 use crate::capability::client_ids;
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -73,7 +73,7 @@ impl ResultAccumulator {
             status,
             reason: reason_code.to_owned(),
             message: message.to_owned(),
-            at_utc: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            at_utc: Utc::now().utc_nanos(),
         };
         if let Some(slot) = self.entries.iter_mut().find(|e| e.component == component) {
             *slot = entry;
@@ -144,7 +144,7 @@ impl ResultAccumulator {
             "schema": 1,
             "overall": overall.as_str(),
             "components": self.entries,
-            "atUtc": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            "atUtc": Utc::now().utc_nanos(),
         });
         if let Some((id, dry_run)) = removal {
             doc["recordId"] = json!(id);

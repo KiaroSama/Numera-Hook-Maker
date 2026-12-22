@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_git_hub_repository;
 use nhm_core::hash::short_hash;
 use nhm_core::manual_workflow::{get_manual_workflow_state, get_workflow_top_triggers};
@@ -365,8 +365,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             let mut lines = raw.lines();
             if let (Some(prev_fp), Some(prev_ts)) = (lines.next(), lines.next())
                 && prev_fp.trim() == fp
-                && let Ok(dt) = DateTime::parse_from_rfc3339(prev_ts.trim())
-                && (Utc::now() - dt.with_timezone(&Utc)).num_minutes() < cooldown_minutes
+                && let Ok(dt) = Utc::parse_from_rfc3339(prev_ts.trim())
+                && (Utc::now() - dt).as_mins() < cooldown_minutes
             {
                 return exit_with_badge(&badge_note);
             }

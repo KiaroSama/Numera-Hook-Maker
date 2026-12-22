@@ -84,6 +84,7 @@ fn write_shim(bin: &Path, name: &str, sh_body: &str, cmd_body: &str) -> PathBuf 
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path, extra_bin: Option<&Path>) {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("LOCALAPPDATA", root.join("localdata"))
         .env("XDG_DATA_HOME", root.join("xdgdata"))
@@ -111,7 +112,7 @@ fn run_isolated(test_name: &str, sentinel: &str, root: &Path, extra_bin: Option<
 #[test]
 fn github_baseline_execute_reports_workflow_dependabot_and_about_gaps_then_dedupes() {
     const CHILD: &str = "NHM_COV_GH_BASELINE";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let empty = s.join("empty");
         fs::create_dir_all(&empty).unwrap();
@@ -230,7 +231,7 @@ fn github_baseline_execute_reports_workflow_dependabot_and_about_gaps_then_dedup
 #[test]
 fn dependabot_check_execute_reports_prs_limits_and_clears_cache_when_empty() {
     const CHILD: &str = "NHM_COV_DEPENDABOT";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         write(
             s,
@@ -271,7 +272,7 @@ fn dependabot_check_execute_reports_prs_limits_and_clears_cache_when_empty() {
                 "author": {"login": "dependabot[bot]"},
                 "headRefName": "dep/12",
                 "baseRefName": "main",
-                "headRefOid": "1234567890abcdef",
+                "headRefOid": "1234567890abcdef1234567890abcdef12345678",
                 "isDraft": true,
                 "mergeStateStatus": "DIRTY",
                 "labels": [{"name": "security"}],
@@ -283,7 +284,7 @@ fn dependabot_check_execute_reports_prs_limits_and_clears_cache_when_empty() {
                 "author": {"login": "app/dependabot"},
                 "headRefName": "dep/15",
                 "baseRefName": "main",
-                "headRefOid": "abc",
+                "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "isDraft": false,
                 "mergeStateStatus": "BEHIND",
                 "labels": [],
@@ -295,7 +296,7 @@ fn dependabot_check_execute_reports_prs_limits_and_clears_cache_when_empty() {
                 "author": {"login": "dependabot"},
                 "headRefName": "dep/20",
                 "baseRefName": "main",
-                "headRefOid": "deadbeef01",
+                "headRefOid": "deadbeef01deadbeef01deadbeef01deadbeef01",
                 "isDraft": false,
                 "mergeStateStatus": "CLEAN",
                 "labels": [],
@@ -392,7 +393,7 @@ fn dependabot_check_execute_reports_prs_limits_and_clears_cache_when_empty() {
 #[test]
 fn dependency_version_check_execute_scans_ecosystems_pins_docker_and_stop_reminder() {
     const CHILD: &str = "NHM_COV_DEPVER";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let empty = s.join("empty");
         fs::create_dir_all(&empty).unwrap();
@@ -570,7 +571,7 @@ fn dependency_version_check_execute_scans_ecosystems_pins_docker_and_stop_remind
 #[test]
 fn docs_freshness_execute_and_acknowledge_cover_baseline_push_deny_and_stop() {
     const CHILD: &str = "NHM_COV_DOCS_FRESH";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let repo = s.join("repo");
         init_github_repo(&repo, "owner/demo");
@@ -703,3 +704,6 @@ fn docs_freshness_execute_and_acknowledge_cover_baseline_push_deny_and_stop() {
         None,
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

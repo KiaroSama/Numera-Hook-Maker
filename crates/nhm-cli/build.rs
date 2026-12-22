@@ -13,6 +13,9 @@ fn main() {
         res.set("InternalName", "numera-hook-maker");
         res.set("LegalCopyright", "KiaroSama");
         if let Err(err) = res.compile() {
+            if std::env::var("PROFILE").as_deref() == Ok("release") {
+                panic!("Could not compile release Windows resources: {err}");
+            }
             println!("cargo:warning=winresource skipped: {err}");
         }
     }

@@ -5,7 +5,6 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use nhm_core::hash::short_hash;
 use nhm_core::paths::normalize_path;
 use nhm_protocol::client::HookInput;
 use nhm_protocol::delivery::invoke_delivery_claim;
@@ -109,7 +108,7 @@ fn claim_policy_once(
     let dir = state_dir?;
     let seen = dir.join(format!(
         "{file_prefix}-{}.json",
-        short_hash(&root_path.to_ascii_lowercase())
+        nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(root_path)
     ));
     let identity = format!("{client_str}|{session}");
     match invoke_delivery_claim(&seen, &identity, version, -1, false) {

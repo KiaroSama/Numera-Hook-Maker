@@ -5,8 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
-use nhm_core::hash::{sha256_hex, short_hash};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::json_io::field;
 use nhm_core::tokens::{program_name, split_command_segments};
 use regex::Regex;
@@ -31,8 +30,6 @@ static RE_LITERAL_ID: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._-]+$").ok());
 static RE_ASSIGN_STRIP_QUOTE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r#"^([^=]+=)["']?(.*?)["']?$"#).ok());
-static RE_SHELL_SAFE_VAL: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_./:-]").ok());
 
 /// Recognized test command metadata prior to wrapping in the guarded runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,25 +98,12 @@ fn subcommand_test_list(program: &str) -> Option<&'static [&'static str]> {
 
 /// Computes the canonical 32-char lowercase SHA-256 prefix over NUL-joined `[lower_exe, ...args]`.
 pub fn get_command_fingerprint(executable_path: &str, argument_list: &[String]) -> String {
-    let mut joined = dotnet_to_lower_invariant(executable_path);
-    for arg in argument_list {
-        joined.push('\0');
-        joined.push_str(arg);
-    }
-    sha256_hex(joined.as_bytes()).chars().take(32).collect()
+    nhm_core::guarded_identity::command_fingerprint(executable_path, argument_list)
 }
 
 /// Converts a `runId` into a filename-safe alphanumeric suffix (`Get-SafeRunId`).
 pub fn get_safe_run_id(run_id: &str) -> String {
-    let safe: String = dotnet_to_lower_invariant(run_id)
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        .collect();
-    if safe.is_empty() {
-        short_hash(run_id)
-    } else {
-        safe
-    }
+    nhm_core::guarded_identity::safe_run_id(run_id)
 }
 
 /// Returns `true` when `value` is a literal identity token (`^[A-Za-z0-9._-]+$`).
@@ -127,8 +111,8 @@ pub fn test_literal_identity_token(value: &str) -> bool {
     !value.trim().is_empty() && RE_LITERAL_ID.as_ref().is_some_and(|re| re.is_match(value))
 }
 
-/// Parses an ISO-8601 / round-trip timestamp value into `DateTime<Utc>`.
-pub fn convert_to_utc_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
+/// Parses an ISO-8601 / round-trip timestamp value into `Utc`.
+pub fn convert_to_utc_date(value: Option<&Value>) -> Option<Utc> {
     let text = match value? {
         Value::String(s) => s.trim().to_owned(),
         _ => return None,
@@ -136,8 +120,8 @@ pub fn convert_to_utc_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
     if text.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(&text) {
-        return Some(dt.with_timezone(&Utc));
+    if let Ok(dt) = Utc::parse_from_rfc3339(&text) {
+        return Some(dt);
     }
     for fmt in [
         "%Y-%m-%dT%H:%M:%S%.f",
@@ -145,8 +129,8 @@ pub fn convert_to_utc_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
         "%Y-%m-%d %H:%M:%S%.f",
         "%Y-%m-%d %H:%M:%S",
     ] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(&text, fmt) {
-            return Some(naive.and_utc());
+        if let Ok(naive) = Utc::parse_legacy(&text, fmt) {
+            return Some(naive);
         }
     }
     None
@@ -201,14 +185,14 @@ pub fn test_result_matches_observed(
         return false;
     }
     if let Some(obs_dt) = o_observed
-        && r_start < obs_dt - Duration::seconds(2)
+        && r_start < obs_dt - Duration::from_secs(2)
     {
         return false;
     }
-    if r_end < r_start - Duration::seconds(2) {
+    if r_end < r_start - Duration::from_secs(2) {
         return false;
     }
-    if o_controlled && !r_run.eq_ignore_ascii_case(&o_run) {
+    if o_controlled && r_run != o_run {
         return false;
     }
     true
@@ -447,82 +431,104 @@ pub struct GuardedInvocationArgs<'a> {
 
 /// Formats the exact guarded replacement invocation command line.
 pub fn new_guarded_invocation(args: &GuardedInvocationArgs<'_>) -> String {
+    let quote = crate::cross_project_sync::route_state::convert_to_sync_command_argument;
     let json = serde_json::to_string(args.arguments).unwrap_or_else(|_| "[]".to_owned());
-    let quoted_json = format!("'{}'", json.replace('\'', "''"));
-
     let mut prefix = String::new();
     for word in args.assignment_prefix {
-        if let Some((name, raw_val)) = word.split_once('=') {
-            let needs_quote = RE_SHELL_SAFE_VAL
-                .as_ref()
-                .is_some_and(|re| re.is_match(raw_val));
-            let val = if needs_quote {
-                format!("'{}'", raw_val.replace('\'', "'\\''"))
+        if let Some((name, value)) = word.split_once('=')
+            && !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !name.as_bytes()[0].is_ascii_digit()
+        {
+            if cfg!(windows) {
+                prefix.push_str(&format!("$env:{name} = {}; ", quote(value)));
             } else {
-                raw_val.to_owned()
-            };
-            prefix.push_str(name);
-            prefix.push('=');
-            prefix.push_str(&val);
-            prefix.push(' ');
+                prefix.push_str(&format!("{name}={} ", quote(value)));
+            }
         }
     }
-
-    let mut parts: Vec<String> = Vec::new();
-    match args.runner {
-        GuardedRunner::Binary(bin_path) => {
-            parts.push(format!("{prefix}\"{bin_path}\" run-tests-guarded"));
-            parts.push(format!("--file-path \"{}\"", args.file_path));
-            parts.push(format!("--arguments-json {quoted_json}"));
-            parts.push(format!("--timeout-seconds {}", args.wall_seconds));
-            parts.push(format!("--idle-timeout-seconds {}", args.idle_seconds));
-            parts.push(format!("--heartbeat-seconds {}", args.heartbeat_seconds));
-            if args.max_memory_mb > 0 {
-                parts.push(format!("--max-memory-mb {}", args.max_memory_mb));
-            }
-            if args.max_workers > 0 {
-                parts.push(format!("--max-workers {}", args.max_workers));
-            }
-            if !args.run_id.trim().is_empty() {
-                parts.push(format!("--run-id {}", args.run_id));
-            }
-            if !args.project_fingerprint.trim().is_empty() {
-                parts.push(format!(
-                    "--project-fingerprint {}",
-                    args.project_fingerprint
-                ));
-            }
-            parts.push(format!("--result-path \"{}\"", args.result_path));
-        }
-        GuardedRunner::Script(_) | GuardedRunner::Missing => {
-            let rp = match args.runner {
-                GuardedRunner::Script(p) => p.as_str(),
-                _ => "",
-            };
-            parts.push(format!("{prefix}pwsh -NoLogo -NoProfile -File \"{rp}\""));
-            parts.push(format!("-FilePath \"{}\"", args.file_path));
-            parts.push(format!("-ArgumentsJson {quoted_json}"));
-            parts.push(format!("-TimeoutSeconds {}", args.wall_seconds));
-            parts.push(format!("-IdleTimeoutSeconds {}", args.idle_seconds));
-            parts.push(format!("-HeartbeatSeconds {}", args.heartbeat_seconds));
-            if args.max_memory_mb > 0 {
-                parts.push(format!("-MaxMemoryMB {}", args.max_memory_mb));
-            }
-            if args.max_workers > 0 {
-                parts.push(format!("-MaxWorkers {}", args.max_workers));
-            }
-            if !args.run_id.trim().is_empty() {
-                parts.push(format!("-RunId {}", args.run_id));
-            }
-            if !args.project_fingerprint.trim().is_empty() {
-                parts.push(format!("-ProjectFingerprint {}", args.project_fingerprint));
-            }
-            parts.push(format!("-ResultPath \"{}\"", args.result_path));
-        }
+    let binary = matches!(args.runner, GuardedRunner::Binary(_));
+    let (exe, mut arguments) = match args.runner {
+        GuardedRunner::Binary(path) => (path.as_str(), vec!["run-tests-guarded".to_owned()]),
+        GuardedRunner::Script(path) => (
+            "pwsh",
+            vec![
+                "-NoLogo".to_owned(),
+                "-NoProfile".to_owned(),
+                "-File".to_owned(),
+                path.clone(),
+            ],
+        ),
+        GuardedRunner::Missing => (
+            "pwsh",
+            vec![
+                "-NoLogo".to_owned(),
+                "-NoProfile".to_owned(),
+                "-File".to_owned(),
+                String::new(),
+            ],
+        ),
+    };
+    let mut add = |native: &str, script: &str, value: String| {
+        arguments.push(if binary { native } else { script }.to_owned());
+        arguments.push(value);
+    };
+    add("--file-path", "-FilePath", args.file_path.to_owned());
+    add("--arguments-json", "-ArgumentsJson", json);
+    add(
+        "--timeout-seconds",
+        "-TimeoutSeconds",
+        args.wall_seconds.to_string(),
+    );
+    add(
+        "--idle-timeout-seconds",
+        "-IdleTimeoutSeconds",
+        args.idle_seconds.to_string(),
+    );
+    add(
+        "--heartbeat-seconds",
+        "-HeartbeatSeconds",
+        args.heartbeat_seconds.to_string(),
+    );
+    if args.max_memory_mb > 0 {
+        add(
+            "--max-memory-mb",
+            "-MaxMemoryMB",
+            args.max_memory_mb.to_string(),
+        );
     }
-    parts.join(" ")
+    if args.max_workers > 0 {
+        add("--max-workers", "-MaxWorkers", args.max_workers.to_string());
+    }
+    if !args.run_id.trim().is_empty() {
+        add("--run-id", "-RunId", args.run_id.to_owned());
+    }
+    if !args.project_fingerprint.trim().is_empty() {
+        add(
+            "--project-fingerprint",
+            "-ProjectFingerprint",
+            args.project_fingerprint.to_owned(),
+        );
+    }
+    add("--result-path", "-ResultPath", args.result_path.to_owned());
+    let arguments = arguments
+        .iter()
+        .map(|arg| {
+            if !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            {
+                arg.clone()
+            } else {
+                quote(arg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let invoke = if cfg!(windows) { "& " } else { "" };
+    format!("{prefix}{invoke}{} {arguments}", quote(exe))
 }
-
 /// Checks that a candidate `Run-Tests-Guarded.ps1` is <= 1MB and carries the contract marker.
 pub fn test_guarded_runner_marker(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {

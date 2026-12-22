@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -59,7 +59,7 @@ fn circle_target_and_sengi_job_and_observation_states() {
         &json!({"labels": ["self-hosted"], "runner_group_name": "Default"})
     ));
 
-    let done = (Utc::now() - Duration::seconds(10)).to_rfc3339();
+    let done = (Utc::now() - Duration::from_secs(10)).to_rfc3339();
     assert_eq!(
         get_ci_circle_observation(&binding, &[], &[], SHA),
         CircleState::Pending

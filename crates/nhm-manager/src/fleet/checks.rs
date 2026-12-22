@@ -44,19 +44,26 @@ pub(super) fn selected(record: &InstallRecord, wanted: &str) -> bool {
         || record.scope == "project" && matches_project(&record.target_project_root, wanted)
 }
 pub(super) fn matches_project(project: &str, wanted: &str) -> bool {
-    let root = project.trim_end_matches(['/', '\\']);
     if wanted.trim().is_empty() {
         return true;
     }
-    if root.is_empty() {
-        return false;
-    }
-    let wanted = wanted.trim().trim_end_matches(['/', '\\']);
-    let matches = |s: &str| s.to_lowercase() == wanted.to_lowercase();
-    if matches(root) || root.rsplit(['/', '\\']).next().is_some_and(matches) {
+    let root = Path::new(project);
+    let wanted = Path::new(wanted.trim());
+    let matches = |s: &Path| {
+        if cfg!(windows) {
+            s.to_string_lossy().to_lowercase() == wanted.to_string_lossy().to_lowercase()
+        } else {
+            s == wanted
+        }
+    };
+    if matches(root)
+        || root
+            .file_name()
+            .is_some_and(|name| matches(Path::new(name)))
+    {
         return true;
     }
-    let full = Path::new(wanted);
+    let full = wanted;
     if !full.is_absolute() {
         return false;
     }
@@ -69,7 +76,7 @@ pub(super) fn matches_project(project: &str, wanted: &str) -> bool {
             _ => path.push(part),
         }
     }
-    path.to_string_lossy().to_lowercase() == root.to_lowercase()
+    crate::path_canonical::paths_equal_platform(&path.to_string_lossy(), &root.to_string_lossy())
 }
 
 fn contained_file(root: &Path, file: &Path) -> Option<PathBuf> {
@@ -355,5 +362,17 @@ mod tests {
         let mut c = Comparison::default();
         assert!(!c.check(&sub, tmp.path(), "Ci-Status-Check"));
         assert_eq!((c.files, c.different, c.missing, c.errors), (2, 2, 1, 0));
+    }
+}
+
+#[cfg(test)]
+mod tests_project_selector {
+    use super::*;
+    #[test]
+    fn regression_case_sensitive_selector() {
+        assert!(matches_project("root/Case", "Case"));
+        assert_eq!(matches_project("root/Case", "case"), cfg!(windows));
+        assert!(!matches_project("root/Case", "sibling"));
+        assert!(matches_project("root/Case", ""));
     }
 }

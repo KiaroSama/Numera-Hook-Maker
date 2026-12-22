@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_core::paths::find_git_project_root;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
@@ -29,13 +29,7 @@ use git_scan::{GitScanContext, run_git, scan_git_repository, scan_unused_secrets
 const HOOK_NAME: &str = "Secrets-Check";
 
 fn hookmaker_state_dir() -> Option<PathBuf> {
-    std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::data_local_dir)
-        .map(|b| b.join("HookMaker").join("state"))
+    nhm_core::paths::hookmaker_state_dir(dirs::data_local_dir)
 }
 
 // Project .env names are user data. Keep their original spelling.
@@ -341,8 +335,8 @@ pub fn evaluate_secrets(
             let mut lines = raw.lines();
             if let (Some(fp_line), Some(ts_line)) = (lines.next(), lines.next())
                 && fp_line.trim() == fingerprint
-                && let Ok(last) = DateTime::parse_from_rfc3339(ts_line.trim())
-                && (Utc::now() - last.with_timezone(&Utc)).num_minutes() < cooldown_minutes
+                && let Ok(last) = Utc::parse_from_rfc3339(ts_line.trim())
+                && (Utc::now() - last).as_mins() < cooldown_minutes
             {
                 return None;
             }

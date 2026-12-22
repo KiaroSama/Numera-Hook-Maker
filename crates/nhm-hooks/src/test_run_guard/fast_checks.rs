@@ -9,12 +9,17 @@ pub(super) fn is_targeted_cargo_test(options: &[String]) -> bool {
     while i < options.len() {
         let arg = options[i].as_str();
         if arg == "--" {
-            // Explicit test filter after `--` (excluding bare flags like `--nocapture`).
-            for after in &options[i + 1..] {
-                if !after.starts_with('-') && !after.trim().is_empty() {
-                    return !has_workspace;
-                }
-            }
+            has_target_scope |= has_named_filter(
+                &options[i + 1..],
+                &[
+                    "--test-threads",
+                    "--skip",
+                    "--format",
+                    "--color",
+                    "--shuffle-seed",
+                ],
+                |token| !token.trim().is_empty(),
+            );
             break;
         }
         if matches!(arg, "--workspace" | "--all") {
@@ -24,6 +29,22 @@ pub(super) fn is_targeted_cargo_test(options: &[String]) -> bool {
                 has_target_scope = true;
                 i += 1;
             }
+        } else if matches!(
+            arg,
+            "-j" | "--jobs"
+                | "--color"
+                | "--features"
+                | "-F"
+                | "--target"
+                | "--target-dir"
+                | "--manifest-path"
+                | "--profile"
+                | "--config"
+                | "--message-format"
+                | "-Z"
+                | "-C"
+        ) {
+            i += 1;
         } else if arg.starts_with("--package=")
             || arg.starts_with("--test=")
             || arg.starts_with("--bin=")
@@ -33,10 +54,71 @@ pub(super) fn is_targeted_cargo_test(options: &[String]) -> bool {
             || (!arg.starts_with('-') && !arg.trim().is_empty())
         {
             has_target_scope = true;
+        } else if arg.starts_with('-')
+            && !arg.contains('=')
+            && !matches!(
+                arg,
+                "--locked"
+                    | "--offline"
+                    | "--frozen"
+                    | "--release"
+                    | "--no-default-features"
+                    | "--all-features"
+                    | "--no-fail-fast"
+                    | "--quiet"
+                    | "-q"
+                    | "--verbose"
+                    | "-v"
+                    | "-vv"
+                    | "--no-run"
+            )
+        {
+            return false;
         }
         i += 1;
     }
     has_target_scope && !has_workspace
+}
+
+fn has_named_filter(
+    args: &[String],
+    options_with_values: &[&str],
+    is_filter: impl Fn(&str) -> bool,
+) -> bool {
+    let mut skip = false;
+    for arg in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if options_with_values.contains(&arg.as_str()) {
+            skip = true;
+            continue;
+        }
+        if !arg.starts_with('-') && is_filter(arg) {
+            return true;
+        }
+        if arg.starts_with('-')
+            && !arg.contains('=')
+            && !matches!(
+                arg.as_str(),
+                "--" | "-v"
+                    | "-q"
+                    | "-s"
+                    | "-x"
+                    | "--nocapture"
+                    | "--exact"
+                    | "--run"
+                    | "--runInBand"
+                    | "--list"
+                    | "--ignored"
+                    | "--include-ignored"
+            )
+        {
+            return false;
+        }
+    }
+    false
 }
 
 fn unwrap_fast_wrapper(program: &str, arguments: &[String]) -> Option<(String, Vec<String>)> {
@@ -116,17 +198,48 @@ pub(super) fn is_fast_targeted_non_rust_check(program: &str, arguments: &[String
                     .skip(1)
                     .any(|a| !a.starts_with('-') && a != "./...")
         }
-        "pytest" => args_lower.iter().any(|a| {
-            !a.starts_with('-')
-                && (a.contains(".py") || a.contains("::") || a.contains('/') || a.contains('\\'))
-        }),
-        "vitest" | "jest" => args_lower.iter().any(|a| {
-            !a.starts_with('-')
-                && (a.contains(".test.")
-                    || a.contains(".spec.")
-                    || a.contains('/')
-                    || a.contains('\\'))
-        }),
+        "pytest" => has_named_filter(
+            arguments,
+            &[
+                "-k",
+                "-m",
+                "-c",
+                "--rootdir",
+                "--confcutdir",
+                "--basetemp",
+                "--junitxml",
+                "--maxfail",
+                "-n",
+                "--tb",
+                "--capture",
+                "--log-file",
+            ],
+            |a| {
+                a.split("::")
+                    .next()
+                    .is_some_and(|file| file.ends_with(".py"))
+            },
+        ),
+        "vitest" | "jest" => has_named_filter(
+            arguments,
+            &[
+                "--config",
+                "-c",
+                "--root",
+                "--rootDir",
+                "--dir",
+                "--maxWorkers",
+                "--testNamePattern",
+                "-t",
+                "--reporter",
+            ],
+            |a| {
+                (a.contains(".test.") || a.contains(".spec."))
+                    && [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]
+                        .iter()
+                        .any(|ext| a.ends_with(ext))
+            },
+        ),
         _ => false,
     }
 }
@@ -187,6 +300,32 @@ mod tests {
 
     fn vec_s(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn selectors_are_not_option_values_or_broad_directories() {
+        assert!(!super::is_targeted_cargo_test(&vec_s(&["--jobs", "4"])));
+        assert!(!super::is_targeted_cargo_test(&vec_s(&[
+            "--manifest-path",
+            "src/Cargo.toml"
+        ])));
+        assert!(super::is_targeted_cargo_test(&vec_s(&["-p", "nhm-core"])));
+        assert!(!is_fast_targeted_non_rust_check(
+            "pytest",
+            &vec_s(&["-c", "tests/config.py"])
+        ));
+        assert!(!is_fast_targeted_non_rust_check(
+            "pytest",
+            &vec_s(&["tests/unit/"])
+        ));
+        assert!(is_fast_targeted_non_rust_check(
+            "pytest",
+            &vec_s(&["tests/test_small.py"])
+        ));
+        assert!(!is_fast_targeted_non_rust_check(
+            "jest",
+            &vec_s(&["--config", "scripts/test.spec.js"])
+        ));
     }
 
     #[test]

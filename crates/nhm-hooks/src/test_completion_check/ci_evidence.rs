@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::{RepositoryStateEvidence, get_git_hub_repository};
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::paths::normalize_path;
@@ -28,9 +28,22 @@ pub struct FailedRunVerdict {
     pub lines: Vec<String>,
 }
 
+pub(super) fn incident_command(key: &str, project_root: &str) -> String {
+    let quote = crate::cross_project_sync::route_state::convert_to_sync_command_argument;
+    let invoke = if cfg!(windows) { "& " } else { "" };
+    format!(
+        "{invoke}{} hook Test-Completion-Check --resolve-incident {} --recovery-run-id {} --project-root {} --reason {}",
+        quote("Numera Hook Maker"),
+        quote(key),
+        quote("<id>"),
+        quote(project_root),
+        quote("<>=80B verified repair>")
+    )
+}
+
 pub fn test_ci_cleared_failure(
     project_root: &str,
-    failure_ended_utc: Option<DateTime<Utc>>,
+    failure_ended_utc: Option<Utc>,
     state_dir: &Path,
 ) -> Result<String, String> {
     let Some(end) = failure_ended_utc else {
@@ -133,9 +146,7 @@ pub fn resolve_failed_run_verdict(
                 },
                 "Wait until ALL checks finish, collect every failure, fix all in one batch, then rerun SAME \"Numera Hook Maker\" run-tests-guarded overall=ok or clean-HEAD CI; no weaker assertions/exits, unresolved!=pass.".to_owned(),
                 format!("CI: {why}."),
-                format!(
-                    "SAME WHOLE argv green survives edits, three suites!=one. \"Numera Hook Maker\" hook Test-Completion-Check --resolve-incident {key} --recovery-run-id \"<id>\" --project-root \"{project_root}\" --reason \"<>=80B verified repair>\"."
-                ),
+                format!("SAME WHOLE argv green survives edits, three suites!=one. {}", incident_command(&key, project_root)),
             ],
         },
     }
@@ -150,6 +161,29 @@ pub fn get_failed_receipt_delivery_claim(
 ) -> Option<DeliveryClaimOutcome> {
     let input_val = input.to_value();
     let identity = get_delivery_identity(&input_val);
+    if identity.is_empty() {
+        return None;
+    }
+    let snapshot = get_failed_receipt_delivery_fingerprint(input, doc, path, evidence_paths)?;
+    let root = normalize_path(input.cwd.as_deref().unwrap_or(""));
+    let key = get_delivery_hash(&root.to_lowercase());
+    let reservation = state_dir.join(format!("FailedReceiptDelivery-{key}.json"));
+    invoke_delivery_claim(
+        &reservation,
+        &format!("{identity}|{snapshot}"),
+        &snapshot,
+        -1,
+        false,
+    )
+    .ok()
+}
+
+pub fn get_failed_receipt_delivery_fingerprint(
+    input: &HookInput,
+    doc: &Value,
+    path: &str,
+    evidence_paths: &[String],
+) -> Option<String> {
     let exit_code = doc
         .get("exitCode")
         .and_then(|v| {
@@ -162,14 +196,22 @@ pub fn get_failed_receipt_delivery_claim(
         .and_then(Value::as_array)
         .is_some_and(Vec::is_empty);
     let cwd = input.cwd.as_deref().unwrap_or("");
-    if identity.is_empty()
-        || doc.get("schema").and_then(Value::as_i64) != Some(2)
+    let same_path = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    if !matches!(doc.get("schema").and_then(Value::as_i64), Some(2 | 3))
         || val_str(doc, "overall") != "failed"
         || exit_code == 0
         || doc.get("terminated").and_then(Value::as_bool) != Some(false)
         || !leaks_empty
-        || !normalize_path(&val_str(doc, "workingDirectory"))
-            .eq_ignore_ascii_case(&normalize_path(cwd))
+        || !same_path(
+            &normalize_path(&val_str(doc, "workingDirectory")),
+            &normalize_path(cwd),
+        )
     {
         return None;
     }
@@ -178,16 +220,26 @@ pub fn get_failed_receipt_delivery_claim(
     let mut paths = Vec::new();
     for ep in evidence_paths {
         let norm = normalize_path(ep);
-        if unique.insert(norm.to_ascii_lowercase()) {
+        if unique.insert(if cfg!(windows) {
+            norm.to_ascii_lowercase()
+        } else {
+            norm.clone()
+        }) {
             paths.push(norm);
             if paths.len() > 1024 {
                 return None;
             }
         }
     }
-    paths.sort_by_key(|p| p.to_ascii_lowercase());
+    paths.sort_by_key(|p| {
+        if cfg!(windows) {
+            p.to_ascii_lowercase()
+        } else {
+            p.clone()
+        }
+    });
     let norm_path = normalize_path(path);
-    if paths.is_empty() || !paths.iter().any(|p| p.eq_ignore_ascii_case(&norm_path)) {
+    if paths.is_empty() || !paths.iter().any(|p| same_path(p, &norm_path)) {
         return None;
     }
 
@@ -212,27 +264,23 @@ pub fn get_failed_receipt_delivery_claim(
         if !parsed.is_object() {
             return None;
         }
-        if entry.eq_ignore_ascii_case(&norm_path)
+        if same_path(entry, &norm_path)
             && serde_json::to_string(&parsed).ok()? != serde_json::to_string(doc).ok()?
         {
             return None;
         }
         let hash = sha256_hex(&bytes);
-        pins.push(format!("{}|{}", norm_path.to_lowercase(), hash));
+        pins.push(format!(
+            "{}|{}",
+            if cfg!(windows) {
+                entry.to_lowercase()
+            } else {
+                entry.clone()
+            },
+            hash
+        ));
     }
-
-    let snapshot = get_delivery_hash(&pins.join("\n"));
-    let root = normalize_path(cwd);
-    let key = get_delivery_hash(&root.to_lowercase());
-    let reservation = state_dir.join(format!("FailedReceiptDelivery-{key}.json"));
-    invoke_delivery_claim(
-        &reservation,
-        &format!("{identity}|{snapshot}"),
-        &snapshot,
-        -1,
-        false,
-    )
-    .ok()
+    Some(get_delivery_hash(&pins.join("\n")))
 }
 
 pub fn get_observation_matching_field(
@@ -267,11 +315,11 @@ pub fn get_observation_matching_field(
         return "repositoryStateFingerprint:mismatch".to_owned();
     }
     if let Some(at) = convert_to_utc_time(obs.get("observedUtc"))
-        && started < at - Duration::seconds(2)
+        && started < at - Duration::from_secs(2)
     {
         return "startedUtc:beforeObservation".to_owned();
     }
-    if ended < started - Duration::seconds(2) {
+    if ended < started - Duration::from_secs(2) {
         return "endedUtc:beforeStart".to_owned();
     }
     if obs.get("runIdControlled").and_then(Value::as_bool) == Some(true)

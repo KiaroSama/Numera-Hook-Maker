@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -8,7 +8,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::api::{CiRuntimeCtx, json_str, match_github_url_slug, repo_identity_hash};
-use super::closure::get_docs_protected_projection;
+use super::closure::{ClosureCheck, get_docs_protected_projection, test_ci_reviewed_closure};
 use super::workload::get_ci_run_snapshot;
 
 static RE_DOT_SEG: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(^|/)\.\.?(/|$)").ok());
@@ -380,10 +380,89 @@ pub fn get_docs_only_carryover(
         return (None, default_reason);
     }
     let file_list: Vec<String> = files.into_iter().collect();
-    if let Some(sem_reason) = test_docs_have_semantic_consumers(ctx, project_root, sha, &file_list)
-    {
-        return (None, sem_reason);
-    }
+    let docs_policy_path = runtime_policy_path.with_file_name("_docs-policy.json");
+    let reviewed = if docs_policy_path.exists() {
+        if nhm_protocol::scope::is_reparse_or_symlink(&docs_policy_path)
+            || fs::metadata(&docs_policy_path)
+                .ok()
+                .is_none_or(|m| !m.is_file() || m.len() > 65_536)
+        {
+            return (None, "Invalid installed documentation review".to_owned());
+        }
+        let review = fs::read_to_string(&docs_policy_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let Some(review) = review else {
+            return (None, "Invalid installed documentation review".to_owned());
+        };
+        let documents = review
+            .get("documents")
+            .and_then(Value::as_array)
+            .map(|value| {
+                value
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if review.get("candidatePages").is_some() {
+            let Some(contracts) = review.get("documentContracts").and_then(Value::as_array) else {
+                return (None, "Missing reviewed documentation contracts".to_owned());
+            };
+            for contract in contracts {
+                let path = json_str(contract.get("path"));
+                let actual = super::closure::verified_document_version(
+                    ctx,
+                    project_root,
+                    sha,
+                    &path,
+                    contract,
+                );
+                if actual.as_deref() != contract.get("afterBlob").and_then(Value::as_str)
+                    || actual.is_none()
+                {
+                    return (
+                        None,
+                        "Final reviewed documentation blob mismatch".to_owned(),
+                    );
+                }
+            }
+        }
+        for commit in std::iter::once(sha).chain(candidates.iter().map(String::as_str)) {
+            let Some(readers) =
+                collect_reviewed_reader_candidates(ctx, project_root, commit, &documents)
+            else {
+                return (
+                    None,
+                    "UNKNOWN reviewed documentation reader evidence".to_owned(),
+                );
+            };
+            if !test_ci_reviewed_closure(
+                ctx,
+                &ClosureCheck {
+                    project_root,
+                    repo_slug,
+                    sha: commit,
+                    policy: &review,
+                    files: &file_list,
+                    candidates: &readers,
+                    branch,
+                    ancestor: "",
+                },
+            ) {
+                return (None, "Stale or unsupported documentation review".to_owned());
+            }
+        }
+        Some(review)
+    } else {
+        if let Some(sem_reason) =
+            test_docs_have_semantic_consumers(ctx, project_root, sha, &file_list)
+        {
+            return (None, sem_reason);
+        }
+        None
+    };
     if !test_no_required_status_checks(ctx, repo_slug, branch) {
         return (
             None,
@@ -392,7 +471,7 @@ pub fn get_docs_only_carryover(
     }
     for base in candidates {
         if ctx.remaining_seconds() < 1 {
-            break;
+            return (None, "CI ancestor inspection budget exhausted".to_owned());
         }
         if base.len() == 40
             && let Some(snap) = get_ci_run_snapshot(
@@ -406,6 +485,15 @@ pub fn get_docs_only_carryover(
             )
         {
             if snap.all_success {
+                if reviewed.as_ref().is_some_and(|review| {
+                    review
+                        .get("ancestor")
+                        .and_then(|a| a.get("sha"))
+                        .and_then(Value::as_str)
+                        != Some(base.as_str())
+                }) {
+                    return (None, "Reviewed ancestor mismatch".to_owned());
+                }
                 let (lok, lcode, tree_lines) = ctx.run_git(project_root, &["ls-tree", "-r", sha]);
                 let source = tree_lines.join("\n");
                 if !lok || lcode != 0 || source.len() > 1_048_576 {
@@ -428,9 +516,117 @@ pub fn get_docs_only_carryover(
             {
                 return (None, "UNKNOWN/non-success ancestor checks".to_owned());
             }
+        } else {
+            return (None, "UNKNOWN intervening ancestor evidence".to_owned());
         }
     }
     (None, "UNKNOWN/non-success ancestor checks".to_owned())
+}
+
+/// The installed review may discharge only the complete immutable reader set.
+pub(super) fn collect_reviewed_reader_candidates(
+    ctx: &mut CiRuntimeCtx,
+    root: &str,
+    sha: &str,
+    files: &[String],
+) -> Option<Vec<Value>> {
+    if files.is_empty() || files.len() > 16 {
+        return None;
+    }
+    let mut roles: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut literal = vec![
+        "grep".to_owned(),
+        "--threads=1".to_owned(),
+        "-I".to_owned(),
+        "-l".to_owned(),
+        "-i".to_owned(),
+        "-F".to_owned(),
+    ];
+    for file in files {
+        literal.extend([
+            "-e".into(),
+            file.clone(),
+            "-e".into(),
+            Path::new(file).file_name()?.to_str()?.to_owned(),
+        ]);
+    }
+    literal.extend([sha.into(), "--".into()]);
+    let refs: Vec<_> = literal.iter().map(String::as_str).collect();
+    let (_, code, matched) = ctx.run_git(root, &refs);
+    if !matches!(code, 0 | 1) {
+        return None;
+    }
+    let prefix = format!("{sha}:");
+    for m in matched {
+        let path = m.strip_prefix(&prefix)?;
+        if !files.iter().any(|file| file == path) && path != ".hookmaker-docs-policy.json" {
+            roles
+                .entry(path.to_owned())
+                .or_default()
+                .insert("literal-reference");
+        }
+    }
+    let (_, code, matched) = ctx.run_git(
+        root,
+        &[
+            "grep",
+            "--threads=1",
+            "-I",
+            "-l",
+            "-i",
+            "-E",
+            "-e",
+            DOCS_READER_PATTERN,
+            sha,
+            "--",
+        ],
+    );
+    if !matches!(code, 0 | 1) {
+        return None;
+    }
+    for m in matched {
+        let path = m.strip_prefix(&prefix)?;
+        if !files.iter().any(|file| file == path) && path != ".hookmaker-docs-policy.json" {
+            roles.entry(path.to_owned()).or_default().insert("reader");
+        }
+    }
+    let (ok, _, tree) = ctx.run_git(root, &["ls-tree", "-r", "-l", sha]);
+    if !ok {
+        return None;
+    }
+    let mut rows = BTreeMap::new();
+    for row in tree {
+        let (meta, path) = row.split_once('\t')?;
+        let fields: Vec<_> = meta.split_whitespace().collect();
+        if fields.len() != 4 || fields[1] != "blob" || !matches!(fields[0], "100644" | "100755") {
+            return None;
+        }
+        if rows
+            .insert(
+                path.to_owned(),
+                (fields[2].to_owned(), fields[3].parse::<u64>().ok()?),
+            )
+            .is_some()
+        {
+            return None;
+        }
+        if RE_DOCS_CFG.as_ref().is_some_and(|re| re.is_match(path)) {
+            roles
+                .entry(path.to_owned())
+                .or_default()
+                .insert("docs-toolchain");
+        }
+    }
+    if roles.len() > 256 {
+        return None;
+    }
+    let mut total = 0u64;
+    roles.into_iter().map(|(path, operations)| {
+        let (blob, bytes) = rows.get(&path)?;
+        total = total.checked_add(*bytes)?;
+        if total > 16 * 1_048_576 { return None; }
+        Some(serde_json::json!({"path": path, "blob": blob, "bytes": bytes, "operations": operations}))
+    }).collect()
 }
 
 fn test_docs_have_semantic_consumers(

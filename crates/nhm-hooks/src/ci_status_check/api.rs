@@ -1,17 +1,18 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use nhm_core::budget::HookDeadline;
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_git_hub_repository;
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_protocol::ci_provenance::convert_to_ci_utc_time;
 use nhm_protocol::client::HookInput;
 use regex::Regex;
 use serde_json::Value;
+
+pub(crate) use super::capture::capture_command;
 
 pub const DEFAULT_GH_BUDGET_SECONDS: u64 = 40;
 pub const BILLING_ANNOTATION_RE: &str =
@@ -91,6 +92,7 @@ pub struct CiRuntimeCtx {
     pub api_cache: HashMap<String, Value>,
     pub git_cache: HashMap<String, Vec<String>>,
     pub total_api_bytes: usize,
+    api_attempts: usize,
     pub auth_project_key: String,
     pub auth_session_id: String,
     pub state_dir: String,
@@ -104,7 +106,7 @@ impl CiRuntimeCtx {
         repo_slug: &str,
         input: &HookInput,
     ) -> Self {
-        let clamped = budget_seconds.clamp(5, 300);
+        let clamped = budget_seconds.min(300);
         let project_key = short_hash(&format!(
             "{}|{}",
             dotnet_to_lower_invariant(cwd),
@@ -116,6 +118,7 @@ impl CiRuntimeCtx {
             api_cache: HashMap::new(),
             git_cache: HashMap::new(),
             total_api_bytes: 0,
+            api_attempts: 0,
             auth_project_key: project_key,
             auth_session_id: input.session_id_str().to_owned(),
             state_dir: state_dir.to_owned(),
@@ -182,6 +185,11 @@ impl CiRuntimeCtx {
         if let Some(cached) = self.api_cache.get(endpoint) {
             return Some(cached.clone());
         }
+        if self.api_attempts >= 32 || self.remaining_seconds() < 1 {
+            self.budget_exhausted = true;
+            return None;
+        }
+        self.api_attempts += 1;
         let (ok, code, text) = self.run_gh(&["api", endpoint]);
         if !ok || code != 0 || text.trim().is_empty() || text.len() > 1_048_576 {
             return None;
@@ -237,38 +245,12 @@ pub fn run_command_bounded(
     if let Some(dir) = cwd {
         cmd.arg("-C").arg(dir);
     }
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args);
     for (k, v) in env_vars {
         cmd.env(k, v);
     }
-    let Ok(mut child) = cmd.spawn() else {
-        return (false, 127, Vec::new());
-    };
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return (false, 124, Vec::new());
-            }
-        }
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return (false, 1, Vec::new());
-    };
-    let lines = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    (out.status.success(), out.status.code().unwrap_or(1), lines)
+    let (ok, code, text) = capture_command(&mut cmd, timeout_secs, 1_048_576);
+    (ok, code, text.lines().map(str::to_owned).collect())
 }
 
 pub fn run_command_raw(
@@ -300,42 +282,31 @@ pub fn run_command_raw_text(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let Ok(mut child) = cmd.spawn() else {
-        return (false, 1, String::new());
-    };
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return (false, 124, String::new());
-            }
-        }
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return (false, 1, String::new());
-    };
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    (out.status.success(), out.status.code().unwrap_or(1), text)
+    cmd.args(args);
+    let (ok, code, text) = capture_command(&mut cmd, timeout_secs, 1_048_576);
+    (ok, if code == 127 { 1 } else { code }, text)
 }
 
 pub fn get_pushed_head_info(cwd: &str) -> Option<PushedHeadInfo> {
+    get_pushed_head_info_with_deadline(cwd, HookDeadline::from_timeout_seconds(12, 0))
+}
+
+pub(super) fn get_pushed_head_info_with_deadline(
+    cwd: &str,
+    deadline: HookDeadline,
+) -> Option<PushedHeadInfo> {
     let repo = get_git_hub_repository(cwd)?;
     if repo.branch.trim().is_empty() || repo.tracking_ref.trim().is_empty() {
         return None;
     }
     let range = format!("{}..HEAD", repo.tracking_ref);
-    let (ok, _, ahead_lines) =
-        run_command_bounded("git", &["rev-list", "--count", &range], Some(cwd), 5, &[]);
+    let (ok, _, ahead_lines) = run_command_bounded(
+        "git",
+        &["rev-list", "--count", &range],
+        Some(cwd),
+        deadline.clamp_timeout_seconds(5)?,
+        &[],
+    );
     if !ok {
         return None;
     }
@@ -346,8 +317,13 @@ pub fn get_pushed_head_info(cwd: &str) -> Option<PushedHeadInfo> {
     if ahead > 0 {
         return None;
     }
-    let (sha_ok, _, sha_lines) =
-        run_command_bounded("git", &["rev-parse", "HEAD"], Some(cwd), 5, &[]);
+    let (sha_ok, _, sha_lines) = run_command_bounded(
+        "git",
+        &["rev-parse", "HEAD"],
+        Some(cwd),
+        deadline.clamp_timeout_seconds(5)?,
+        &[],
+    );
     if !sha_ok {
         return None;
     }
@@ -480,9 +456,44 @@ pub fn read_ci_workload_collection(
 }
 
 pub fn test_ci_billing_blocked(ctx: &mut CiRuntimeCtx, repo_slug: &str, sha: &str) -> bool {
+    billing_checks(ctx, repo_slug, sha, None)
+}
+
+pub(super) fn test_ci_billing_blocked_for_runs(
+    ctx: &mut CiRuntimeCtx,
+    repo_slug: &str,
+    sha: &str,
+    runs: &[Value],
+) -> bool {
+    let failed: Vec<_> = runs
+        .iter()
+        .filter(|run| {
+            matches!(
+                json_str(run.get("conclusion")).as_str(),
+                "failure" | "startup_failure"
+            )
+        })
+        .collect();
+    let suites: HashSet<String> = failed
+        .iter()
+        .map(|run| json_id_or_str(run.get("check_suite_id")))
+        .collect();
+    if suites.len() != failed.len() || suites.iter().any(|id| !is_pos_int(id)) {
+        return false;
+    }
+    billing_checks(ctx, repo_slug, sha, Some(&suites))
+}
+
+fn billing_checks(
+    ctx: &mut CiRuntimeCtx,
+    repo_slug: &str,
+    sha: &str,
+    expected_suites: Option<&HashSet<String>>,
+) -> bool {
     const MAX_PAGES: usize = 20;
     const PER_PAGE: usize = 100;
     let mut check_runs: Vec<Value> = Vec::new();
+    let mut seen = HashSet::new();
     let mut total_count: i64 = -1;
     for page in 1..=MAX_PAGES {
         let ep =
@@ -498,14 +509,21 @@ pub fn test_ci_billing_blocked(ctx: &mut CiRuntimeCtx, repo_slug: &str, sha: &st
         };
         if page == 1 {
             total_count = tc;
-            if total_count > (MAX_PAGES * PER_PAGE) as i64 {
+            if total_count < 0 || total_count > (MAX_PAGES * PER_PAGE) as i64 {
                 return false;
             }
         }
+        if tc != total_count
+            || runs.len() != PER_PAGE.min((total_count as usize).saturating_sub(check_runs.len()))
+        {
+            return false;
+        }
         for cr in runs {
-            if !cr.is_null() {
-                check_runs.push(cr.clone());
+            let id = json_id_or_str(cr.get("id"));
+            if !is_pos_int(&id) || !seen.insert(id) {
+                return false;
             }
+            check_runs.push(cr.clone());
         }
         if check_runs.len() as i64 >= total_count || runs.is_empty() {
             break;
@@ -515,27 +533,40 @@ pub fn test_ci_billing_blocked(ctx: &mut CiRuntimeCtx, repo_slug: &str, sha: &st
         return false;
     }
     let mut failing_ids = Vec::new();
+    let mut seen_suites = HashSet::new();
     for cr in &check_runs {
         let concl = json_str(cr.get("conclusion")).to_ascii_lowercase();
-        if concl == "failure" || concl == "startup_failure" {
-            let id = json_id_or_str(cr.get("id"));
-            if !id.is_empty() {
-                failing_ids.push(id);
+        if !matches!(concl.as_str(), "success" | "skipped" | "neutral") {
+            if !matches!(concl.as_str(), "failure" | "startup_failure") {
+                return false;
             }
+            let id = json_id_or_str(cr.get("id"));
+            let count = cr
+                .get("output")
+                .and_then(|out| out.get("annotations_count"))
+                .and_then(Value::as_u64);
+            if let Some(suites) = expected_suites {
+                let suite = json_id_or_str(cr.get("check_suite").and_then(|s| s.get("id")));
+                if !suites.contains(&suite)
+                    || cr.get("head_sha").and_then(Value::as_str) != Some(sha)
+                    || count.is_none()
+                {
+                    return false;
+                }
+                seen_suites.insert(suite);
+            }
+            failing_ids.push((id, count));
         }
     }
     if failing_ids.is_empty() {
         return false;
     }
-    let mut saw_billing = false;
-    for id in failing_ids {
-        match check_run_billing_verdict(ctx, repo_slug, &id, MAX_PAGES, PER_PAGE) {
-            "billing" => saw_billing = true,
-            "none" => {}
-            _ => return false,
-        }
+    if expected_suites.is_some_and(|expected| *expected != seen_suites) {
+        return false;
     }
-    saw_billing
+    failing_ids.iter().all(|(id, count)| {
+        check_run_billing_verdict(ctx, repo_slug, id, MAX_PAGES, PER_PAGE, *count) == "billing"
+    })
 }
 
 fn check_run_billing_verdict(
@@ -544,8 +575,11 @@ fn check_run_billing_verdict(
     check_run_id: &str,
     max_pages: usize,
     per_page: usize,
+    expected_count: Option<u64>,
 ) -> &'static str {
-    let mut saw_other = false;
+    let mut saw_billing = false;
+    let mut total = 0u64;
+    let mut seen_pages = HashSet::new();
     for page in 1..=max_pages {
         let ep = format!(
             "repos/{repo_slug}/check-runs/{check_run_id}/annotations?per_page={per_page}&page={page}"
@@ -556,18 +590,30 @@ fn check_run_billing_verdict(
         let Some(anns) = val.as_array() else {
             return "unverifiable";
         };
-        if anns.is_empty() {
-            return if saw_other { "other" } else { "none" };
+        if !anns.is_empty() && !seen_pages.insert(repo_identity_hash(&val.to_string())) {
+            return "unverifiable";
+        }
+        if anns.len() > per_page {
+            return "unverifiable";
+        }
+        total += anns.len() as u64;
+        if expected_count.is_some_and(|count| total > count) {
+            return "unverifiable";
         }
         for ann in anns {
             let level = json_str(ann.get("annotation_level")).to_ascii_lowercase();
             let msg = json_str(ann.get("message"));
             if level == "failure" && RE_BILLING.as_ref().is_some_and(|re| re.is_match(&msg)) {
-                return "billing";
+                saw_billing = true;
+            } else if level == "failure" || level.is_empty() {
+                return "other";
             }
-            if level == "failure" {
-                saw_other = true;
+        }
+        if anns.len() < per_page || expected_count == Some(total) {
+            if expected_count.is_some_and(|count| count != total) {
+                return "unverifiable";
             }
+            return if saw_billing { "billing" } else { "none" };
         }
     }
     "unverifiable"
@@ -608,7 +654,7 @@ pub fn dotnet_to_lower_invariant(s: &str) -> String {
     out
 }
 
-pub fn parse_utc_time(val: Option<&Value>) -> Option<DateTime<Utc>> {
+pub fn parse_utc_time(val: Option<&Value>) -> Option<Utc> {
     let s = val?.as_str()?;
     convert_to_ci_utc_time(s)
 }

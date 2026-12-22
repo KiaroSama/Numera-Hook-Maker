@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_git_hub_repository;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, client_label};
 use serde_json::Value;
@@ -79,8 +79,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     };
     if cooldown_path.is_file()
         && let Ok(raw) = fs::read_to_string(&cooldown_path)
-        && let Ok(dt) = DateTime::parse_from_rfc3339(raw.trim())
-        && (Utc::now() - dt.with_timezone(&Utc)).num_minutes() < cooldown_minutes
+        && let Ok(dt) = Utc::parse_from_rfc3339(raw.trim())
+        && (Utc::now() - dt).as_mins() < cooldown_minutes
     {
         return receipt.finish(silent_output(event_name, client));
     }
@@ -88,6 +88,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return receipt.finish(silent_output(event_name, client));
     }
 
+    let quote = crate::cross_project_sync::route_state::convert_to_sync_command_argument;
+    let invoke = if cfg!(windows) { "& " } else { "" };
+    let program = quote("Numera Hook Maker");
+    let root_arg = quote(cwd);
+    let evidence_arg = quote("<reviewed local evidence.json>");
     let reason = [
         format!(
             "CLOUDFLARE DEPLOY CHECK: {wrangler_config}; SHA={head_sha}; clean/synced, exact-SHA CI green, cleanup clean. Config != deploy."
@@ -97,7 +102,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         format!("Warranted only: {deploy_command}"),
         "Exit0!=live proof; exact-SHA deploy + real health/log/route/binding postchecks or reviewed no-ship. Record env/Worker/SHA/URL, no secrets. Missing=UNVERIFIED; no blind redeploy.".to_owned(),
         format!(
-            "Ack without deploy (HOOKS.md): \"Numera Hook Maker\" hook Cloudflare-Deploy --acknowledge --project-root \"{cwd}\" --client {client_name} --commit {head_sha} --evidence-path \"<reviewed local evidence.json>\" --review-confirmed."
+            "Ack without deploy (HOOKS.md): {invoke}{program} hook Cloudflare-Deploy --acknowledge --project-root {root_arg} --client {client_name} --commit {head_sha} --evidence-path {evidence_arg} --review-confirmed."
         ),
     ]
     .join("\n");
@@ -114,13 +119,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         &config,
         client,
     );
-    let emitted =
-        out.kind == nhm_protocol::client::HookResultKind::Block || !out.message.is_empty();
-    if emitted {
-        let _ = fs::create_dir_all(&state_dir);
-        let _ = fs::write(&cooldown_path, Utc::now().to_rfc3339());
-    }
-    receipt.finish(out)
+    receipt.finish(
+        out.with_delivery_fingerprint(head_sha)
+            .with_delivery_marker(Some((cooldown_path, Utc::now().to_rfc3339()))),
+    )
 }
 
 fn test_release_ready(root: &str, session_id: &str) -> Option<String> {

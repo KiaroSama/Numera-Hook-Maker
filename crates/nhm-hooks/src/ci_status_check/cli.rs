@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_protocol::ci_provenance::convert_to_ci_utc_time;
 use nhm_protocol::client::HookInput;
@@ -43,13 +43,14 @@ pub fn invoke_ci_wait_command(
     let path = get_ci_wait_path(state_dir, &info.repo_slug, expected_sha);
     let pid_u32 = std::process::id();
     let pid = i64::from(pid_u32);
-    let started = nhm_core::process_tree::get_process_snapshot(5)
-        .and_then(|snap| {
-            snap.into_iter()
-                .find(|e| e.process_id == pid_u32)
-                .and_then(|e| e.creation_date)
-        })
-        .unwrap_or_else(Utc::now);
+    let started = nhm_core::process_tree::get_process_identity(pid_u32)
+        .and_then(|entry| entry.creation_date)
+        .ok_or_else(|| {
+            (
+                1,
+                "Wait owner process identity unavailable; CI unverified.".to_owned(),
+            )
+        })?;
     let lease = update_ci_wait_receipt(
         &path,
         expected_sha,
@@ -70,6 +71,7 @@ pub fn invoke_ci_wait_command(
         .map(|r| r.outcome.clone())
         .unwrap_or_else(|| "unverified".to_owned());
     let mut last_snapshot: Option<CiRunSnapshot> = None;
+    let mut terminal_claimed = outcome != "pending";
     let dummy_input = HookInput::default();
     let mut ctx = CiRuntimeCtx::new(
         40,
@@ -94,16 +96,20 @@ pub fn invoke_ci_wait_command(
                     owner_started: started,
                 },
             );
-            if !hb.ok || !hb.admitted {
-                return Err((1, String::new()));
+            if !hb.ok {
+                return Err((1, "Wait receipt unavailable; CI unverified.".to_owned()));
+            }
+            if !hb.admitted {
+                return Err((3, String::new()));
             }
             if let Some(ref r) = hb.receipt
                 && r.outcome != "pending"
             {
                 outcome = r.outcome.clone();
+                terminal_claimed = true;
                 break;
             }
-            let secs = (due - Utc::now()).num_seconds().min(40);
+            let secs = (due - Utc::now()).as_secs().min(40);
             if secs < 5 {
                 outcome = "deadline".to_owned();
                 break;
@@ -142,26 +148,31 @@ pub fn invoke_ci_wait_command(
                 }
             }
             if outcome == "pending" {
-                let sleep_ms = (due - Utc::now()).num_milliseconds().clamp(1, 30_000) as u64;
+                let sleep_ms = (due - Utc::now()).as_millis().clamp(1, 30_000) as u64;
                 std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
             } else {
                 break;
             }
         }
-        let closed = update_ci_wait_receipt(
-            &path,
-            expected_sha,
-            WaitAction::Close {
-                owner_pid: pid,
-                owner_started: Some(started),
-                outcome: &outcome,
-            },
-        );
-        if !closed.ok || !closed.admitted {
-            return Err((1, String::new()));
-        }
-        if let Some(r) = closed.receipt {
-            outcome = r.outcome;
+        if !terminal_claimed {
+            let closed = update_ci_wait_receipt(
+                &path,
+                expected_sha,
+                WaitAction::Close {
+                    owner_pid: pid,
+                    owner_started: Some(started),
+                    outcome: &outcome,
+                },
+            );
+            if !closed.ok {
+                return Err((1, "Wait receipt unavailable; CI unverified.".to_owned()));
+            }
+            if !closed.admitted {
+                return Err((3, String::new()));
+            }
+            if let Some(r) = closed.receipt {
+                outcome = r.outcome;
+            }
         }
     }
 
@@ -185,6 +196,14 @@ pub fn invoke_ci_wait_command(
             snap.provenance.as_ref(),
             snap.all_success,
         ));
+    }
+    if matches!(outcome.as_str(), "success" | "failed" | "billing") {
+        let runner = super::runner_alive::get_runner_left_running_text(project_root);
+        if !runner.is_empty() {
+            msg.push(' ');
+            msg.push_str(&runner);
+            return Err((1, msg));
+        }
     }
     if outcome == "success" {
         Ok(msg)
@@ -227,6 +246,7 @@ pub fn report_external_blocker(
     state_dir: &Path,
     runtime_policy_path: &Path,
 ) -> Result<String, String> {
+    let classification = classification.trim();
     let reason_line = validate_external_blocker_args(classification, reason)?;
     let Some(info) = get_pushed_head_info(project_root) else {
         return Err(format!("pushed HEAD UNKNOWN ({project_root}); push first."));
@@ -259,8 +279,33 @@ pub fn report_external_blocker(
             snapshot.failed_runs.join("; ")
         ));
     }
-    if classification == "account-billing" && snapshot.billing_runs.is_empty() {
-        return Err("Exact-SHA GitHub billing evidence required.".to_owned());
+    if snapshot.runs.is_empty() || snapshot.fingerprint.is_empty() || !snapshot.checks_complete {
+        return Err("Complete exact-SHA run and check evidence required.".to_owned());
+    }
+    let supported = match classification {
+        "account-billing" => {
+            !snapshot.billing_runs.is_empty()
+                && snapshot.infra_runs.is_empty()
+                && snapshot.pending_runs.is_empty()
+        }
+        "manual-approval-required" => {
+            !snapshot.approval_runs.is_empty()
+                && snapshot.infra_runs.is_empty()
+                && snapshot.billing_runs.is_empty()
+        }
+        "other-external" => {
+            !snapshot.infra_runs.is_empty()
+                && snapshot
+                    .infra_runs
+                    .iter()
+                    .all(|run| run.ends_with("[cancelled]"))
+                && snapshot.billing_runs.is_empty()
+                && snapshot.pending_runs.is_empty()
+        }
+        _ => false,
+    };
+    if !supported {
+        return Err("Exact-SHA evidence for this external classification required.".to_owned());
     }
     let state_key = short_hash(&format!(
         "{}|{}",
@@ -274,7 +319,10 @@ pub fn report_external_blocker(
         "{}\n{}\n{classification}\n{reason_line}\n{now_iso}\n{}\n{now_iso}\n",
         info.sha, info.repo_slug, snapshot.fingerprint
     );
-    if fs::write(&ext_path, body.as_bytes()).is_err() {
+    if !super::wait_state::write_ci_state_atomic(
+        &ext_path,
+        &body.lines().map(str::to_owned).collect::<Vec<_>>(),
+    ) {
         return Err("Failed to record external blocker state.".to_owned());
     }
     let sha7 = if info.sha.len() > 7 {

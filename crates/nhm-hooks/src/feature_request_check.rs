@@ -50,8 +50,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     let cwd = input.cwd_str();
     let session_id = input.session_id_str();
-    let project_key = short_hash(&cwd.to_lowercase());
+    let project_key = nhm_protocol::stop_ledger::get_local_project_key(cwd);
     let state_dir = hookmaker_state_dir();
+    let client_label = nhm_protocol::client::client_label(
+        client.or_else(nhm_protocol::client::get_hook_client_id),
+    );
     let config = read_hook_env_for("Feature-Request-Check");
 
     if is_prompt_submit {
@@ -60,9 +63,11 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             return receipt.finish(silent_output(event_name, client));
         }
         let fingerprint = short_hash(&format!("{session_id}|{prompt}"));
-        let state_path = state_dir
-            .as_ref()
-            .map(|d| d.join(format!("FeatureRequestCheck-prompt-{project_key}.txt")));
+        let state_path = state_dir.as_ref().map(|d| {
+            d.join(format!(
+                "FeatureRequestCheck-prompt-{client_label}-{project_key}.txt"
+            ))
+        });
         if let Some(ref sp) = state_path
             && sp.is_file()
             && let Ok(prev) = fs::read_to_string(sp)
@@ -70,19 +75,16 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         {
             return receipt.finish(silent_output(event_name, client));
         }
-        if let Some(ref dir) = state_dir
-            && let Some(ref sp) = state_path
-            && fs::create_dir_all(dir).is_ok()
-        {
-            let _ = fs::write(sp, &fingerprint);
-        }
-        return receipt.finish(message_output(
-            event_name,
-            HookResultKind::Context,
-            "Feature-Request-Check",
-            CHAIN_NOTE.to_owned(),
-            client,
-        ));
+        return receipt.finish(
+            message_output(
+                event_name,
+                HookResultKind::Context,
+                "Feature-Request-Check",
+                CHAIN_NOTE.to_owned(),
+                client,
+            )
+            .with_delivery_marker(state_path.map(|path| (path, fingerprint))),
+        );
     }
 
     if test_stop_stand_down(input, "Feature-Request-Check") {
@@ -140,22 +142,17 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     prompt_hashes.sort();
     let fingerprint = short_hash(&format!("{session_id}|{}", prompt_hashes.join(",")));
 
-    let gate_path = state_dir
-        .as_ref()
-        .map(|d| d.join(format!("FeatureRequestCheck-gate-{project_key}.txt")));
+    let gate_path = state_dir.as_ref().map(|d| {
+        d.join(format!(
+            "FeatureRequestCheck-gate-{client_label}-{project_key}.txt"
+        ))
+    });
     if let Some(ref gp) = gate_path
         && gp.is_file()
         && let Ok(prev) = fs::read_to_string(gp)
         && prev.trim() == fingerprint
     {
         return receipt.finish(silent_output(event_name, client));
-    }
-
-    if let Some(ref dir) = state_dir
-        && let Some(ref gp) = gate_path
-        && fs::create_dir_all(dir).is_ok()
-    {
-        let _ = fs::write(gp, &fingerprint);
     }
 
     let mut first_prompt = if feature_prompts[0].chars().count() > 120 {
@@ -193,7 +190,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         &config,
         client,
     );
-    receipt.finish(out)
+    receipt.finish(out.with_delivery_marker(gate_path.map(|path| (path, fingerprint))))
 }
 
 #[cfg(test)]

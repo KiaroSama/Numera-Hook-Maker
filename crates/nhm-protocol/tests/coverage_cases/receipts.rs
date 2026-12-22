@@ -38,7 +38,7 @@ fn start_fixture(path: &Path, id: &str) {
 fn receipt_attempts_preserve_terminal_verdicts_and_aggregate_parallel_work() {
     let dir = tempfile::tempdir().unwrap();
     let path = receipt_path(dir.path(), "abc");
-    let since = Utc::now() - chrono::Duration::seconds(2);
+    let since = Utc::now() - nhm_core::clock::Duration::from_secs(2);
     let first = "1".repeat(32);
     let second = "2".repeat(32);
     let third = "3".repeat(32);
@@ -77,7 +77,11 @@ fn receipt_attempts_preserve_terminal_verdicts_and_aggregate_parallel_work() {
     assert_eq!(summary().verdict, "error");
     assert_eq!(summary().running_count, 0);
     assert!(
-        read_stop_gate_receipt(&path, Some(Utc::now() + chrono::Duration::seconds(1))).is_none()
+        read_stop_gate_receipt(
+            &path,
+            Some(Utc::now() + nhm_core::clock::Duration::from_secs(1))
+        )
+        .is_none()
     );
 }
 
@@ -103,7 +107,7 @@ fn hourly_pruning_removes_stale_terminal_files_but_keeps_live_and_other_project_
         "running",
         &id
     ));
-    let old = Utc::now() - chrono::Duration::days(4);
+    let old = Utc::now() - nhm_core::clock::Duration::from_hours(96);
     let stamp = old.to_rfc3339();
     for (p, terminal) in [(&path, true), (&other, false), (&live, false)] {
         let (scope, gate) = parse_receipt_filename(p).unwrap();
@@ -294,8 +298,8 @@ fn convert_and_write_receipt_document_reject_malformed_and_boundary_inputs() {
     ));
 
     // Schema mismatch, scope mismatch, gate mismatch, empty attempts, invalid verdict, duplicate id, invalid hex, future time, at < started.
-    let future = (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339();
-    let earlier = (Utc::now() - chrono::Duration::seconds(60)).to_rfc3339();
+    let future = (Utc::now() + nhm_core::clock::Duration::from_secs(60)).to_rfc3339();
+    let earlier = (Utc::now() - nhm_core::clock::Duration::from_secs(60)).to_rfc3339();
     for bad_doc in [
         json!({"schema": 1, "scope": scope, "gate": "Git-Sync-Check", "attempts": [{"id": id1, "verdict": "pass", "started": now, "at": now}]}),
         json!({"schema": 2, "scope": "wrong", "gate": "Git-Sync-Check", "attempts": [{"id": id1, "verdict": "pass", "started": now, "at": now}]}),
@@ -438,10 +442,10 @@ fn native_receipt_hook_and_registration_discovery_enforce_contract() {
         );
         let cfg = get_required_stop_gates(&input);
         assert!(cfg.known);
-        assert!(cfg.observer);
+        assert_eq!(cfg.observer, cfg!(windows));
         assert!(cfg.gates.contains(&"Rules-Check".to_owned()));
         assert!(!cfg.gates.contains(&"Custom-Not-Gate".to_owned()));
-        assert!(test_stop_observer_registered(&input));
+        assert_eq!(test_stop_observer_registered(&input), cfg!(windows));
 
         // Async handler and `if` condition invalidate discovery.
         write_config(
@@ -526,7 +530,7 @@ fn start_complete_and_wait_receipts_round_trip_and_detect_config_changes() {
         "last_assistant_message": "DONE: ok\nREMAINING: none - clean"
     });
     let mut cleanup = StateCleanup(Vec::new());
-    let since = Utc::now() - chrono::Duration::seconds(2);
+    let since = Utc::now() - nhm_core::clock::Duration::from_secs(2);
 
     let started = start_stop_gate_receipt(&input, "Git-Sync-Check").unwrap();
     let receipt_file = PathBuf::from(&started.path);
@@ -559,7 +563,7 @@ fn start_complete_and_wait_receipts_round_trip_and_detect_config_changes() {
 }
 
 #[test]
-fn prune_removes_orphaned_locks_and_ignores_invalid_paths() {
+fn prune_preserves_stable_locks_and_ignores_invalid_paths() {
     use std::{fs::FileTimes, time::SystemTime};
 
     let dir = tempfile::tempdir().unwrap();
@@ -580,7 +584,7 @@ fn prune_removes_orphaned_locks_and_ignores_invalid_paths() {
     fs::write(&orphan_lock, "").unwrap();
     fs::write(&live_json, "{}").unwrap();
     fs::write(&live_lock, "").unwrap();
-    let old = SystemTime::from(Utc::now() - chrono::Duration::days(5));
+    let old = SystemTime::from(Utc::now() - nhm_core::clock::Duration::from_hours(120));
     for p in [&orphan_lock, &live_lock] {
         fs::OpenOptions::new()
             .write(true)
@@ -590,6 +594,6 @@ fn prune_removes_orphaned_locks_and_ignores_invalid_paths() {
             .unwrap();
     }
     remove_stale_stop_gate_receipts(&path);
-    assert!(!orphan_lock.exists());
+    assert!(orphan_lock.exists());
     assert!(live_lock.exists());
 }

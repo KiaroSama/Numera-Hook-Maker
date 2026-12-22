@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an idea or improvement for Hook Maker
+description: Suggest an idea or improvement for Numera Hook Maker
 labels: ["enhancement"]
 body:
   - type: textarea

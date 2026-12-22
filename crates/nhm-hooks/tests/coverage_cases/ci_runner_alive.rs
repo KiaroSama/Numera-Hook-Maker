@@ -201,7 +201,7 @@ fn wsl_inventory_retirement_and_live_runner_cross_platform() {
     use std::process::Command;
 
     const CHILD: &str = "NHM_COV_WSL_CROSS";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let wsl = s.join("wsl-data");
         let repo_dir = s.join("repo");
@@ -499,6 +499,7 @@ fn main() {
             "ci_status_check::runner_alive::coverage_ci_runner_alive::wsl_inventory_retirement_and_live_runner_cross_platform",
             "--nocapture",
         ])
+        .current_dir(dir.path())
         .env(CHILD, dir.path())
         .env("NHM_TEST_WSL_BIN", wsl_bin)
         .env("NHM_FAKE_WSL_DIR", &wsl)
@@ -528,7 +529,7 @@ fn windows_runner_service_stopped_and_clear_covers_all_sc_branches() {
     use std::process::Command;
 
     const CHILD: &str = "NHM_COV_SC_CROSS";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let sc_dir = s.join("sc-data");
         fs::create_dir_all(&sc_dir).unwrap();
@@ -643,6 +644,7 @@ fn main() {
             "ci_status_check::runner_alive::coverage_ci_runner_alive::windows_runner_service_stopped_and_clear_covers_all_sc_branches",
             "--nocapture",
         ])
+        .current_dir(dir.path())
         .env(CHILD, dir.path())
         .env("NHM_TEST_SC_BIN", sc_bin)
         .env("NHM_FAKE_SC_DIR", &sc_dir)
@@ -654,4 +656,33 @@ fn main() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[path = "../../../nhm-core/tests/support/child_root.rs"]
+mod child_root;
+
+#[test]
+fn regression_ci165_runner_unicode() {
+    let folder = Path::new(r"G:\short");
+    let idle = eval_windows_runner_procs(
+        folder,
+        &[
+            (
+                1,
+                "Runner.Listener".to_owned(),
+                r"G:\abcde🙂/Runner.Listener.exe".to_owned(),
+            ),
+            (
+                2,
+                "Runner.Listener".to_owned(),
+                r"G:\SHORT\Runner.Listener.exe".to_owned(),
+            ),
+            (
+                3,
+                "Runner.Listener".to_owned(),
+                r"G:\shorter\Runner.Listener.exe".to_owned(),
+            ),
+        ],
+    );
+    assert_eq!(idle.pids, vec![2]);
 }

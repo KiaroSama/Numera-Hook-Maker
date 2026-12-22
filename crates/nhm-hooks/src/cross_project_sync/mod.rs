@@ -4,12 +4,13 @@
 pub mod route_state;
 pub mod sync_paths;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::json_io::FileLockGuard;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use serde_json::Value;
@@ -21,8 +22,8 @@ use route_state::{
     set_applied_snapshot, test_sync_route_current,
 };
 use sync_paths::{
-    get_eligible_files, get_scan_stamp_path, set_route_scan_stamp, test_route_scan_fresh,
-    test_sync_path_chain, test_sync_state_path,
+    get_eligible_files, get_eligible_files_with_patterns, get_scan_stamp_path,
+    set_route_scan_stamp, test_route_scan_fresh, test_sync_path_chain, test_sync_state_path,
 };
 
 fn resolve_sync_config() -> PathBuf {
@@ -54,6 +55,20 @@ fn read_json_opt(path: &str) -> Option<Value> {
     serde_json::from_str(trimmed).ok()
 }
 
+fn read_config(path: &Path) -> Option<Value> {
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+}
+
 fn write_state_atomic(state: &route_state::SyncState, lock: &FileLockGuard) -> Result<(), String> {
     let val = serde_json::to_value(state).map_err(|e| e.to_string())?;
     lock.write_json_atomic(val)?;
@@ -76,7 +91,7 @@ pub fn acknowledge_review(
     if !cfg_path.is_file() {
         return Ok(String::new());
     }
-    let Some(cfg) = read_json_opt(&cfg_path.to_string_lossy()) else {
+    let Some(cfg) = read_config(cfg_path) else {
         return Ok(String::new());
     };
     let work_dir = if project_root.trim().is_empty() {
@@ -97,6 +112,9 @@ pub fn acknowledge_review(
         &ctx.route_id,
         &ctx.source_root,
     );
+    if !test_sync_state_path(&ctx.destination_root, &state_path)? {
+        return Err("Unsafe sync state path.".to_owned());
+    }
     let lock = enter_route_state_lock(&state_path)?;
     if !test_sync_route_current(cfg_path, ctx) {
         return Err(
@@ -167,6 +185,9 @@ pub fn acknowledge_review(
         max_bytes,
     )?;
     let snapshot = get_content_snapshot(&eligible);
+    if !snapshot.complete || !test_sync_route_current(cfg_path, ctx) {
+        return Err("Source evidence is incomplete or route configuration changed".into());
+    }
     if pending.source_content_fingerprint != snapshot.fingerprint {
         return Err(
             "Source changed. Review the next source notice before acknowledging.".to_owned(),
@@ -254,7 +275,7 @@ pub fn execute_binding(
     if !cfg_path.is_file() {
         return silent_out(event_name, client);
     }
-    let Some(cfg) = read_json_opt(&cfg_path.to_string_lossy()) else {
+    let Some(cfg) = read_config(&cfg_path) else {
         return silent_out(event_name, client);
     };
     if cfg.get("profiles").is_none() {
@@ -268,7 +289,7 @@ pub fn execute_binding(
     } else {
         input.cwd_str().to_owned()
     };
-    let contexts = get_matching_routes(&cfg, &work_dir, event_name, profile, route);
+    let mut contexts = get_matching_routes(&cfg, &work_dir, event_name, profile, route);
     if contexts.is_empty() {
         return silent_out(event_name, client);
     }
@@ -282,8 +303,26 @@ pub fn execute_binding(
     let mut remaining_chars = 8000usize;
     let mut remaining_paths = 24usize;
     let run_clock = Instant::now();
+    let mut compiled_exclusions = HashMap::new();
+
+    // Visit unstamped and oldest routes first so a notice budget cannot repeatedly defer the same route.
+    contexts.sort_by_cached_key(|ctx| {
+        let (state, _) = get_state_paths(
+            &ctx.destination_directory,
+            &ctx.profile_id,
+            &ctx.route_id,
+            &ctx.source_root,
+        );
+        get_scan_stamp_path(&state)
+            .ok()
+            .and_then(|path| fs::symlink_metadata(path).ok())
+            .and_then(|meta| meta.modified().ok())
+    });
 
     for ctx in &contexts {
+        if remaining_paths == 0 || remaining_chars < 256 {
+            break;
+        }
         let budget = get_scan_setting(ctx, "runBudgetSeconds", 40) as f64;
         if run_clock.elapsed().as_secs_f64() >= budget {
             break;
@@ -299,6 +338,9 @@ pub fn execute_binding(
             &ctx.route_id,
             &ctx.source_root,
         );
+        if !test_sync_state_path(&ctx.destination_root, &state_path).unwrap_or(false) {
+            continue;
+        }
         let Ok(lock) = enter_route_state_lock(&state_path) else {
             continue;
         };
@@ -351,16 +393,22 @@ pub fn execute_binding(
         .as_i64()
         .unwrap_or(2_097_152);
 
-        let Ok(eligible) = get_eligible_files(
+        let exclusions = compiled_exclusions
+            .entry(exclude_pats.clone())
+            .or_insert_with(|| route_state::compile_wildcards(&exclude_pats));
+        let Ok(eligible) = get_eligible_files_with_patterns(
             &ctx.source_root,
             &ctx.source_directory,
             &include_exts,
-            &exclude_pats,
+            exclusions,
             max_bytes,
         ) else {
             continue;
         };
         let snapshot = get_content_snapshot(&eligible);
+        if !snapshot.complete || !test_sync_route_current(&cfg_path, ctx) {
+            continue;
+        }
         let has_stored_pending = seed
             .and_then(|s| s.get("pending"))
             .is_some_and(|p| !p.is_null());

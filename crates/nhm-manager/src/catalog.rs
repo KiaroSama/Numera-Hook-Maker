@@ -526,9 +526,39 @@ mod tests {
     #[test]
     fn catalog_covers_all_31_hooks_with_unique_orders() {
         assert_eq!(HOOK_CATALOG.len(), 31);
+        let catalog_names: std::collections::BTreeSet<_> =
+            HOOK_CATALOG.iter().map(|item| item.internal_name).collect();
+        let runtime_names: std::collections::BTreeSet<_> =
+            nhm_hooks::HOOK_NAMES.iter().copied().collect();
+        assert_eq!(catalog_names, runtime_names);
+        assert_eq!(catalog_names.len(), HOOK_CATALOG.len());
+        let clients = crate::capability::client_ids()
+            .iter()
+            .map(|client| (*client).to_owned())
+            .collect::<Vec<_>>();
         for (idx, item) in HOOK_CATALOG.iter().enumerate() {
             assert_eq!(item.order as usize, idx + 1);
             assert!(!item.recommended_events.is_empty());
+            assert_eq!(
+                find_catalog_entry(item.label).unwrap().internal_name,
+                item.internal_name
+            );
+            let events = item
+                .recommended_events
+                .iter()
+                .map(|event| (*event).to_owned())
+                .collect::<Vec<_>>();
+            for event in item.recommended_events {
+                assert!(crate::capability::resolve_logical_event(event).is_some());
+            }
+            let plan = crate::capability::resolve_event_plan(&events, &clients).unwrap();
+            assert_eq!(plan.per_client.len(), clients.len());
+            for client in plan.per_client {
+                assert_eq!(
+                    client.supported.len() + client.unsupported.len(),
+                    events.len()
+                );
+            }
         }
         assert_eq!(
             find_catalog_entry("Ai-Context-Check").map(|e| e.internal_name),

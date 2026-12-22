@@ -1,7 +1,7 @@
 //! Local self-hosted runner retirement inventory (`_ciretirement.ps1`)
 //! and live idle runner detection (`_runneralive.ps1`) with V106 fixes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -45,6 +45,7 @@ pub struct LocalRunnerEntry {
 pub struct LiveProjectRunner {
     pub checked: bool,
     pub pids: Vec<i64>,
+    pub scoped_pids: BTreeMap<String, Vec<i64>>,
     pub stop: String,
 }
 
@@ -409,17 +410,19 @@ pub fn eval_windows_runner_procs(
         .iter()
         .filter(|(_, _, exe)| {
             !exe.is_empty()
-                && exe.len() >= prefix.len()
-                && exe[..prefix.len()].eq_ignore_ascii_case(&prefix)
+                && exe
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
         })
         .collect();
-    if matching
-        .iter()
-        .any(|(_, name, _)| name.starts_with("Runner.Worker"))
-    {
+    if matching.iter().any(|(_, name, _)| {
+        name.get(.."Runner.Worker".len())
+            .is_some_and(|head| head.eq_ignore_ascii_case("Runner.Worker"))
+    }) {
         return LiveProjectRunner {
             checked: true,
             pids: Vec::new(),
+            scoped_pids: BTreeMap::new(),
             stop: String::new(),
         };
     }
@@ -439,6 +442,7 @@ pub fn eval_windows_runner_procs(
     LiveProjectRunner {
         checked: true,
         pids,
+        scoped_pids: BTreeMap::new(),
         stop: format!(
             "Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -like '{esc}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}"
         ),
@@ -449,11 +453,13 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
     let unverified = LiveProjectRunner {
         checked: false,
         pids: Vec::new(),
+        scoped_pids: BTreeMap::new(),
         stop: String::new(),
     };
     let idle_none = LiveProjectRunner {
         checked: true,
         pids: Vec::new(),
+        scoped_pids: BTreeMap::new(),
         stop: String::new(),
     };
     let folder = Path::new(project_root).join(".ci-runner-win");
@@ -469,7 +475,10 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
                     .strip_suffix(".exe")
                     .or_else(|| p.name.strip_suffix(".EXE"))
                     .unwrap_or(&p.name);
-                if stem.len() >= 7 && stem[..7].eq_ignore_ascii_case("runner.") {
+                if stem
+                    .get(..7)
+                    .is_some_and(|head| head.eq_ignore_ascii_case("runner."))
+                {
                     Some((i64::from(p.process_id), stem.to_owned(), p.executable_path))
                 } else {
                     None
@@ -507,8 +516,13 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
     );
     let busy_pat = format!("{path}.*Runner.Worker");
     let mut found = Vec::new();
-    let mut stop_distro = String::new();
-    for distro in running {
+    let mut scopes = BTreeMap::new();
+    for distro in {
+        let mut sorted = running;
+        sorted.sort();
+        sorted.dedup();
+        sorted
+    } {
         let (_bok, bcode, blines) = run_command_bounded(
             &wsl_bin,
             &["-d", &distro, "-e", "pgrep", "-f", &busy_pat],
@@ -535,7 +549,7 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
         if !(0..=1).contains(&pcode) {
             return unverified;
         }
-        let distro_pids: Vec<i64> = plines
+        let mut distro_pids: Vec<i64> = plines
             .iter()
             .filter_map(|l| {
                 let t = l.trim();
@@ -547,18 +561,33 @@ pub fn get_live_project_runner(project_root: &str) -> LiveProjectRunner {
             })
             .collect();
         if !distro_pids.is_empty() {
-            found.extend(distro_pids);
-            stop_distro = distro;
+            distro_pids.sort_unstable();
+            distro_pids.dedup();
+            found.extend(distro_pids.iter().copied());
+            scopes.insert(distro, distro_pids);
         }
     }
     if found.is_empty() {
         return idle_none;
     }
     found.sort_unstable();
+    let stop = scopes
+        .iter()
+        .map(|(distro, pids)| {
+            let pid_args = pids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("wsl.exe -d {distro} -e kill -- {pid_args}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     LiveProjectRunner {
         checked: true,
         pids: found,
-        stop: format!("wsl.exe -d {stop_distro} -e pkill -f '{path}'"),
+        scoped_pids: scopes,
+        stop,
     }
 }
 
@@ -573,8 +602,25 @@ pub fn get_runner_left_running_text(project_root: &str) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
+    let identities = if live.scoped_pids.is_empty() {
+        format!("pid {pid_list}")
+    } else {
+        live.scoped_pids
+            .iter()
+            .map(|(distro, pids)| {
+                format!(
+                    "{distro}: pid {}",
+                    pids.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
     format!(
-        "CI done; idle runner still running (pid {pid_list}). Stop: {}; verify exit. global-github-automation-rules.md Self-Hosted Runners.",
+        "CI done; idle runner still running ({identities}). Stop: {}; verify exit. global-github-automation-rules.md Self-Hosted Runners.",
         live.stop
     )
 }
@@ -594,18 +640,17 @@ pub fn invoke_runner_left_running_gate(
     }
     let fingerprint = short_hash(&format!("{sha}|{text}"));
     let path = state_dir.join(format!(
-        "CiStatusCheck-Runner-{}.txt",
+        "CiStatusCheck-Runner-{}.claims.json",
         short_hash(&dotnet_to_lower_invariant(project_root))
     ));
-    if path.is_file()
-        && let Ok(existing) = fs::read_to_string(&path)
-        && existing.trim() == fingerprint
-    {
-        return None;
-    }
+    let identity = format!(
+        "{}|{fingerprint}",
+        nhm_protocol::delivery::get_delivery_identity(&input.to_value())
+    );
     let _ = fs::create_dir_all(state_dir);
-    let _ = fs::write(&path, &fingerprint);
-    Some(stop_block_output(
+    let mut gate_config = config.clone();
+    gate_config.insert("HOOK_ENFORCEMENT".to_owned(), "block".to_owned());
+    let output = stop_block_output(
         input,
         StopTarget {
             hook_name: "Ci-Status-Check",
@@ -614,9 +659,16 @@ pub fn invoke_runner_left_running_gate(
             condition: "live-or-leaked-test-process",
         },
         text,
-        config,
+        &gate_config,
         client,
-    ))
+    );
+    if output.kind == nhm_protocol::client::HookResultKind::Silent
+        || nhm_protocol::delivery::invoke_delivery_claim(&path, &identity, &fingerprint, -1, false)
+            .is_ok_and(|claim| claim.ok && !claim.admitted)
+    {
+        return None;
+    }
+    Some(output)
 }
 
 fn sc_program() -> String {
@@ -688,7 +740,9 @@ fn is_windows_runner_service_stopped_and_clear(
             .strip_suffix(".exe")
             .or_else(|| p.name.strip_suffix(".EXE"))
             .unwrap_or(&p.name);
-        let is_runner = (stem.len() >= 7 && stem[..7].eq_ignore_ascii_case("runner."))
+        let is_runner = (stem
+            .get(..7)
+            .is_some_and(|head| head.eq_ignore_ascii_case("runner.")))
             || stem.eq_ignore_ascii_case("runnerservice");
         if !is_runner {
             return false;

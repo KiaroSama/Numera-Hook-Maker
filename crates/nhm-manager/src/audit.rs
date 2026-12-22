@@ -1,6 +1,6 @@
 //! Sanitized management audit logging with automatic secret redaction.
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::process_tree::get_process_snapshot;
 use regex::Regex;
 use serde::Serialize;
@@ -34,7 +34,7 @@ pub struct ManagementAuditSession {
 impl ManagementAuditIdentity {
     pub fn capture() -> Self {
         let pid = std::process::id();
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let now = Utc::now().utc_nanos();
         let claim = env::var("HOOKMAKER_CALLER_ORIGIN").unwrap_or_default();
         let origin_claim = match claim.as_str() {
             "human" | "claude" | "codex" | "automation" | "unknown" => claim,
@@ -123,6 +123,10 @@ impl ManagementAuditSession {
         });
         let stamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let line = format!("[{stamp} UTC] [INFO] [AUDIT] {entry}\n");
+        if nhm_core::paths::check_state_file(path).is_err() {
+            self.warn_once();
+            return;
+        }
         let res = OpenOptions::new()
             .create(true)
             .append(true)
@@ -144,9 +148,13 @@ impl ManagementAuditSession {
 }
 
 fn allocate_log_file(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
+    if name.is_empty() || name.contains(['/', '\\', ':']) {
+        return Err(std::io::Error::other("Invalid log name"));
+    }
     let stamp = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
     let base = format!("{name}_{stamp}_UTC");
+    nhm_core::paths::check_state_file(&dir.join(format!("{base}.log")))?;
+    fs::create_dir_all(dir)?;
     for i in 0..1000u32 {
         let candidate = if i == 0 {
             dir.join(format!("{base}.log"))

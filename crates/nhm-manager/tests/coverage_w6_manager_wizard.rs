@@ -19,6 +19,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -253,7 +254,7 @@ fn relocate_flow_covers_empty_multi_guess_back_invalid_dir_skip_and_parallel() {
 #[test]
 fn wizard_flows_cover_uninstall_discovered_and_custom_hook_menu_branches() {
     const CHILD: &str = "NHM_W6_FLOWS";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = dunce::canonicalize(Path::new(&sb)).unwrap();
         let tool = root.join("tool");
         let proj = root.join("proj");
@@ -404,3 +405,6 @@ fn wizard_flows_cover_uninstall_discovered_and_custom_hook_menu_branches() {
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

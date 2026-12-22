@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use nhm_protocol::receipts::{complete_stop_gate_receipt, start_stop_gate_receipt};
@@ -182,10 +182,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 return false;
             }
             let secs = (ticks - DOTNET_UNIX_EPOCH_TICKS) / TICKS_PER_SECOND;
-            let Some(dt) = DateTime::from_timestamp(secs, 0) else {
+            let Some(dt) = Utc::from_timestamp(secs, 0) else {
                 return false;
             };
-            let days = (Utc::now() - dt).num_seconds() as f64 / 86400.0;
+            let days = (Utc::now() - dt).as_secs() as f64 / 86400.0;
             (-1.0..=7.0).contains(&days)
         });
 

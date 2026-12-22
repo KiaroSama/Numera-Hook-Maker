@@ -1,7 +1,7 @@
 //! Port of `hooks/Synapse-Rules-Check/Synapse-Rules-Check.ps1`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
@@ -13,12 +13,11 @@ use regex::Regex;
 
 use crate::common::{
     GateReceiptGuard, StopTarget, hookmaker_state_dir, message_output, read_hook_env_for,
-    read_transcript_tail, silent_output, stop_block_output, test_stop_stand_down,
+    silent_output, stop_block_output, test_stop_stand_down,
 };
 
 const HOOK_NAME: &str = "Synapse-Rules-Check";
 const DEFAULT_MAX_TRANSCRIPT_BYTES: u64 = 20_000_000;
-const USER_PROMPT_TAIL_BYTES: usize = 262_144;
 
 fn is_synapse_configured(synapse_home: &str) -> bool {
     let mut saw_env_home = false;
@@ -55,6 +54,20 @@ fn is_ignored_rel(rel: &str) -> bool {
     false
 }
 
+fn is_scoped_write(cwd: &str, file: &str) -> bool {
+    let root = nhm_core::paths::normalize_path(cwd);
+    let file = Path::new(cwd).join(file);
+    let full = nhm_core::paths::normalize_path(&file.to_string_lossy());
+    if !nhm_core::paths::is_path_inside(&full, &root) || full == root {
+        return false;
+    }
+    let relative = full
+        .get(root.len()..)
+        .unwrap_or("")
+        .trim_start_matches(['/', '\\']);
+    !relative.is_empty() && !is_ignored_rel(relative)
+}
+
 /// Executes `Synapse-Rules-Check` for the supplied hook input and resolved client.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let raw_event = input.hook_event_name.as_deref().unwrap_or("").trim();
@@ -82,7 +95,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     let cwd = input.cwd_str();
     let session_id = input.session_id.as_deref().unwrap_or("");
-    let project_key = short_hash(&cwd.to_ascii_lowercase());
+    let project_key = nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd);
     let state_dir = hookmaker_state_dir();
 
     if event_name == "SessionStart" {
@@ -103,19 +116,18 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             return silent_output(event_name, client);
         }
         let transcript = input.transcript_path.as_deref().unwrap_or("");
-        let tail_text = if transcript.is_empty() {
-            String::new()
-        } else {
-            read_transcript_tail(Path::new(transcript), USER_PROMPT_TAIL_BYTES).unwrap_or_default()
-        };
-        let consulted = Regex::new(
-            r#"(?i)"(?:name|tool_name)"[ \t]*:[ \t]*"mcp__[A-Za-z0-9_.\-]*synapse[A-Za-z0-9_.\-]*__memory_(digest|retrieve|write)""#,
-        )
-        .ok()
-        .is_some_and(|re| re.is_match(&tail_text));
-        let worked = Regex::new(r#""name"[ \t]*:[ \t]*"(Write|Edit|MultiEdit|NotebookEdit)""#)
-            .ok()
-            .is_some_and(|re| re.is_match(&tail_text));
+        let evidence =
+            get_transcript_tool_evidence(Path::new(transcript), DEFAULT_MAX_TRANSCRIPT_BYTES);
+        if !evidence.ok || evidence.partial || cwd.trim().is_empty() {
+            return silent_output(event_name, client);
+        }
+        let consulted = evidence
+            .events
+            .iter()
+            .any(|event| event.kind == TranscriptEventKind::Synapse);
+        let worked = evidence.events.iter().any(|event| {
+            event.kind == TranscriptEventKind::Write && is_scoped_write(cwd, &event.value)
+        });
         if consulted || !worked {
             return silent_output(event_name, client);
         }
@@ -157,13 +169,6 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return guard.finish(silent_output(event_name, client));
     }
 
-    let root = Path::new(cwd);
-    let root_norm = root
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    let root_prefix = format!("{}/", root_norm.trim_end_matches('/'));
-
     let mut first_edit: Option<usize> = None;
     let mut first_read: Option<usize> = None;
     let mut edit_count = 0usize;
@@ -179,24 +184,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     wrote = true;
                 }
             }
-            TranscriptEventKind::Write => {
-                let p = Path::new(&ev.value);
-                let full: PathBuf = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    root.join(p)
-                };
-                let full_norm = full
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_ascii_lowercase();
-                if let Some(rel) = full_norm.strip_prefix(&root_prefix)
-                    && !is_ignored_rel(rel)
-                {
-                    edit_count += 1;
-                    if first_edit.is_none() {
-                        first_edit = Some(idx);
-                    }
+            TranscriptEventKind::Write if is_scoped_write(cwd, &ev.value) => {
+                edit_count += 1;
+                if first_edit.is_none() {
+                    first_edit = Some(idx);
                 }
             }
             _ => {}

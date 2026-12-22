@@ -38,9 +38,10 @@ jobs:
       - name: Install pinned Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install 1.100.1 --component rustfmt --component clippy
+          channel="$(python3 -I .github/scripts/check_rust_pin.py)"
+          rustup toolchain install "$channel" --component rustfmt --component clippy
           rustup show active-toolchain
-          rustc --version | grep -q '1\.100\.1'
+          test "$(rustc --version | awk '{print $2}')" = "$channel"
 
       - name: Cache Cargo registry and git dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -77,7 +78,11 @@ jobs:
         shell: bash
         run: |
           cargo fmt --check
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          git diff --exit-code -- Cargo.lock
+
+      - name: Exercise release and coverage validation fixtures
+        run: python3 -B -m unittest discover -s .github/scripts -p "test_*.py"
 
       - name: Check UTF-8 encoding, line endings, and Rust hygiene limits
         shell: bash
@@ -157,8 +162,10 @@ jobs:
         env:
           EXPECTED_TRIPLE: ${{ matrix.triple }}
         run: |
-          rustup toolchain install
+          channel="$(python -I .github/scripts/check_rust_pin.py)"
+          rustup toolchain install "$channel"
           rustup show active-toolchain
+          test "$(rustc --version | awk '{print $2}')" = "$channel"
           host="$(rustc -vV | awk '/^host: / {print $2}')"
           test "$host" = "$EXPECTED_TRIPLE"
 
@@ -180,3 +187,25 @@ jobs:
       - name: Validate shipped sync-hooks.example.json
         shell: bash
         run: cargo run --locked --bin numera-hook-maker -- validate-config --config-path sync-hooks.example.json
+
+      - name: Compare timestamp library performance
+        if: ${{ !inputs.release_acceptance && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: python .github/scripts/compare_clock.py
+
+  fleet-regression:
+    name: Large isolated fleet fixture (3001 records)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          channel="$(python3 -I .github/scripts/check_rust_pin.py)"
+          rustup toolchain install "$channel"
+          test "$(rustc --version | awk '{print $2}')" = "$channel"
+      - name: Exercise large synthetic registry outside the coverage run
+        run: cargo test --locked -p nhm-manager --test fleet_regressions regression_fleet_fixture_large -- --ignored --exact --nocapture

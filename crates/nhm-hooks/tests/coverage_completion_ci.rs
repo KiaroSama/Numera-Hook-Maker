@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::{git_meta::RepositoryStateEvidence, hash::short_hash};
 use nhm_hooks::test_completion_check::{
     ci_evidence::{
@@ -35,7 +35,7 @@ fn fresh_ci_evidence_follows_the_clean_commit_and_times_of_the_recorded_failure(
     let root = repo.path().to_str().unwrap();
     let slug = "Acme/Fixture";
     let now = Utc::now();
-    let ended = now - Duration::minutes(5);
+    let ended = now - Duration::from_mins(5);
     assert_eq!(
         test_ci_cleared_failure(root, None, state.path()).unwrap_err(),
         "no failure end time"
@@ -74,8 +74,8 @@ fn fresh_ci_evidence_follows_the_clean_commit_and_times_of_the_recorded_failure(
     );
     let key = short_hash(&format!("{}|{}", root.to_lowercase(), slug.to_lowercase()));
     let file = state.path().join(format!("CiStatusCheck-{key}.txt"));
-    let observed = (now - Duration::seconds(30)).to_rfc3339();
-    let finished = (now - Duration::seconds(45)).to_rfc3339();
+    let observed = (now - Duration::from_secs(30)).to_rfc3339();
+    let finished = (now - Duration::from_secs(45)).to_rfc3339();
     let fp = "e".repeat(64);
     let doc = json!({
         "schema":1,"repository":slug,"sha":sha,"outcome":"ci-green",

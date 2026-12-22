@@ -2,15 +2,15 @@
 //! (`hooks/Cross-Project-.ai-Knowledge-Sync/_syncpaths.ps1` + `_scanthrottle.ps1`).
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use regex::{Regex, RegexBuilder};
 
-use super::route_state::test_wildcard_match;
+use super::route_state::compile_wildcards;
 
 const DOTNET_UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 const TICKS_PER_SECOND: i64 = 10_000_000;
@@ -110,7 +110,10 @@ pub fn test_sync_path_chain(root: &str, path: &str, leaf: bool, allow_missing: b
         let expect_dir = !(leaf && is_last);
         match fs::symlink_metadata(seg) {
             Ok(meta) => {
-                if is_reparse_point(&meta) || meta.is_dir() != expect_dir {
+                if is_reparse_point(&meta)
+                    || (expect_dir && !meta.is_dir())
+                    || (!expect_dir && !meta.is_file())
+                {
                     return false;
                 }
             }
@@ -130,10 +133,10 @@ pub fn test_sync_regular_leaf(path: &str) -> bool {
     let p = Path::new(path);
     match fs::symlink_metadata(p) {
         Ok(meta) => {
-            if meta.is_dir() || is_reparse_point(&meta) {
+            if !meta.is_file() || is_reparse_point(&meta) {
                 return false;
             }
-            File::open(p).is_ok()
+            nhm_core::verified_file::is_regular_single_link(p)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => false,
@@ -180,8 +183,8 @@ pub fn test_route_scan_fresh(
     let Ok(modified) = meta.modified() else {
         return Ok(false);
     };
-    let mtime: DateTime<Utc> = DateTime::<Utc>::from(modified);
-    Ok(mtime > Utc::now() - Duration::minutes(i64::from(rescan_minutes)))
+    let mtime: Utc = Utc::from(modified);
+    Ok(mtime > Utc::now() - Duration::from_mins(i64::from(rescan_minutes)))
 }
 
 /// Atomically updates the `.scan` throttle stamp file (`Set-RouteScanStamp`).
@@ -215,6 +218,7 @@ pub fn set_route_scan_stamp(state_path: &str) -> Result<(), String> {
 pub fn test_sync_state_path(destination_root: &str, path: &str) -> Result<bool, String> {
     let stamp = get_scan_stamp_path(path)?;
     Ok(test_sync_path_chain(destination_root, path, true, true)
+        && test_sync_regular_leaf(path)
         && test_sync_path_chain(destination_root, &stamp, true, true)
         && test_sync_regular_leaf(&stamp))
 }
@@ -247,6 +251,22 @@ pub fn get_eligible_files(
     source_directory: &str,
     include_extensions: &[String],
     exclude_patterns: &[String],
+    max_file_bytes: i64,
+) -> Result<Vec<EligibleFile>, String> {
+    get_eligible_files_with_patterns(
+        source_root,
+        source_directory,
+        include_extensions,
+        &compile_wildcards(exclude_patterns),
+        max_file_bytes,
+    )
+}
+
+pub(super) fn get_eligible_files_with_patterns(
+    source_root: &str,
+    source_directory: &str,
+    include_extensions: &[String],
+    excludes: &[Regex],
     max_file_bytes: i64,
 ) -> Result<Vec<EligibleFile>, String> {
     let source = lexical_abs(source_directory)
@@ -285,12 +305,11 @@ pub fn get_eligible_files(
             return Err("Unsafe sync source directory.".to_owned());
         }
         let entries = fs::read_dir(&dir).map_err(|e| e.to_string())?;
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
             let full = entry.path();
             let full_str = full.to_string_lossy().into_owned();
-            let Ok(meta) = fs::symlink_metadata(&full) else {
-                continue;
-            };
+            let meta = fs::symlink_metadata(&full).map_err(|e| e.to_string())?;
             if is_reparse_point(&meta) || has_disallowed_control_chars(&full_str) {
                 continue;
             }
@@ -301,7 +320,7 @@ pub fn get_eligible_files(
             if meta.is_dir() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let is_priv = RE_PRIVATE_DIRS.as_ref().is_some_and(|r| r.is_match(&name));
-                if !is_priv && !test_wildcard_match(&format!("{rel}/"), exclude_patterns) {
+                if !is_priv && !excludes.iter().any(|re| re.is_match(&format!("{rel}/"))) {
                     stack.push(full);
                 }
                 continue;
@@ -316,13 +335,15 @@ pub fn get_eligible_files(
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_priv_file = RE_PRIVATE_FILES.as_ref().is_some_and(|r| r.is_match(&name));
             let len = meta.len() as i64;
-            if !is_md
-                || !ext_allowed
-                || is_priv_file
-                || len > max_file_bytes
-                || test_wildcard_match(&rel, exclude_patterns)
+            if !is_md || !ext_allowed || is_priv_file || excludes.iter().any(|re| re.is_match(&rel))
             {
                 continue;
+            }
+            if len > max_file_bytes {
+                return Err("Sync file exceeds configured size limit".into());
+            }
+            if !meta.is_file() || !nhm_core::verified_file::is_regular_single_link(&full) {
+                return Err("Unable to verify a sync source file".into());
             }
             by_path.insert(
                 rel.clone(),

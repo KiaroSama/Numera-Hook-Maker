@@ -1,8 +1,9 @@
 //! Run identity, active marker, and result document persistence for `run-tests-guarded`.
 
-use crate::path_canonical::trim_trailing_dir_sep;
-use nhm_core::hash::sha256_hex;
-use nhm_core::json_io::write_json_file_atomic;
+use nhm_core::guarded_identity::{command_fingerprint, safe_run_id, state_path};
+use nhm_core::json_io::{acquire_file_lock, read_json_file, write_json_file_atomic};
+use nhm_core::process_tree::{ProcessIdentity, get_process_identity};
+use nhm_protocol::stop_ledger::get_local_project_key;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -31,10 +32,15 @@ pub struct GuardedRunResult {
     pub no_progress_seconds: f64,
     pub heartbeats: u64,
     #[serde(rename = "peakMemoryMB")]
-    pub peak_memory_mb: f64,
-    pub cpu_seconds: f64,
-    pub peak_tree_size: usize,
+    pub peak_memory_mb: Option<f64>,
+    pub cpu_seconds: Option<f64>,
+    pub peak_tree_size: Option<usize>,
+    pub memory_scope: String,
     pub leaked_process_ids: Vec<u32>,
+    pub leaked_process_identities: Vec<ProcessIdentity>,
+    pub leak_check_complete: bool,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
     pub last_progress: String,
     pub stdout_bytes: u64,
     pub stderr_bytes: u64,
@@ -45,71 +51,34 @@ pub struct GuardedRunResult {
 
 /// Canonical command fingerprint matching `Get-CommandFingerprint` (`32` hex chars).
 pub fn derive_command_fingerprint(exe: &str, args: &[String]) -> String {
-    let mut parts = Vec::with_capacity(args.len() + 1);
-    parts.push(exe.to_ascii_lowercase());
-    for a in args {
-        parts.push(a.clone());
-    }
-    let joined = parts.join("\0");
-    let full = sha256_hex(joined.as_bytes());
-    full[..32.min(full.len())].to_owned()
+    command_fingerprint(exe, args)
 }
 
 pub fn derive_project_key(cwd: &str) -> String {
-    let clean = trim_trailing_dir_sep(cwd).to_ascii_lowercase();
-    let full = sha256_hex(clean.as_bytes());
-    full[..12.min(full.len())].to_owned()
+    get_local_project_key(&nhm_core::paths::normalize_path(cwd))
 }
 
 pub fn derive_state_key(cwd: &str) -> String {
-    let clean = trim_trailing_dir_sep(cwd).to_ascii_lowercase();
-    let full = sha256_hex(clean.as_bytes());
-    full[..10.min(full.len())].to_owned()
+    derive_project_key(cwd)
 }
 
 pub fn derive_safe_run_id(run_id: &str) -> String {
-    let filtered: String = run_id
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    if filtered.is_empty() {
-        derive_state_key(run_id)
-    } else {
-        filtered
-    }
+    safe_run_id(run_id)
 }
 
 pub fn hookmaker_app_state_dir() -> PathBuf {
-    if let Ok(over) = std::env::var("HOOKMAKER_STATE_DIR")
-        && !over.trim().is_empty()
-    {
-        return PathBuf::from(over);
-    }
-    if let Ok(local) = std::env::var("LOCALAPPDATA")
-        && !local.trim().is_empty()
-    {
-        return PathBuf::from(local).join("NumeraHookMaker").join("state");
-    }
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("NumeraHookMaker")
-        .join("state")
+    nhm_core::guarded_identity::state_dir(dirs::data_local_dir)
 }
 
 pub fn active_marker_path(state_dir: &Path, cwd: &str, run_id: &str) -> PathBuf {
-    state_dir.join(format!(
-        "RunTestsGuarded-Active-{}-{}.json",
-        derive_state_key(cwd),
-        derive_safe_run_id(run_id)
-    ))
+    state_path(state_dir, "active", &derive_state_key(cwd), run_id)
 }
 
-pub fn write_active_marker(path: &Path, payload: &Value) {
+pub fn write_active_marker(path: &Path, payload: &Value) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let _ = write_json_file_atomic(payload.clone(), path.to_string_lossy().into_owned());
+    write_json_file_atomic(payload.clone(), path.to_string_lossy().into_owned()).map(|_| ())
 }
 
 pub fn remove_active_marker(path: &Path) {
@@ -125,27 +94,41 @@ pub fn write_guarded_result(result: &GuardedRunResult, path: &Path) -> Result<()
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let val = serde_json::to_value(result).map_err(|e| e.to_string())?;
-    write_json_file_atomic(val, path.to_string_lossy().into_owned())?;
+    let lock = acquire_file_lock(path, 2000)?;
+    if path.exists() {
+        if read_json_file(path.to_string_lossy().into_owned())? == val {
+            return Ok(());
+        }
+        return Err(format!(
+            "Guarded result path contains different evidence: {}",
+            path.display()
+        ));
+    }
+    lock.write_json_atomic(val.clone())?;
+    if read_json_file(path.to_string_lossy().into_owned())? != val {
+        return Err("Guarded result verification failed.".to_owned());
+    }
     Ok(())
 }
 
 pub fn default_result_json(state_dir: &Path, cwd: &str, run_id: &str) -> PathBuf {
-    state_dir.join(format!(
-        "TestCompletion-Result-{}-{}.json",
-        derive_state_key(cwd),
-        derive_safe_run_id(run_id)
-    ))
+    state_path(state_dir, "result", &derive_state_key(cwd), run_id)
 }
 
 pub fn build_active_marker_payload(result: &GuardedRunResult, owner_pid: u32) -> Value {
+    let owner = get_process_identity(owner_pid);
     json!({
-        "schema": 1,
+        "schema": 3,
         "runId": result.run_id,
         "projectKey": result.project_key,
         "projectFingerprint": result.project_fingerprint,
         "commandFingerprint": result.command_fingerprint,
         "fileName": result.file_name,
         "ownerPid": owner_pid,
+        "ownerProcessStartUtc": owner.as_ref().and_then(|entry| entry.creation_date).map(|dt| dt.to_rfc3339()),
+        "ownerExecutablePath": owner.map(|entry| entry.executable_path).unwrap_or_default(),
+        "workingDirectory": result.working_directory,
+        "markerCreatedUtc": result.started_utc,
         "startedUtc": result.started_utc,
     })
 }

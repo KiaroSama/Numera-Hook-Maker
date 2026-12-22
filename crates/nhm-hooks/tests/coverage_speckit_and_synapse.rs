@@ -15,6 +15,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let status = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -173,7 +174,7 @@ fn speckit_classify_enforces_declaration_chain_order_and_exemptions() {
 #[test]
 fn speckit_execute_covers_session_prompt_pointer_and_stop_blocks() {
     const CHILD: &str = "NHM_COV_SPECKIT_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -284,7 +285,7 @@ fn speckit_execute_covers_session_prompt_pointer_and_stop_blocks() {
 #[test]
 fn synapse_rules_check_covers_session_mid_reminder_stop_block_and_opt_out() {
     const CHILD: &str = "NHM_COV_SYNAPSE_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -421,3 +422,6 @@ fn synapse_rules_check_covers_session_mid_reminder_stop_block_and_opt_out() {
         root.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

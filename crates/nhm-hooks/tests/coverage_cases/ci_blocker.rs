@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -70,6 +70,7 @@ fn external_blocker_context_emits_once_and_deduplicates_same_session() {
         notice_path: &notice,
         state_dir: &state_dir,
         classification: "github-outage",
+        attempt: "fixture-attempt",
         reason: "Verified outage",
         sha7: SHA7,
         sha: SHA,
@@ -85,6 +86,26 @@ fn external_blocker_context_emits_once_and_deduplicates_same_session() {
 
     let second = emit_external_blocker_context(&input(), &mut c, &target);
     assert_eq!(second.kind, HookResultKind::Silent);
+    let changed = ExternalBlockerTarget {
+        reason: "New reason",
+        ..target
+    };
+    assert_eq!(
+        emit_external_blocker_context(&input(), &mut c, &changed).kind,
+        HookResultKind::Advisory
+    );
+    assert_eq!(
+        emit_external_blocker_context(&input(), &mut c, &changed).kind,
+        HookResultKind::Silent
+    );
+    let changed = ExternalBlockerTarget {
+        attempt: "next-attempt",
+        ..changed
+    };
+    assert_eq!(
+        emit_external_blocker_context(&input(), &mut c, &changed).kind,
+        HookResultKind::Advisory
+    );
 }
 
 #[test]
@@ -109,13 +130,29 @@ fn emit_ci_block_and_block_with_terminal_produce_expected_outcomes() {
     };
 
     let out = emit_ci_block(&input(), &bctx, "failed", "fp1", "CI red".to_owned());
-    assert_eq!(out.kind, HookResultKind::Block);
+    assert_eq!(out.kind, HookResultKind::Advisory);
     let out_no_fp = emit_ci_block(&input(), &bctx, "pending", "", "Wait".to_owned());
-    assert_eq!(out_no_fp.kind, HookResultKind::Block);
+    assert_eq!(out_no_fp.kind, HookResultKind::Advisory);
+    let policy = HashMap::from([("HOOK_ENFORCEMENT".to_owned(), "block".to_owned())]);
+    let explicit = CiBlockContext {
+        config: &policy,
+        ..bctx
+    };
+    assert_eq!(
+        emit_ci_block(
+            &input(),
+            &explicit,
+            "failed",
+            "explicit",
+            "CI red".to_owned()
+        )
+        .kind,
+        HookResultKind::Block
+    );
 
     let snap = empty_snap("fp2");
     let term = block_with_terminal(&input(), &mut c, &bctx, "unverified", "Bad", Some(&snap));
-    assert_eq!(term.kind, HookResultKind::Block);
+    assert_eq!(term.kind, HookResultKind::Advisory);
     assert!(state_path.is_file());
 }
 
@@ -178,7 +215,7 @@ fn recheck_external_blocker_handles_invalid_expired_recent_and_changed_states() 
     assert!(!ext_path.exists());
 
     // Expired TTL -> removed
-    let expired = (Utc::now() - Duration::minutes(2000)).to_rfc3339();
+    let expired = (Utc::now() - Duration::from_mins(2000)).to_rfc3339();
     fs::write(
         &ext_path,
         format!("{SHA}\n{REPO}\ngithub-outage\nreason\n{expired}\nfp\n{expired}\n"),
@@ -207,7 +244,7 @@ fn recheck_external_blocker_handles_invalid_expired_recent_and_changed_states() 
     ));
 
     // Past recheck window with no API snapshot -> refreshes and returns advisory
-    let old_check = (Utc::now() - Duration::minutes(60)).to_rfc3339();
+    let old_check = (Utc::now() - Duration::from_mins(60)).to_rfc3339();
     fs::write(
         &ext_path,
         format!("{SHA}\n{REPO}\ngithub-outage\nreason here\n{now}\nfp\n{old_check}\n"),
@@ -292,8 +329,8 @@ fn handle_empty_runs_branch_distinguishes_no_ci_security_only_manual_and_unprove
     .unwrap();
     let mut c2 = ctx(&dir, &cwd);
     let out2 = handle_empty_runs_branch(&input(), &mut c2, &bctx, &empty).unwrap();
-    assert_eq!(out2.kind, HookResultKind::Block);
-    assert!(out2.reason.contains("carryover") || out2.reason.contains("dispatch"));
+    assert_eq!(out2.kind, HookResultKind::Advisory);
+    assert!(out2.message.contains("carryover") || out2.message.contains("dispatch"));
 
     // Seed passing carryover destination with no skip marker so manual.compliant runs
     let mut c3 = ctx(&dir, &cwd);
@@ -315,8 +352,8 @@ fn handle_empty_runs_branch_distinguishes_no_ci_security_only_manual_and_unprove
         vec!["Regular commit".to_owned()],
     );
     let out3 = handle_empty_runs_branch(&input(), &mut c3, &bctx, &empty).unwrap();
-    assert_eq!(out3.kind, HookResultKind::Block);
-    assert!(out3.reason.contains("UNPROVEN") || out3.reason.contains("dispatch"));
+    assert_eq!(out3.kind, HookResultKind::Advisory);
+    assert!(out3.message.contains("UNPROVEN") || out3.message.contains("dispatch"));
 
     // Security-only workflow returns unproven block.
     fs::write(
@@ -330,8 +367,8 @@ fn handle_empty_runs_branch_distinguishes_no_ci_security_only_manual_and_unprove
         vec!["Regular commit".to_owned()],
     );
     let out4 = handle_empty_runs_branch(&input(), &mut c4, &bctx, &empty).unwrap();
-    assert_eq!(out4.kind, HookResultKind::Block);
-    assert!(out4.reason.contains("security-only") || out4.reason.contains("carryover"));
+    assert_eq!(out4.kind, HookResultKind::Advisory);
+    assert!(out4.message.contains("security-only") || out4.message.contains("carryover"));
 
     // Non-security workflow with no matching path changes -> Advisory once, then Silent.
     fs::write(

@@ -15,8 +15,7 @@ use crate::installer::settings::{
 use crate::path_canonical::{canonical_physical_dir, is_path_alias_of, paths_equal_platform};
 use crate::registry::model::{InstallRecord, InstallRegistry, RegistryRecord};
 use crate::registry::storage::{
-    enter_install_lifecycle, record_path, save_install_registry_unlocked,
-    with_install_registry_lock,
+    enter_install_lifecycle, save_install_registry_unlocked, with_install_registry_lock,
 };
 use crate::registry::validate::{get_canonical_client_settings_path, validate_managed_record};
 use crate::results::{ComponentStatus, OverallResult, ResultAccumulator};
@@ -222,7 +221,7 @@ fn execute(
             .any(|r| {
                 r.id != record.id
                     && r.hook_type == "Engine"
-                    && r.profile.eq_ignore_ascii_case(&record.profile)
+                    && r.profile == record.profile
                     && paths_equal_platform(&r.target_project_root, &record.target_project_root)
                     && !r.installed_client_names().is_empty()
             })
@@ -389,7 +388,9 @@ fn edit_client(
             {
                 if handler_belongs_to_install(handler, name, source, profile)
                     && (!sub.events.contains(ev)
-                        || (client == "codex" && handler["statusMessage"] != sub.status_message)
+                        || (client == "codex"
+                            && !sub.status_message.is_empty()
+                            && handler["statusMessage"] != sub.status_message)
                         || handler["type"] != "command"
                         || handler["timeout"].as_u64() != Some(sub.timeout)
                         || group.get("matcher").and_then(Value::as_str).unwrap_or("")
@@ -469,7 +470,7 @@ fn restore_pre_push(record: &InstallRecord, preview: bool) -> Result<(), String>
     let _guard = (!preview && dir.is_dir())
         .then(|| acquire_file_lock(&path, 2000))
         .transpose()?;
-    let prior = checked_file(&previous)?;
+    let prior = crate::installer::native_git::preserved_hook_state(&path, native)?;
     if checked_file(&path)? {
         let body = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         if !record.clients.values().flatten().any(|s| {
@@ -479,9 +480,6 @@ fn restore_pre_push(record: &InstallRecord, preview: bool) -> Result<(), String>
             )
         }) {
             return Err("Pre-push wrapper has changed. Manual review required.".into());
-        }
-        if prior != native.previous_hook_preserved {
-            return Err("Preserved hook has changed.".into());
         }
         if !preview && !prior {
             fs::remove_file(&path).map_err(|e| e.to_string())?;
@@ -514,8 +512,7 @@ fn persist(
         ) {
             check_forget(original, &full, mode)?;
         }
-        let path = record_path(tool, id)?;
-        if path.is_file() {
+        if let Some(path) = crate::registry::storage::find_record_file(tool, id)? {
             if let Some(next) = next {
                 write_json_file_atomic(
                     serde_json::to_value(next).map_err(|e| e.to_string())?,

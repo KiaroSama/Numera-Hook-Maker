@@ -38,6 +38,7 @@ pub const HARD_PRUNE_NAMES: &[&str] = &[
     ".ai",
     ".claude",
     ".codex",
+    ".kiro",
     "node_modules",
     ".venv",
     "venv",
@@ -205,12 +206,12 @@ pub fn get_cleanup_scan(
             {
                 continue;
             }
-            let kind = if task_set.contains(&name_lower) {
+            let kind = if review_set.contains(&name_lower) {
+                Some("review-dir")
+            } else if task_set.contains(&name_lower) {
                 Some("task-created-dir")
             } else if candidate_set.contains(&name_lower) {
                 Some("cache-dir")
-            } else if review_set.contains(&name_lower) {
-                Some("review-dir")
             } else {
                 None
             };

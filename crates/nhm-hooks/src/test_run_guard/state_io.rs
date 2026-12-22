@@ -5,14 +5,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
-use nhm_core::git_meta::get_repository_state_evidence;
-use nhm_core::json_io::{field, read_json_file, write_json_file_atomic};
+use nhm_core::clock::Utc;
+use nhm_core::git_meta::{RepositoryStateEvidence, get_repository_state_evidence};
+use nhm_core::json_io::{acquire_file_lock, field, read_json_file};
 use serde_json::{Value, json};
 
-use crate::common::hookmaker_state_dir;
-
-use super::command_analysis::get_safe_run_id;
 use super::guards::StateEntry;
 
 pub(crate) struct GuardConfig {
@@ -155,10 +152,7 @@ pub(crate) fn load_guard_config(config: &HashMap<String, String>) -> GuardConfig
 }
 
 pub(crate) fn guard_state_dir() -> PathBuf {
-    if let Some(dir) = hookmaker_state_dir() {
-        return dir;
-    }
-    std::env::temp_dir().join("HookMaker").join("state")
+    nhm_core::guarded_identity::state_dir(dirs::data_local_dir)
 }
 
 /// Reports the same fingerprint only once (`Test-ShouldReport`).
@@ -185,8 +179,7 @@ pub fn get_per_run_state_path(
     project_key: &str,
     run_id: &str,
 ) -> PathBuf {
-    let safe_id = get_safe_run_id(run_id);
-    state_directory.join(format!("TestRunGuard-{kind}-{project_key}-{safe_id}.json"))
+    nhm_core::guarded_identity::state_path(state_directory, kind, project_key, run_id)
 }
 
 /// Enumerates all per-run (and legacy unsuffixed) state entries for a project and kind.
@@ -195,47 +188,37 @@ pub fn get_per_run_state_entries(
     kind: &str,
     project_key: &str,
 ) -> Vec<StateEntry> {
-    if !state_directory.is_dir() {
-        return Vec::new();
-    }
-    let prefix = format!("TestRunGuard-{kind}-{project_key}-");
-    let legacy_name = format!("TestRunGuard-{kind}-{project_key}.json");
-    let mut paths: Vec<PathBuf> = Vec::new();
-    if let Ok(rd) = fs::read_dir(state_directory) {
-        for entry in rd.filter_map(Result::ok) {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".json") && (name.starts_with(&prefix) || name == legacy_name) {
-                paths.push(entry.path());
-            }
-        }
-    }
-    paths.sort();
+    get_per_run_state_entries_for_project(state_directory, kind, project_key, None)
+}
 
-    let mut entries = Vec::new();
+pub(crate) fn get_per_run_state_entries_for_project(
+    state_directory: &Path,
+    kind: &str,
+    project_key: &str,
+    project_root: Option<&str>,
+) -> Vec<StateEntry> {
     let now = Utc::now();
-    for path in paths {
-        let path_str = path.to_string_lossy().into_owned();
-        let Ok(doc) = read_json_file(path_str.clone()) else {
-            continue;
-        };
-        if doc.is_null() {
-            continue;
-        }
-        let mtime_utc = fs::metadata(&path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .map(DateTime::<Utc>::from);
-        let age_minutes = mtime_utc
-            .map(|m| (now - m).num_milliseconds() as f64 / 60_000.0)
+    crate::test_completion_check::evidence::get_completion_state_entries_for_project(
+        state_directory,
+        project_key,
+        kind,
+        project_root,
+        &mut Vec::new(),
+    )
+    .into_iter()
+    .map(|entry| {
+        let age_minutes = entry
+            .mtime_utc
+            .map(|m| (now - m).as_millis() as f64 / 60_000.0)
             .unwrap_or(f64::MAX);
-        entries.push(StateEntry {
-            doc,
-            path: path_str,
+        StateEntry {
+            doc: entry.doc,
+            path: entry.path,
             age_minutes,
-            mtime_utc,
-        });
-    }
-    entries
+            mtime_utc: entry.mtime_utc,
+        }
+    })
+    .collect()
 }
 
 /// Returns the binding state fingerprint for `project_root` (`Get-StateFingerprintFor`).
@@ -254,6 +237,26 @@ pub fn write_observed_record(
     project_fingerprint: &str,
 ) {
     let state = get_repository_state_evidence(project_root);
+    write_observed_record_with_state(
+        path,
+        project_root,
+        guarded,
+        run_id,
+        run_id_controlled,
+        (command_fingerprint, project_fingerprint),
+        &state,
+    );
+}
+
+pub(crate) fn write_observed_record_with_state(
+    path: &Path,
+    project_root: &str,
+    guarded: bool,
+    run_id: &str,
+    run_id_controlled: bool,
+    (command_fingerprint, project_fingerprint): (&str, &str),
+    state: &RepositoryStateEvidence,
+) {
     if state.state == "unavailable" {
         return;
     }
@@ -263,11 +266,12 @@ pub fn write_observed_record(
         project_fingerprint
     };
     let doc = json!({
-        "schema": 2,
-        "observedUtc": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        "schema": 3,
+        "observedUtc": Utc::now().utc_nanos(),
         "fingerprint": effective_fp,
         "projectFingerprint": effective_fp,
-        "projectKey": state.project_key,
+        "projectKey": nhm_protocol::stop_ledger::get_local_project_key(&nhm_core::paths::normalize_path(project_root)),
+        "workingDirectory": project_root,
         "repositoryState": state.state,
         "repositoryStateFingerprint": state.repository_state_fingerprint,
         "runId": run_id,
@@ -275,7 +279,21 @@ pub fn write_observed_record(
         "commandFingerprint": command_fingerprint,
         "guarded": guarded,
     });
-    let _ = write_json_file_atomic(doc, path.to_string_lossy().into_owned());
+    let Ok(lock) = acquire_file_lock(path, 2000) else {
+        return;
+    };
+    if path.exists() {
+        let Ok(previous) = read_json_file(path.to_string_lossy().into_owned()) else {
+            return;
+        };
+        if ["runId", "projectKey", "commandFingerprint"]
+            .iter()
+            .any(|key| previous.get(key) != doc.get(key))
+        {
+            return;
+        }
+    }
+    let _ = lock.write_json_atomic(doc);
 }
 
 pub(crate) fn val_str(doc: &Value, key: &str) -> String {

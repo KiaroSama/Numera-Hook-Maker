@@ -19,6 +19,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root)
         .env("USERPROFILE", root)
@@ -185,7 +186,7 @@ fn bridges_sync_write_remove_and_event_dispatch_work_hermetically() {
 #[test]
 fn status_scan_and_ci_review_cover_walk_upward_and_rejection_paths() {
     const CHILD: &str = "NHM_W2_MGR_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("app");
         let sub_claude = proj.join(".claude");
@@ -265,3 +266,6 @@ fn status_scan_and_ci_review_cover_walk_upward_and_rejection_paths() {
         root.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

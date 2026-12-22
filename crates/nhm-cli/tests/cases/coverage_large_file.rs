@@ -102,6 +102,27 @@ fn bounded_scan_reports_incomplete_without_raising_a_false_overflow() {
 }
 
 #[test]
+fn oversized_source_is_reported_as_incomplete() {
+    let env = IsolatedEnv::new();
+    config(&env, "LINE_THRESHOLD=120\nEXTENSIONS=rs\n");
+    fs::write(
+        env.project.join("oversize.rs"),
+        vec![b'a'; 3 * 1024 * 1024 + 1],
+    )
+    .unwrap();
+    fs::write(
+        env.project.join("excluded.bin"),
+        vec![b'a'; 3 * 1024 * 1024 + 1],
+    )
+    .unwrap();
+    let output = run(&env, "Stop");
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert!(output.stdout.contains("INCOMPLETE scan"));
+    assert!(output.stdout.contains("source byte ceiling"));
+    assert!(!output.stdout.contains("excluded.bin"));
+}
+
+#[test]
 fn reminder_preserves_signed_margin_for_supported_thresholds() {
     for (threshold, expected) in [(Some(50), -50), (Some(99), -1), (Some(100), 0), (None, 700)] {
         let env = IsolatedEnv::new();

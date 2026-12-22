@@ -43,6 +43,7 @@ fn build_fake_cli(bin: &Path, name: &str, body: &str) {
 fn run_child(test_name: &str, sentinel: &str, root: &Path, bin_dir: Option<&Path>) {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -71,7 +72,7 @@ fn run_child(test_name: &str, sentinel: &str, root: &Path, bin_dir: Option<&Path
 #[test]
 fn w5_dep_check_go_maven_gradle_composer_bundler_and_docker() {
     const CHILD: &str = "NHM_W5_DEP_CHECK";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -109,7 +110,7 @@ fn w5_dep_check_go_maven_gradle_composer_bundler_and_docker() {
 #[test]
 fn w5_git_sync_no_remote_and_open_pr_summaries() {
     const CHILD: &str = "NHM_W5_GIT_SYNC";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("repo");
         fs::create_dir_all(&proj).unwrap();
@@ -167,7 +168,7 @@ fn w5_git_sync_no_remote_and_open_pr_summaries() {
 #[test]
 fn w5_ignore_temp_cleanup_utf8_and_uv_bin_dir() {
     const CHILD: &str = "NHM_W5_MISC_HOOKS";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -236,3 +237,6 @@ fn w5_ignore_temp_cleanup_utf8_and_uv_bin_dir() {
         None,
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

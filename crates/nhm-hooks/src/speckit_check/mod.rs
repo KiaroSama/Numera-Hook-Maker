@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use nhm_protocol::evidence::{
@@ -30,6 +30,23 @@ use serde_json::Value;
 
 const DEFAULT_MAX_TRANSCRIPT_BYTES: u64 = 20_000_000;
 const REFRESH_DATE_MAX_BYTES: u64 = 1_048_576;
+
+fn verified_feature(path: &Path, root: &Path) -> bool {
+    use nhm_protocol::scope::is_reparse_or_symlink;
+    if !path.is_dir() || root.ancestors().any(is_reparse_or_symlink) || is_reparse_or_symlink(path)
+    {
+        return false;
+    }
+    let (Ok(effective), Ok(root)) = (fs::canonicalize(path), fs::canonicalize(root)) else {
+        return false;
+    };
+    if effective.parent() != Some(root.as_path()) {
+        return false;
+    }
+    ["spec.md", "tasks.md"]
+        .iter()
+        .all(|name| !is_reparse_or_symlink(&path.join(name)))
+}
 
 fn state_dir() -> Option<PathBuf> {
     let base = std::env::var("LOCALAPPDATA")
@@ -220,7 +237,7 @@ fn run_stop(
         if let Some(dir) = state_dir() {
             let gate_path = dir.join(format!(
                 "SpeckitCheck-gate-{}.txt",
-                short_hash(&cwd.to_ascii_lowercase())
+                nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd)
             ));
             if let Ok(prev) = fs::read_to_string(&gate_path)
                 && prev.trim() == fp
@@ -263,7 +280,7 @@ fn run_stop(
 
 fn check_monthly_refresh(cwd: &str, project_key: &str, sdir: Option<&Path>) -> Option<String> {
     let commands_path = Path::new(cwd).join(".ai").join("COMMANDS.md");
-    let mut last_refresh: Option<DateTime<Utc>> = None;
+    let mut last_refresh: Option<Utc> = None;
     if commands_path.is_file() {
         let meta = fs::metadata(&commands_path).ok()?;
         if meta.len() > REFRESH_DATE_MAX_BYTES {
@@ -278,22 +295,19 @@ fn check_monthly_refresh(cwd: &str, project_key: &str, sdir: Option<&Path>) -> O
                 continue;
             }
             for caps in date_re.captures_iter(line) {
-                if let Ok(d) = NaiveDate::parse_from_str(&caps[1], "%Y-%m-%d")
-                    && let Some(ndt) = d.and_hms_opt(0, 0, 0)
+                if let Some(dt) = Utc::midnight(&caps[1])
+                    && last_refresh.is_none_or(|cur| dt > cur)
                 {
-                    let dt = Utc.from_utc_datetime(&ndt);
-                    if last_refresh.is_none_or(|cur| dt > cur) {
-                        last_refresh = Some(dt);
-                    }
+                    last_refresh = Some(dt);
                 }
             }
         }
     }
 
-    let today = Utc::now().date_naive();
+    let today = Utc::now().timestamp().div_euclid(86_400);
     let due = match last_refresh {
         None => true,
-        Some(dt) => (today - dt.date_naive()).num_days() >= 30,
+        Some(dt) => today - dt.timestamp().div_euclid(86_400) >= 30,
     };
     if !due {
         return None;
@@ -359,7 +373,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     let specs_dir = Path::new(cwd).join("specs");
     let mut newest_feature = String::new();
-    let mut newest_tasks_utc: Option<DateTime<Utc>> = None;
+    let mut newest_tasks_utc: Option<Utc> = None;
     let mut feature_from_pointer = false;
     let mut specs_readable = true;
 
@@ -383,7 +397,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             let cand_path = Path::new(full_cand.trim_end_matches(['\\', '/']));
             let specs_clean = full_specs.trim_end_matches(['\\', '/']);
             if let Some(parent) = cand_path.parent()
-                && parent.to_string_lossy().eq_ignore_ascii_case(specs_clean)
+                && (if cfg!(windows) {
+                    parent.to_string_lossy().eq_ignore_ascii_case(specs_clean)
+                } else {
+                    parent == Path::new(specs_clean)
+                })
+                && verified_feature(cand_path, &specs_dir)
                 && cand_path.join("spec.md").is_file()
                 && let Some(leaf) = cand_path.file_name()
             {
@@ -394,7 +413,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     .or_else(|_| fs::metadata(cand_path))
                     .ok()
                     .and_then(|m| m.modified().ok())
-                    .map(DateTime::<Utc>::from);
+                    .map(Utc::from);
             }
         }
     }
@@ -409,7 +428,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             Ok(entries) => {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if !path.is_dir() || !path.join("spec.md").is_file() {
+                    if !verified_feature(&path, &specs_dir) || !path.join("spec.md").is_file() {
                         continue;
                     }
                     let tasks_path = path.join("tasks.md");
@@ -417,7 +436,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                         .or_else(|_| entry.metadata())
                         .ok()
                         .and_then(|m| m.modified().ok())
-                        .map(DateTime::<Utc>::from);
+                        .map(Utc::from);
                     if let Some(dt) = stamp
                         && newest_tasks_utc.is_none_or(|cur| dt > cur)
                     {
@@ -479,10 +498,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     );
 
     let session_id = input.session_id.as_deref().unwrap_or("");
-    let project_key = short_hash(&cwd.to_ascii_lowercase());
-    let stamp = newest_tasks_utc
-        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
-        .unwrap_or_default();
+    let project_key = nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd);
+    let stamp = newest_tasks_utc.map(|d| d.utc_nanos()).unwrap_or_default();
     let request_key = if event_name == "UserPromptSubmit" {
         let p = input
             .prompt

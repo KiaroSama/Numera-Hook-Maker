@@ -73,3 +73,9 @@ identity, not non-consumption. A complete discovery report can still contain
 unproved executable boundaries. A verified ancestor's postconditions may eventually
 provide one part of a checked proof, but this tool neither generates nor accepts
 such a proof. Full historical carryover acceptance remains separate.
+
+## Repository workload policy
+
+The obsolete checked-in PowerShell workload policy has been retired. It referred to workflows and steps that no longer run. The current public workflow set contains `ci.yml` (static checks, four native targets and the separate large fleet fixture), `coverage.yml` (Linux and Windows measurements), `gitleaks.yml` (secret scanning), and `release.yml` (version preflight, native packages, reusable CI/coverage/Gitleaks acceptance, protected signing, tag publication). Ordinary push, pull request and manual routes remain available, and release acceptance is separately bound to the source revision.
+
+A workload policy proposal must be derived from the exact committed workflows, applicable matrices and local reusable calls. Unknown paths, changed matrices or incomplete source review leave the workload unproven. Use the native `ci-review` preview and exact operator approval described in [the CI hook guide](HOOKS.md#ci-status-check). Reviewing inputs establishes neither a successful run nor authorization to enroll an installation.

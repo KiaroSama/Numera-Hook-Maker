@@ -77,6 +77,9 @@ fn load_validates_prefix_identifier_size_schema_and_template() {
         found,
         vec!["custom-a-git".to_owned(), "custom-z-note".to_owned()]
     );
+    let (_, diagnostics) = discover_names(root);
+    assert!(diagnostics.iter().any(|line| line.contains("badjson.json")));
+    assert!(diagnostics.iter().any(|line| line.contains("huge.json")));
     assert!(
         CustomHook::load(root, "custom-a-git")
             .unwrap()
@@ -145,6 +148,20 @@ fn output_handles_context_note_prompt_guard_tool_logger_and_other_templates() {
     let log_path = root.join("state/custom-hooks/log-1.log");
     let text = fs::read_to_string(&log_path).unwrap();
     assert!(text.contains("\"tool\":\"Read\""));
+
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&log_path)
+        .unwrap()
+        .set_len(16 * 1024 * 1024)
+        .unwrap();
+    assert!(
+        logger
+            .output(root, &input, None)
+            .unwrap_err()
+            .contains("limit")
+    );
+    assert_eq!(fs::metadata(&log_path).unwrap().len(), 16 * 1024 * 1024);
 
     // Non-file log path is refused
     fs::remove_file(&log_path).unwrap();

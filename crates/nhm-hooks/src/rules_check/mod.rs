@@ -147,7 +147,7 @@ pub fn execute(input: &HookInput, explicit_client: Option<ClientId>) -> HookOutp
     }
 
     let input_val = input.to_value();
-    let project_key = short_hash(&cwd.to_ascii_lowercase());
+    let project_key = nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd);
     let session_id = input.session_id.as_deref().unwrap_or("");
 
     if closing {

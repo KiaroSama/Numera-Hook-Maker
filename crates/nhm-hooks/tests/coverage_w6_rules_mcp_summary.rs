@@ -3,7 +3,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use nhm_core::hash::short_hash;
 use nhm_hooks::mcp_usage_check;
 use nhm_hooks::rules_check;
 use nhm_hooks::session_summary_check;
@@ -18,12 +17,14 @@ use tempfile::tempdir;
 fn run_child(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
         .env("LOCALAPPDATA", root.join("localdata"))
         .env("APPDATA", root.join("appdata"))
         .env("XDG_DATA_HOME", root.join("xdgdata"))
+        .env_remove("CLAUDE_PROJECT_DIR")
         .env("HOOKMAKER_ROOT", root.join("tool"))
         .output()
         .unwrap();
@@ -46,7 +47,7 @@ fn write_transcript(path: &Path, lines: &[String]) {
 #[test]
 fn w6_rules_check_unread_apk_ts_missing_and_research() {
     const CHILD: &str = "NHM_W6_RULES_CHECK";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let _client = push_hook_client_override(Some(ClientId::Claude));
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
@@ -242,7 +243,7 @@ fn w6_rules_check_unread_apk_ts_missing_and_research() {
 #[test]
 fn w6_mcp_usage_check_research_legacy_optout_block_and_advisory() {
     const CHILD: &str = "NHM_W6_MCP_USAGE";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let _client = push_hook_client_override(Some(ClientId::Claude));
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
@@ -250,8 +251,8 @@ fn w6_mcp_usage_check_research_legacy_optout_block_and_advisory() {
         fs::create_dir_all(&proj).unwrap();
         fs::create_dir_all(&sdir).unwrap();
         let proj_str = proj.to_string_lossy().into_owned();
-        let project_key = short_hash(&proj_str.to_ascii_lowercase());
-        let trigger_file = sdir.join(format!("McpUsageCheck-trigger-{project_key}.json"));
+        let project_key = nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(&proj_str);
+        let trigger_file = sdir.join(format!("McpUsageCheck-trigger-claude-{project_key}.json"));
         let env_path = root.join("tool/hooks/Mcp-Usage-Check/.env");
         fs::create_dir_all(env_path.parent().unwrap()).unwrap();
 
@@ -398,6 +399,10 @@ fn w6_mcp_usage_check_research_legacy_optout_block_and_advisory() {
         };
         let out_rel_ups = mcp_usage_check::execute(&inp_rel_ups, Some(ClientId::Claude));
         assert_eq!(out_rel_ups.kind, HookResultKind::Context);
+        let delivered =
+            nhm_protocol::client::deliver_hook_result(&out_rel_ups, Some(&inp_rel_ups), |_| Ok(()))
+                .unwrap();
+        assert!(delivered.emitted);
         fs::write(
             &trigger_file,
             json!({
@@ -436,7 +441,7 @@ fn w6_mcp_usage_check_research_legacy_optout_block_and_advisory() {
 #[test]
 fn w6_session_summary_persian_cooldown_compact_resume_blocked_and_failure() {
     const CHILD: &str = "NHM_W6_SESSION_SUMMARY";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let _client = push_hook_client_override(Some(ClientId::Claude));
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
@@ -444,7 +449,7 @@ fn w6_session_summary_persian_cooldown_compact_resume_blocked_and_failure() {
         fs::create_dir_all(&proj).unwrap();
         fs::create_dir_all(&sdir).unwrap();
         let proj_str = proj.to_string_lossy().into_owned();
-        let project_key = short_hash(&proj_str.to_lowercase());
+        let project_key = nhm_protocol::stop_ledger::get_local_project_key(&proj_str);
 
         let env_path = root.join("tool/hooks/Session-Summary-Check/.env");
         fs::create_dir_all(env_path.parent().unwrap()).unwrap();
@@ -553,6 +558,8 @@ fn w6_session_summary_persian_cooldown_compact_resume_blocked_and_failure() {
 
         // 5. Stop observes generation summary (no stop registration -> gate-registration-unknown),
         //    and next SessionStart reports past_failure once.
+        fs::create_dir_all(proj.join(".claude")).unwrap();
+        fs::write(proj.join(".claude/settings.local.json"), "{").unwrap();
         let mut ups_val = json!({
             "hook_event_name": "UserPromptSubmit",
             "cwd": proj_str,
@@ -578,6 +585,13 @@ fn w6_session_summary_persian_cooldown_compact_resume_blocked_and_failure() {
             transcript_path: Some(tx_gen.to_string_lossy().into_owned()),
             ..Default::default()
         };
+        let closing = nhm_protocol::stop_ledger_closing::get_closing_assistant_text(
+            &inp_stop.to_value(),
+            1_000_000,
+        );
+        assert!(closing.known, "closing text was not discovered");
+        assert!(session_summary_check::generation::test_generation_summary_text(&closing.text));
+        assert!(!nhm_protocol::receipts::get_required_stop_gates(&inp_stop.to_value()).known);
         assert_eq!(
             session_summary_check::execute(&inp_stop, Some(ClientId::Claude)).kind,
             HookResultKind::Silent
@@ -704,3 +718,6 @@ fn w6_generation_schema_readiness_edges() {
     assert!(rr.ready);
     assert!(rr.missing.is_empty());
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

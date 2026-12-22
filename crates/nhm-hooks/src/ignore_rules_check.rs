@@ -54,13 +54,7 @@ const BASE_PATTERNS: &[&str] = &[
 ];
 
 fn hookmaker_state_dir() -> Option<PathBuf> {
-    std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::data_local_dir)
-        .map(|b| b.join("HookMaker").join("state"))
+    nhm_core::paths::hookmaker_state_dir(dirs::data_local_dir)
 }
 
 fn read_hook_env() -> HashMap<String, String> {

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::short_hash;
 use nhm_hooks::ci_status_check::{
     api::{
@@ -104,6 +104,7 @@ fn run_isolated(test_name: &str, sentinel: &str, root: &Path, extra_env: &[(&str
     fs::create_dir_all(root.join("tmp")).unwrap();
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("LOCALAPPDATA", root.join("localdata"))
         .env("APPDATA", root.join("appdata"))
@@ -163,7 +164,7 @@ fn make_ctx(state_dir: &Path, cwd: &str, sid: &str) -> CiRuntimeCtx {
 #[test]
 fn execute_handles_wait_receipt_external_blocker_and_cached_state_cross_platform() {
     const CHILD: &str = "NHM_COV_W2_CI_STATE";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         fs::create_dir_all(s.join("tmp")).unwrap();
         let state = state_dir_for(s);
@@ -191,8 +192,8 @@ fn execute_handles_wait_receipt_external_blocker_and_cached_state_cross_platform
         );
 
         // Expired pending wait receipt -> Observe resolves to deadline Advisory.
-        let first = Utc::now() - Duration::minutes(40);
-        let due = first + Duration::minutes(30);
+        let first = Utc::now() - Duration::from_mins(40);
+        let due = first + Duration::from_mins(30);
         fs::write(
             &wait_path,
             json!({
@@ -220,17 +221,17 @@ fn execute_handles_wait_receipt_external_blocker_and_cached_state_cross_platform
         let _ = fs::remove_file(&wait_path);
 
         // Owner-lost pending wait receipt (current PID with wrong start time).
-        let now_first = Utc::now() - Duration::minutes(2);
+        let now_first = Utc::now() - Duration::from_mins(2);
         fs::write(
             &wait_path,
             json!({
                 "schema": 1,
                 "sha": sha,
                 "firstUtc": now_first.to_rfc3339(),
-                "deadlineUtc": (now_first + Duration::minutes(30)).to_rfc3339(),
+                "deadlineUtc": (now_first + Duration::from_mins(30)).to_rfc3339(),
                 "outcome": "pending",
                 "ownerPid": std::process::id(),
-                "ownerStartedUtc": (now_first - Duration::hours(5)).to_rfc3339(),
+                "ownerStartedUtc": (now_first - Duration::from_hours(5)).to_rfc3339(),
                 "heartbeatUtc": Utc::now().to_rfc3339(),
                 "continued": false,
                 "reporter": ""
@@ -272,7 +273,7 @@ fn execute_handles_wait_receipt_external_blocker_and_cached_state_cross_platform
         fs::write(&ext_path, "invalid\n").unwrap();
         fs::write(&state_path, format!("{sha}\nfailed\n{now_iso}\n")).unwrap();
         let failed_out = execute(&stop_input, Some(ClientId::Claude));
-        assert_eq!(failed_out.kind, HookResultKind::Block);
+        assert_eq!(failed_out.kind, HookResultKind::Advisory);
         assert!(
             failed_out.message.contains("failed"),
             "{}",
@@ -314,8 +315,8 @@ fn cli_wait_deadline_wait_terminal_and_api_helpers_cross_platform() {
 
     // Pre-create wait receipt whose deadline is 2s from now -> secs < 5 triggers deadline without gh.
     let wait_path = get_ci_wait_path(&state, REPO, &sha);
-    let first = Utc::now() - Duration::seconds(30 * 60 - 2);
-    let due = first + Duration::minutes(30);
+    let first = Utc::now() - Duration::from_secs(30 * 60 - 2);
+    let due = first + Duration::from_mins(30);
     fs::write(
         &wait_path,
         json!({
@@ -463,7 +464,7 @@ fn cli_wait_deadline_wait_terminal_and_api_helpers_cross_platform() {
 #[test]
 fn blocker_empty_runs_and_recheck_branches_cross_platform() {
     const CHILD: &str = "NHM_COV_W2_CI_BLOCKER";
-    let Some(sandbox) = env::var_os(CHILD) else {
+    let Some(sandbox) = child_root::resolve(CHILD) else {
         let dir = tempfile::TempDir::new().unwrap();
         run_isolated(
             "blocker_empty_runs_and_recheck_branches_cross_platform",
@@ -544,7 +545,7 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
     )
     .unwrap();
     let out_sec = handle_empty_runs_branch(&sec_input, &mut ctx, &bctx_sec, &empty_target).unwrap();
-    assert_eq!(out_sec.kind, HookResultKind::Block);
+    assert_eq!(out_sec.kind, HookResultKind::Advisory);
     assert!(
         out_sec.message.contains("security-only"),
         "{}",
@@ -587,7 +588,7 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
     )
     .unwrap();
     let out_man = handle_empty_runs_branch(&man_input, &mut ctx, &bctx_man, &empty_target).unwrap();
-    assert_eq!(out_man.kind, HookResultKind::Block);
+    assert_eq!(out_man.kind, HookResultKind::Advisory);
     assert!(
         out_man.message.contains("final dispatch missing"),
         "{}",
@@ -599,6 +600,7 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
         notice_path: &notice_path,
         state_dir: &state,
         classification: "github-outage",
+        attempt: "fixture-attempt",
         reason: "Upstream incident confirmed",
         sha7,
         sha,
@@ -612,7 +614,7 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
     assert_eq!(dup_ctx.kind, HookResultKind::Silent);
 
     let settings = nhm_hooks::ci_status_check::api::CiSettings::from_env(&HashMap::new());
-    let old = (Utc::now() - Duration::hours(48)).to_rfc3339();
+    let old = (Utc::now() - Duration::from_hours(48)).to_rfc3339();
     fs::write(
         &ext_path,
         format!("{sha}\n{REPO}\ngithub-outage\nold outage\n{old}\nfp\n{old}\n"),
@@ -638,3 +640,6 @@ fn blocker_empty_runs_and_recheck_branches_cross_platform() {
 
 #[path = "coverage_w2_ci/status_gh.rs"]
 mod status_gh;
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

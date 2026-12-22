@@ -7,7 +7,6 @@ use std::time::UNIX_EPOCH;
 use nhm_core::hash::short_hash;
 use nhm_core::mcp_disable::{get_project_disabled_mcp_servers, test_mcp_server_disabled};
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
-use nhm_protocol::delivery::{get_delivery_identity, invoke_delivery_claim};
 use nhm_protocol::scope::test_codebase_structure_prompt;
 use regex::Regex;
 use serde_json::Value;
@@ -164,33 +163,22 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     let session_id = input.session_id.as_deref().unwrap_or("");
     let fp = short_hash(&format!("{session_id}|graphread|{graph_token}"));
-    if let Some(dir) = hookmaker_state_dir() {
-        let sp = dir.join(format!(
-            "GraphReadCheck-prompt-{}.txt",
-            short_hash(&cwd.to_ascii_lowercase())
+    let client_label = nhm_protocol::client::client_label(
+        client.or_else(nhm_protocol::client::get_hook_client_id),
+    );
+    let marker = hookmaker_state_dir().map(|dir| {
+        let path = dir.join(format!(
+            "GraphReadCheck-prompt-{client_label}-{}.txt",
+            nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd)
         ));
-        if let Ok(prev) = fs::read_to_string(&sp)
-            && prev.trim() == fp
-        {
-            return silent_output(event_name, client);
-        }
-        let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(&sp, &fp);
-
-        let mut claim_path = sp.as_os_str().to_os_string();
-        claim_path.push(".claims.json");
-        let val = input.to_value();
-        if let Ok(c) = invoke_delivery_claim(
-            Path::new(&claim_path),
-            &get_delivery_identity(&val),
-            &fp,
-            -1,
-            false,
-        ) && (!c.ok || !c.admitted)
-        {
-            return silent_output(event_name, client);
-        }
+        (path, fp)
+    });
+    if marker
+        .as_ref()
+        .is_some_and(|(path, fp)| fs::read_to_string(path).is_ok_and(|old| old.trim() == fp))
+    {
+        return silent_output(event_name, client);
     }
-
     message_output(event_name, HookResultKind::Context, HOOK_NAME, note, client)
+        .with_delivery_marker(marker)
 }

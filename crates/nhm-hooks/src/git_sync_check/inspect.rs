@@ -133,24 +133,22 @@ pub(super) fn get_local_branch_list(repo_path: &str) -> Vec<LocalBranchEntry> {
 
 pub(super) fn get_worktree_dirty_fingerprint(worktree_path: &str) -> String {
     let timer = Instant::now();
-    let Ok(out) = Command::new("git")
-        .args([
+    let (ok, _, output) = super::extras::run_git_inspection(
+        Command::new("git").args([
             "-C",
             worktree_path,
             "status",
             "--porcelain=v2",
             "-z",
             "--untracked-files=all",
-        ])
-        .output()
-    else {
-        return String::new();
-    };
-    if !out.status.success() || timer.elapsed().as_millis() >= 5000 {
+        ]),
+        5,
+    );
+    if !ok || timer.elapsed().as_millis() >= 5000 {
         return String::new();
     }
     let root = normalize_path(worktree_path);
-    let mut records = out.stdout.split(|&b| b == 0);
+    let mut records = output.as_bytes().split(|&b| b == 0);
     let mut parts_to_hash: Vec<String> = Vec::new();
     let mut total_bytes = 0u64;
     let mut file_count = 0usize;

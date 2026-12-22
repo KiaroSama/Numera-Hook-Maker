@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::json_io::acquire_file_lock;
 use nhm_protocol::client::ClientId;
 use nhm_protocol::client_override::push_hook_client_override;
@@ -23,32 +23,19 @@ use nhm_protocol::task_identity::{
 use serde_json::{Map, Value, json};
 use tempfile::tempdir;
 
+#[path = "../../nhm-core/tests/support/isolated.rs"]
+mod isolated;
+
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path, extra_env: &[(&str, &str)]) {
-    let mut cmd = Command::new(env::current_exe().unwrap());
-    cmd.args(["--exact", test_name, "--nocapture"])
-        .env(sentinel, root)
-        .env("HOME", root.join("home"))
-        .env("USERPROFILE", root.join("home"))
-        .env("LOCALAPPDATA", root.join("localdata"))
-        .env("APPDATA", root.join("appdata"))
-        .env("XDG_DATA_HOME", root.join("xdgdata"))
-        .env_remove("HOOKMAKER_STOP_CORRECTION_BUDGET");
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "{test_name} failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let mut cmd = isolated::command(test_name, sentinel, root);
+    cmd.env_remove("HOOKMAKER_STOP_CORRECTION_BUDGET");
+    isolated::run(cmd, extra_env);
 }
 
 #[test]
 fn w6_task_identity_error_capacity_and_edge_branches() {
     const CHILD: &str = "NHM_W6_TASK_ID";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -307,7 +294,7 @@ fn w6_task_identity_error_capacity_and_edge_branches() {
 #[test]
 fn w6_stop_ledger_budget_validation_locks_and_admission_edges() {
     const CHILD: &str = "NHM_W6_STOP_LEDGER";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -370,7 +357,7 @@ fn w6_stop_ledger_budget_validation_locks_and_admission_edges() {
         );
 
         let now_ts = Utc::now().to_rfc3339();
-        let old_ts = (Utc::now() - Duration::days(30)).to_rfc3339();
+        let old_ts = (Utc::now() - Duration::from_hours(720)).to_rfc3339();
         let mut full_entries = Map::new();
         for i in 0..4097 {
             full_entries.insert(format!("e{i}"), json!({"blockedUtc": now_ts}));
@@ -662,4 +649,140 @@ fn w6_delivery_claim_capacity_lock_and_invalid_tick_branches() {
     let over_cap = invoke_delivery_claim(&cap_path, "k-0", "fp", 10, true).unwrap();
     assert!(!over_cap.ok);
     assert_eq!(over_cap.reason, "capacity");
+}
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;
+
+#[test]
+fn regression_fleet_delivery_and_bridge() {
+    use nhm_protocol::bridge::{translate_antigravity_to_claude, translate_opencode_to_claude};
+    use nhm_protocol::client::{HookInput, HookOutput, HookResultKind, deliver_hook_result};
+    use nhm_protocol::receipts::parse_native_hook_command;
+    const CHILD: &str = "NHM_FLEET_DELIVERY_BRIDGE";
+    if let Some(root) = child_root::resolve(CHILD) {
+        let _cg = push_hook_client_override(Some(ClientId::Codex));
+        let root = Path::new(&root);
+        let cwd = root.to_str().unwrap();
+        let marker = root.join("marker.txt");
+        let input = HookInput::from_value(
+            json!({"cwd":cwd,"session_id":"delivery","hook_event_name":"UserPromptSubmit"}),
+        )
+        .unwrap();
+        let output = HookOutput::new("UserPromptSubmit", HookResultKind::Context)
+            .with_hook_name("Fixture")
+            .with_message("new notification")
+            .with_delivery_marker(Some((marker.clone(), "committed".into())));
+        let failed = deliver_hook_result(&output, Some(&input), |_| {
+            Err(std::io::Error::other("broken pipe"))
+        });
+        assert!(failed.is_err());
+        assert!(!marker.exists());
+        assert!(
+            deliver_hook_result(&output, Some(&input), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
+        assert_eq!(fs::read_to_string(marker).unwrap(), "committed");
+        assert!(
+            !deliver_hook_result(&output, Some(&input), |_| panic!("proven duplicate wrote"))
+                .unwrap()
+                .emitted
+        );
+        let missing =
+            HookInput::from_value(json!({"cwd":cwd,"hook_event_name":"UserPromptSubmit"})).unwrap();
+        assert!(
+            deliver_hook_result(&output, Some(&missing), |_| Ok(()))
+                .unwrap()
+                .degraded
+        );
+        let mut new_session = input;
+        new_session.session_id = Some("new-session".into());
+        assert!(
+            deliver_hook_result(&output, Some(&new_session), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
+
+        let base = json!({"hookEventName":"PreInvocation","conversationId":"ag","invocationId":"one","lastUserInput":"hello"});
+        assert!(
+            !translate_antigravity_to_claude(&base, root)
+                .unwrap()
+                .deduped
+        );
+        assert!(
+            translate_antigravity_to_claude(&base, root)
+                .unwrap()
+                .deduped
+        );
+        let mut next = base.clone();
+        next["invocationId"] = json!("two");
+        assert!(
+            !translate_antigravity_to_claude(&next, root)
+                .unwrap()
+                .deduped
+        );
+        let mut unbound = next.clone();
+        unbound.as_object_mut().unwrap().remove("conversationId");
+        assert!(
+            !translate_antigravity_to_claude(&unbound, root)
+                .unwrap()
+                .deduped
+        );
+        assert!(
+            !translate_antigravity_to_claude(&unbound, root)
+                .unwrap()
+                .deduped
+        );
+        let stop = translate_opencode_to_claude(&json!({"hook":"Stop"}), root).unwrap();
+        assert!(stop.payload.get("session_id").is_none());
+        assert!(stop.payload.get("last_assistant_message").is_none());
+        let stop = translate_opencode_to_claude(
+            &json!({"hook":"Stop","sessionID":"default","lastAssistantMessage":""}),
+            root,
+        )
+        .unwrap();
+        assert_eq!(stop.payload["session_id"], "default");
+        assert_eq!(stop.payload["last_assistant_message"], "");
+
+        let registration = parse_native_hook_command(r#""C:/Program Files/Numera Hook Maker.exe" hook Speckit-Check --client codex --profile "Case A" --config-path "C:/a b/config.json" --record-id abcdef1234"#).unwrap().unwrap();
+        assert_eq!(registration.hook, "Speckit-Check");
+        assert_eq!(registration.profile.as_deref(), Some("Case A"));
+        assert_eq!(registration.record_id.as_deref(), Some("abcdef1234"));
+        assert!(
+            parse_native_hook_command(
+                "numera-hook-maker hook Speckit-Check --client codex --client claude"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_native_hook_command(
+                "numera-hook-maker hook Speckit-Check --client codex --record-id invalid"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_native_hook_command(
+                "numera-hook-maker hook Speckit-Check --client codex --profile"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_native_hook_command("echo numera-hook-maker hook Speckit-Check")
+                .unwrap()
+                .is_none()
+        );
+
+        let lower = get_stop_project_key(&format!("{cwd}/foo"));
+        let upper = get_stop_project_key(&format!("{cwd}/Foo"));
+        assert_eq!(lower == upper, cfg!(windows));
+        return;
+    }
+    let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    run_isolated(
+        "regression_fleet_delivery_and_bridge",
+        CHILD,
+        root.path(),
+        &[],
+    );
 }

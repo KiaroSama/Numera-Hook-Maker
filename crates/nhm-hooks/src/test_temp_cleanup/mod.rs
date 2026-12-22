@@ -5,12 +5,12 @@ pub mod discovery;
 pub mod git_state;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_repo_state_fingerprint;
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::{read_json_file, write_json_file_atomic};
@@ -19,8 +19,8 @@ use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use serde_json::{Value, json};
 
 use crate::common::{
-    GateReceiptGuard, StopTarget, hookmaker_state_dir, message_output, read_hook_env_for,
-    silent_output, stop_block_output, test_stop_stand_down,
+    GateReceiptGuard, StopTarget, message_output, read_hook_env_for, silent_output,
+    stop_block_output, test_stop_stand_down,
 };
 
 use discovery::{
@@ -121,10 +121,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     {
         return receipt.finish(silent_output(event_name, client));
     }
-    let Some(state_dir) = hookmaker_state_dir() else {
-        return receipt.finish(silent_output(event_name, client));
-    };
-    let project_key = short_hash(&project_root.to_lowercase());
+    let state_dir = nhm_core::guarded_identity::state_dir(dirs::data_local_dir);
+    let project_key = nhm_protocol::stop_ledger::get_local_project_key(&project_root);
     let (baseline_path, hook_state_path) =
         resolve_session_paths(&state_dir, &project_key, &session_id);
     let result_path = state_dir.join(format!("TestTempCleanup-result-{project_key}.json"));
@@ -155,7 +153,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 causes.insert("candidate-metadata-unreadable".to_owned());
             }
             let modified_utc = match fs::symlink_metadata(&c.path).and_then(|m| m.modified()) {
-                Ok(t) => DateTime::<Utc>::from(t).to_rfc3339(),
+                Ok(t) => Utc::from(t).to_rfc3339(),
                 Err(_) => {
                     causes.insert("candidate-metadata-unreadable".to_owned());
                     String::new()
@@ -181,6 +179,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         }
         let all_causes: Vec<String> = causes.into_iter().collect();
         let baseline = json!({
+            "schema": 1,
             "sessionId": session_id,
             "projectKey": project_key,
             "repoStateFingerprint": get_repo_state_fingerprint(&project_root),
@@ -189,7 +188,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             "timestampUtc": Utc::now().to_rfc3339(),
             "candidates": records,
         });
-        publish_baseline_atomic(&baseline, &baseline_path);
+        if let Err(error) = publish_baseline_atomic(&baseline, &baseline_path) {
+            eprintln!("Cleanup baseline publication skipped: {error}");
+        }
         return receipt.finish(silent_output(event_name, client));
     }
 
@@ -207,14 +208,46 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             || session_id.is_empty()
         {
             causes.insert("baseline-session-mismatch".to_owned());
+        } else if base.get("projectKey").and_then(Value::as_str) != Some(project_key.as_str())
+            || base.get("schema").is_some_and(|v| v.as_u64() != Some(1))
+            || base.get("scanComplete").and_then(Value::as_bool) != Some(true)
+            || base
+                .get("partialCauses")
+                .and_then(Value::as_array)
+                .is_none_or(|causes| !causes.is_empty())
+            || base.get("candidates").and_then(Value::as_array).is_none()
+        {
+            causes.insert("classification-incomplete".to_owned());
         } else {
             baseline_available = true;
             if let Some(cands) = base.get("candidates").and_then(Value::as_array) {
                 for rec in cands {
                     let rp = rec.get("relPath").and_then(Value::as_str).unwrap_or("");
-                    if !rp.is_empty() {
+                    let key = if cfg!(windows) {
+                        rp.to_lowercase()
+                    } else {
+                        rp.to_owned()
+                    };
+                    let valid_path = !rp.is_empty()
+                        && !Path::new(rp).is_absolute()
+                        && !rp.contains(':')
+                        && !rp
+                            .split(['/', '\\'])
+                            .any(|part| matches!(part, "" | "." | ".."));
+                    if valid_path
+                        && rec.get("sizeBytes").and_then(Value::as_i64).is_some()
+                        && rec.get("sizeBounded").and_then(Value::as_bool).is_some()
+                        && rec
+                            .get("modifiedUtc")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| Utc::parse_from_rfc3339(s).is_ok())
+                        && rec.get("kind").and_then(Value::as_str).is_some()
+                        && rec.get("isDir").and_then(Value::as_bool).is_some()
+                        && rec.get("isLink").and_then(Value::as_bool).is_some()
+                        && !baseline_map.contains_key(&key)
+                    {
                         baseline_map.insert(
-                            rp.to_owned(),
+                            key,
                             BaselineSnapshotEntry {
                                 size_bytes: rec
                                     .get("sizeBytes")
@@ -233,6 +266,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                                     .to_owned(),
                             },
                         );
+                    } else {
+                        baseline_available = false;
+                        causes.insert("classification-incomplete".to_owned());
                     }
                 }
             }
@@ -302,7 +338,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         let size = get_candidate_size(Path::new(&c.path), c.is_dir, c.is_link);
         let mut metadata_ok = size.ok;
         let modified_utc = match fs::symlink_metadata(&c.path).and_then(|m| m.modified()) {
-            Ok(t) => DateTime::<Utc>::from(t).to_rfc3339(),
+            Ok(t) => Utc::from(t).to_rfc3339(),
             Err(_) => {
                 metadata_ok = false;
                 String::new()
@@ -320,7 +356,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         }
 
         let (existed_at_start, session_delta) = if baseline_available {
-            if let Some(before) = baseline_map.get(&rel) {
+            let key = if cfg!(windows) {
+                rel.to_lowercase()
+            } else {
+                rel.clone()
+            };
+            if let Some(before) = baseline_map.get(&key) {
                 let delta = if before.modified_utc != modified_utc {
                     "modified"
                 } else if before.size_bounded || size.bounded {
@@ -348,7 +389,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             "protected"
         } else if matches!(c.kind, "review-dir" | "review-file") {
             "review-or-diagnostic"
-        } else if !baseline_available {
+        } else if !baseline_available || existed_at_start == "yes" {
             "ambiguous"
         } else if matches!(c.kind, "task-created-dir" | "task-created-file") {
             if session_delta == "appeared" {
@@ -468,17 +509,6 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         "timestampUtc": Utc::now().to_rfc3339(),
     });
     let _ = write_json_file_atomic(record, result_path.to_string_lossy().into_owned());
-    let _ = write_json_file_atomic(
-        json!({
-            "sessionId": session_id,
-            "evidenceFingerprint": evidence_fp,
-            "reportedDisposable": disposable_now,
-            "category": category,
-            "updatedUtc": Utc::now().to_rfc3339(),
-        }),
-        hook_state_path.to_string_lossy().into_owned(),
-    );
-
     if matches!(category, "clean" | "partial" | "unknown") || evidence_fp == last_evidence_fp {
         return receipt.finish(silent_output(event_name, client));
     }
@@ -541,28 +571,49 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         lines.push(inst.to_owned());
     }
     let msg = lines.join("\n");
-    if blocking {
-        receipt.finish(stop_block_output(
+    let mut output = if blocking {
+        stop_block_output(
             input,
             StopTarget {
                 hook_name: "Test-Temp-Cleanup",
                 event_name,
                 finding_fingerprint: &evidence_fp,
-                condition: "unsafe-delete",
+                condition: "test-cache-residue",
             },
             msg,
             &cfg,
             client,
-        ))
+        )
     } else {
-        receipt.finish(message_output(
+        message_output(
             event_name,
             HookResultKind::Advisory,
             "Test-Temp-Cleanup",
             msg,
             client,
-        ))
+        )
+    };
+    if matches!(
+        output.kind,
+        HookResultKind::Advisory | HookResultKind::Block
+    ) {
+        previously_reported.extend(
+            findings
+                .iter()
+                .take(max_findings)
+                .filter(|f| f.classification == "likely-disposable")
+                .map(|f| f.rel_path.clone()),
+        );
+        let report_state = json!({
+            "sessionId": session_id,
+            "evidenceFingerprint": evidence_fp,
+            "reportedDisposable": previously_reported,
+            "category": category,
+            "updatedUtc": Utc::now().to_rfc3339(),
+        });
+        output = output.with_delivery_marker(Some((hook_state_path, report_state.to_string())));
     }
+    receipt.finish(output)
 }
 
 fn resolve_session_paths(
@@ -587,25 +638,35 @@ fn resolve_session_paths(
     (bp, sp)
 }
 
-fn publish_baseline_atomic(value: &Value, path: &Path) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = PathBuf::from(format!(
-        "{}.{}.tmp",
-        path.display(),
-        Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
-    if let Ok(json_text) = serde_json::to_string_pretty(value)
-        && let Ok(mut f) = OpenOptions::new().write(true).create_new(true).open(&tmp)
-        && f.write_all(json_text.as_bytes()).is_ok()
-    {
-        drop(f);
-        if !path.exists() {
-            let _ = fs::rename(&tmp, path);
+fn publish_baseline_atomic(value: &Value, path: &Path) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Invalid baseline target.".to_owned())?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut temp, value).map_err(|e| e.to_string())?;
+    temp.flush().map_err(|e| e.to_string())?;
+    match temp.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let winner = read_json_file(path.to_string_lossy().into_owned())?;
+            if winner.is_object()
+                && winner.get("projectKey") == value.get("projectKey")
+                && winner.get("sessionId") == value.get("sessionId")
+                && winner.get("schema") == value.get("schema")
+                && winner
+                    .get("scanComplete")
+                    .and_then(Value::as_bool)
+                    .is_some()
+                && winner.get("candidates").and_then(Value::as_array).is_some()
+            {
+                Ok(())
+            } else {
+                Err("Competing cleanup baseline cannot be verified.".to_owned())
+            }
         }
+        Err(error) => Err(error.to_string()),
     }
-    let _ = fs::remove_file(&tmp);
 }
 
 fn collect_rel_paths(cands: &[discovery::CandidateEntry], root: &str) -> Vec<String> {

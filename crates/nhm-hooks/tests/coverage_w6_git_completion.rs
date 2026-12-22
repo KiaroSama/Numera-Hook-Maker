@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::paths::normalize_path;
 use nhm_core::process_tree::get_process_snapshot;
@@ -26,6 +26,7 @@ fn canonical_dir(path: &Path) -> PathBuf {
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path, extra_env: &[(&str, &str)]) {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -106,7 +107,7 @@ fn git_run(input: HookInput) -> nhm_protocol::client::HookOutput {
 #[test]
 fn w6_git_sync_pretool_stop_advisory_dirty_and_extras() {
     const CHILD: &str = "NHM_W6_GIT_SYNC";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = canonical_dir(Path::new(&sb));
         let (origin, repo) = (root.join("origin.git"), root.join("repo"));
         let (wt1, wt2) = (root.join("wt1"), root.join("wt2"));
@@ -266,10 +267,10 @@ fn w6_git_sync_pretool_stop_advisory_dirty_and_extras() {
 #[test]
 fn w6_completion_cli_resolve_and_disposition_end_to_end() {
     const CHILD: &str = "NHM_W6_TCC_CLI";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = canonical_dir(Path::new(&sb));
         let proj = root.join("proj");
-        let state = root.join("localdata").join("HookMaker").join("state");
+        let state = root.join("state");
         fs::create_dir_all(proj.join(".ai")).unwrap();
         fs::create_dir_all(&state).unwrap();
         git(&proj, &["init", "-b", "main"]);
@@ -278,7 +279,7 @@ fn w6_completion_cli_resolve_and_disposition_end_to_end() {
         commit_file(&proj, "seed.txt", "ok\n", "seed");
 
         let cwd = normalize_path(&proj.to_string_lossy());
-        let pk = short_hash(&cwd.to_lowercase());
+        let pk = nhm_protocol::stop_ledger::get_local_project_key(&cwd);
         let now = Utc::now();
         let ledger_path = state.join(format!("TestCompletionCheck-{pk}.json"));
 
@@ -296,7 +297,7 @@ fn w6_completion_cli_resolve_and_disposition_end_to_end() {
         let err_time = apply_disposition_cli(&cwd, &req_path, &tx_path, record_id).unwrap_err();
         assert!(err_time.contains("invalid/missing"), "{err_time}");
 
-        let created = (now - Duration::seconds(10)).to_rfc3339();
+        let created = (now - Duration::from_secs(10)).to_rfc3339();
         let req_val = json!({
             "createdUtc": created, "runId": "disp-w6", "disposition": "obsolete",
             "evidencePath": ev_path.to_string_lossy(), "evidenceSha256": ev_sha, "receiptSha256": rec_sha
@@ -307,7 +308,7 @@ fn w6_completion_cli_resolve_and_disposition_end_to_end() {
         let err_missing = apply_disposition_cli(&cwd, &req_path, &tx_path, record_id).unwrap_err();
         assert!(err_missing.contains("missing, duplicated"), "{err_missing}");
 
-        let tx_ts = (now - Duration::seconds(2)).to_rfc3339();
+        let tx_ts = (now - Duration::from_secs(2)).to_rfc3339();
         let auth_text = format!("::test-disposition {req_sha}");
         let bad_tx = json!({
             "uuid": record_id, "type": "user", "sessionId": "w6-disp",
@@ -340,12 +341,12 @@ fn w6_completion_cli_resolve_and_disposition_end_to_end() {
         let neg_path = state.join(format!("TestRunGuard-result-{pk}-negw6.json"));
         let rec_path = state.join(format!("TestRunGuard-result-{pk}-recw6.json"));
         let (t_ns, t_ne) = (
-            (now - Duration::seconds(120)).to_rfc3339(),
-            (now - Duration::seconds(100)).to_rfc3339(),
+            (now - Duration::from_secs(120)).to_rfc3339(),
+            (now - Duration::from_secs(100)).to_rfc3339(),
         );
         let (t_rs, t_re) = (
-            (now - Duration::seconds(60)).to_rfc3339(),
-            (now - Duration::seconds(30)).to_rfc3339(),
+            (now - Duration::from_secs(60)).to_rfc3339(),
+            (now - Duration::from_secs(30)).to_rfc3339(),
         );
         let res_doc = |id: &str, ov: &str, ec: i64, s: &str, e: Option<&str>| {
             let mut v = json!({
@@ -426,11 +427,11 @@ fn w6_completion_cli_resolve_and_disposition_end_to_end() {
 #[test]
 fn w6_completion_cli_unavailable_repo() {
     const CHILD: &str = "NHM_W6_TCC_UNAVAIL";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = canonical_dir(Path::new(&sb));
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
-        fs::create_dir_all(root.join("localdata").join("HookMaker").join("state")).unwrap();
+        fs::create_dir_all(root.join("state")).unwrap();
         let cwd = normalize_path(&proj.to_string_lossy());
         let key = short_hash("cargo-test-u|failed||");
         let err = resolve_incident_cli(&key, "rec-u", &cwd, REASON_80).unwrap_err();
@@ -442,3 +443,6 @@ fn w6_completion_cli_unavailable_repo() {
     let env = [("GIT_DIR", "/nonexistent-git-dir-w6")];
     run_isolated("w6_completion_cli_unavailable_repo", CHILD, &root, &env);
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

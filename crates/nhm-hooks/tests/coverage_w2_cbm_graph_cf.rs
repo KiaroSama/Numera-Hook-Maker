@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_hooks::cloudflare_deploy::acknowledgment::{
     get_deployment_ack_path, get_deployment_configuration_path, get_deployment_cooldown_path,
     invoke_deployment_acknowledgment, is_full_commit_sha, read_deployment_evidence_config,
@@ -18,6 +18,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path, extra_path: Option<&Path>) {
     let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -143,7 +144,7 @@ fn write_fake_gh(bin_dir: &Path, payload_json: &str, exit_code: i32) {
             "fn main() {{ if {exit_code} == 0 {{ if let Ok(exe) = std::env::current_exe() {{ if let Some(dir) = exe.parent() {{ if let Ok(s) = std::fs::read_to_string(dir.join(\"gh_payload.json\")) {{ print!(\"{{s}}\"); }} }} }} }} std::process::exit({exit_code}); }}\n"
         );
         fs::write(&src, code).unwrap();
-        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let rustc = "rustc";
         let st = Command::new(rustc)
             .args(["-C", "debuginfo=0", "-o"])
             .arg(bin_dir.join("gh.exe"))
@@ -167,7 +168,7 @@ fn write_fake_gh(bin_dir: &Path, payload_json: &str, exit_code: i32) {
 #[test]
 fn cbm_read_and_update_checks_cover_absent_indexed_block_stale_and_cooldown() {
     const CHILD: &str = "NHM_W2_CBM_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let cache = root_path.join("cbm-cache");
         fs::create_dir_all(&cache).unwrap();
@@ -328,7 +329,7 @@ fn cbm_read_and_update_checks_cover_absent_indexed_block_stale_and_cooldown() {
 #[test]
 fn graph_update_check_covers_stale_markdown_and_cooldown() {
     const CHILD: &str = "NHM_W2_GRAPH_UPD_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("gproj");
         let gdir = proj.join("graphify-out");
@@ -384,7 +385,7 @@ fn graph_update_check_covers_stale_markdown_and_cooldown() {
 #[test]
 fn cloudflare_deploy_covers_release_ready_ci_and_acknowledgment_lifecycle() {
     const CHILD: &str = "NHM_W2_CF_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let state_dir = root_path.join("HookMaker").join("state");
         fs::create_dir_all(&state_dir).unwrap();
@@ -563,3 +564,6 @@ fn cloudflare_deploy_covers_release_ready_ci_and_acknowledgment_lifecycle() {
         Some(&bin),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

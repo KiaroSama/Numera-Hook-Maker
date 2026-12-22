@@ -6,7 +6,7 @@
 //! 2. Refuses calling `update_sync_config_root` when 0 hook reinstalls succeeded
 //!    (unless relocating sync-routes-only with zero hook records).
 
-use crate::installer::install::{InstallRequest, install_hook};
+use crate::installer::install::{InstallRequest, install_relocated_client};
 use crate::installer::settings::{read_or_create_settings_object, resolve_binary_command_path};
 use crate::path_canonical::{
     is_path_alias_of, paths_equal_platform, resolve_real_directory_path, trim_trailing_dir_sep,
@@ -18,8 +18,8 @@ use crate::registry::storage::{
 };
 use crate::results::OverallResult;
 use crate::uninstaller::{UninstallRequest, uninstall_hook};
-use chrono::Utc;
-use nhm_core::json_io::write_json_file_atomic;
+use nhm_core::clock::Utc;
+use nhm_core::json_io::acquire_file_lock;
 use nhm_core::selection::{MenuSelection, parse_menu_selection};
 use regex::Regex;
 use serde_json::Value;
@@ -56,6 +56,12 @@ pub struct RelocationOutcome {
     pub has_codex: bool,
 }
 
+impl RelocationOutcome {
+    pub fn succeeded(&self) -> bool {
+        self.install_failed == 0 && self.drop_failed == 0 && self.failures.is_empty()
+    }
+}
+
 /// Checks if `text` names `root` either verbatim or JSON-escaped (`\\`), respecting path
 /// boundaries so `C:\Numera` never falsely matches `C:\Numera Browser`.
 pub fn test_text_names_root(text: &str, root: &str) -> bool {
@@ -90,14 +96,20 @@ pub fn get_sync_config_roots(config_path: &Path) -> Vec<String> {
     };
     let mut roots: Vec<String> = Vec::new();
     for prof in profiles {
-        if prof.get("enabled").and_then(Value::as_bool) != Some(true) {
+        if prof
+            .get("enabled")
+            .is_some_and(|v| v.as_bool() != Some(true))
+        {
             continue;
         }
         let Some(routes) = prof.get("routes").and_then(Value::as_array) else {
             continue;
         };
         for route in routes {
-            if route.get("enabled").and_then(Value::as_bool) != Some(true) {
+            if route
+                .get("enabled")
+                .is_some_and(|v| v.as_bool() != Some(true))
+            {
                 continue;
             }
             for side in ["source", "destination"] {
@@ -219,6 +231,7 @@ pub fn update_sync_config_root(
     if !config_path.is_file() {
         return Ok(SyncConfigUpdateOutcome::default());
     }
+    let lock = acquire_file_lock(config_path, 2000)?;
     let mut doc = read_or_create_settings_object(config_path)?;
     let Some(profiles) = doc.get_mut("profiles").and_then(Value::as_array_mut) else {
         return Ok(SyncConfigUpdateOutcome::default());
@@ -276,10 +289,7 @@ pub fn update_sync_config_root(
     }
 
     if outcome.roots > 0 {
-        write_json_file_atomic(
-            Value::Object(doc),
-            config_path.to_string_lossy().into_owned(),
-        )?;
+        lock.write_json_atomic(Value::Object(doc))?;
     }
     Ok(outcome)
 }
@@ -293,7 +303,7 @@ pub fn invoke_project_relocation(
     config_path: &Path,
     alias_merge: bool,
 ) -> RelocationOutcome {
-    let _lifecycle = match crate::registry::storage::guard_install(tool_root) {
+    let _lifecycle = match crate::registry::storage::enter_install_lifecycle(tool_root) {
         Ok(guard) => guard,
         Err(e) => {
             return RelocationOutcome {
@@ -310,6 +320,42 @@ pub fn invoke_project_relocation(
             };
         }
     };
+    relocate_under_lifecycle(
+        old_root,
+        new_root,
+        records,
+        tool_root,
+        config_path,
+        alias_merge,
+    )
+}
+
+pub(crate) fn relocate_under_lifecycle(
+    old_root: &str,
+    new_root: &str,
+    records: &[InstallRecord],
+    tool_root: &Path,
+    config_path: &Path,
+    alias_merge: bool,
+) -> RelocationOutcome {
+    let real_old = crate::path_canonical::canonical_physical_dir(old_root);
+    let real_new = crate::path_canonical::canonical_physical_dir(new_root);
+    if paths_equal_platform(&real_old, &real_new)
+        && !(alias_merge && is_path_alias_of(old_root, &real_new))
+    {
+        return RelocationOutcome {
+            old_root: old_root.into(),
+            new_root: new_root.into(),
+            installed: 0,
+            install_failed: 0,
+            dropped: 0,
+            drop_failed: 0,
+            replaced: 0,
+            config_change: Default::default(),
+            failures: Vec::new(),
+            has_codex: false,
+        };
+    }
     let mut installed = 0usize;
     let mut install_failed = 0usize;
     let mut dropped = 0usize;
@@ -332,9 +378,12 @@ pub fn invoke_project_relocation(
         }
         if clients.is_empty() {
             failures.push(format!("{}: no installed clients", rec.friendly_name));
+            install_failed += 1;
             continue;
         }
         let mut complete = true;
+        // The first client can preserve a user hook before the registry batch commits.
+        let destination_start = new_records.len();
         for client in &clients {
             let Some(sub) = rec
                 .clients
@@ -364,7 +413,7 @@ pub fn invoke_project_relocation(
                 batch_backup_stamp: batch_stamp.clone(),
                 skip_registry_write: true,
             };
-            let report = install_hook(&req);
+            let report = install_relocated_client(&req, new_records.get(destination_start));
             if report.overall == OverallResult::Ok
                 && let Some(new_rec) = report.record
                 && new_rec.installed_client_names().contains(client)
@@ -401,7 +450,7 @@ pub fn invoke_project_relocation(
                 batch_backup_stamp: batch_stamp.clone(),
                 skip_registry_write: true,
             });
-            if un.record_removed || un.error.is_none() {
+            if un.overall == OverallResult::Ok && un.error.is_none() {
                 dropped += 1;
                 dropped_ids.insert(rec.id.clone());
             } else {

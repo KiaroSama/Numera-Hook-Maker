@@ -1,11 +1,11 @@
 //! Port of `_audit.ps1`, `_deepdebug.ps1`, `_survivors.ps1`, and `_output.ps1` marker retention.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::RepositoryStateEvidence;
 use nhm_core::hash::{sha256_hex, short_hash};
 use nhm_core::json_io::write_json_file_atomic;
@@ -56,6 +56,29 @@ const SURVIVOR_MAX_ROWS: usize = 10;
 const SURVIVOR_CMD_CHARS: usize = 120;
 const SURVIVOR_MAX_HOPS: usize = 32;
 
+fn audit_paths(
+    state_dir: &Path,
+    project_key: &str,
+    project_root: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    for kind in ["result", "observed", "active"] {
+        paths.extend(
+            nhm_core::guarded_identity::candidate_paths(
+                state_dir,
+                kind,
+                project_key,
+                project_root,
+            )?
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned()),
+        );
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 pub fn export_completion_evidence_audit(
     audit_path: &Path,
     state_dir: &Path,
@@ -69,23 +92,9 @@ pub fn export_completion_evidence_audit(
     if !audit_path.parent().is_some_and(Path::is_dir) {
         return Err("Audit destination directory must already exist.".to_owned());
     }
-    let dummy: Vec<String> = Vec::new();
-    let mut paths: Vec<String> = Vec::new();
-    if state_dir.is_dir() {
-        for kind in ["result", "observed", "active"] {
-            let prefix = format!("TestRunGuard-{kind}-{project_key}-");
-            let legacy = format!("TestRunGuard-{kind}-{project_key}.json");
-            if let Ok(rd) = fs::read_dir(state_dir) {
-                for e in rd.filter_map(Result::ok) {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if name.ends_with(".json") && (name.starts_with(&prefix) || name == legacy) {
-                        paths.push(e.path().to_string_lossy().into_owned());
-                    }
-                }
-            }
-        }
-    }
-    paths.sort();
+    let project_root =
+        (!repo_state.repository_root.is_empty()).then_some(repo_state.repository_root.as_str());
+    let paths = audit_paths(state_dir, project_key, project_root)?;
 
     let mut results: Vec<StateEntry> = Vec::new();
     let mut observations: Vec<StateEntry> = Vec::new();
@@ -104,11 +113,32 @@ pub fn export_completion_evidence_audit(
         }
         let bytes = fs::read(p).map_err(|e| e.to_string())?;
         let hash = sha256_hex(&bytes);
+        let leaf = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let kind = if leaf.starts_with("TestRunGuard-result-")
+            || leaf.starts_with("TestCompletion-Result-")
+        {
+            "result"
+        } else if leaf.starts_with("TestRunGuard-active-")
+            || leaf.starts_with("RunTestsGuarded-Active-")
+        {
+            "active"
+        } else {
+            "observed"
+        };
         let parsed: Option<Value> = std::str::from_utf8(&bytes)
             .ok()
             .and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok())
-            .filter(Value::is_object);
-        let leaf = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            .filter(Value::is_object)
+            .filter(|doc| {
+                nhm_core::guarded_identity::document_matches(
+                    p,
+                    state_dir,
+                    kind,
+                    project_key,
+                    project_root,
+                    doc,
+                )
+            });
         snapshots.push(json!({
             "path": full,
             "sha256": hash,
@@ -117,7 +147,7 @@ pub fn export_completion_evidence_audit(
         }));
         hashes.insert(full.clone(), hash);
         let Some(doc) = parsed else {
-            if leaf.starts_with("TestRunGuard-active-") {
+            if kind == "active" {
                 malformed_active = true;
             }
             rows.push(json!({
@@ -134,18 +164,16 @@ pub fn export_completion_evidence_audit(
         let entry = StateEntry {
             doc: doc.clone(),
             path: full.clone(),
-            mtime_utc: meta.modified().ok().map(DateTime::<Utc>::from),
+            mtime_utc: meta.modified().ok().map(Utc::from),
         };
         let run_id = val_str(&doc, "runId");
-        if leaf.starts_with("TestRunGuard-result-") {
+        if kind == "result" {
             results.push(entry.clone());
-            results_by_run
-                .entry(run_id.to_ascii_lowercase())
-                .or_insert(entry);
-        } else if leaf.starts_with("TestRunGuard-observed-") {
+            results_by_run.entry(run_id.clone()).or_insert(entry);
+        } else if kind == "observed" {
             observations.push(entry);
-        } else if leaf.starts_with("TestRunGuard-active-") {
-            active_run_ids.insert(run_id.to_ascii_lowercase());
+        } else if kind == "active" {
+            active_run_ids.insert(run_id);
         }
     }
 
@@ -162,15 +190,15 @@ pub fn export_completion_evidence_audit(
                 .push((oe.doc.clone(), Some(re.clone())));
         }
     }
-    let _ = (&dummy, active_marker_max_hours);
+    let _ = active_marker_max_hours;
     for oe in &observations {
         let run_id = val_str(&oe.doc, "runId");
         let cmd = val_str(&oe.doc, "commandFingerprint");
         let paired_entry = assigned_results.get(&oe.path);
-        let fallback_entry = results_by_run.get(&run_id.to_ascii_lowercase());
+        let fallback_entry = results_by_run.get(&run_id);
         let doc = paired_entry.or(fallback_entry).map(|e| &e.doc);
         let superseded = if !malformed_active
-            && !active_run_ids.contains(&run_id.to_ascii_lowercase())
+            && !active_run_ids.contains(&run_id)
             && paired_entry.is_none()
             && let Some(pairs) = pairs_by_cmd.get(&cmd.to_ascii_lowercase())
         {
@@ -195,16 +223,6 @@ pub fn export_completion_evidence_audit(
         }));
     }
 
-    for snap in &snapshots {
-        let sp = val_str(snap, "path");
-        let bytes = fs::read(&sp).map_err(|e| e.to_string())?;
-        if sha256_hex(&bytes) != val_str(snap, "sha256") {
-            return Err(
-                "Evidence changed; audit aborted, originals untouched. Wait for producer."
-                    .to_owned(),
-            );
-        }
-    }
     let report = json!({
         "schema": 1,
         "auditedUtc": Utc::now().to_rfc3339(),
@@ -216,13 +234,24 @@ pub fn export_completion_evidence_audit(
         "observations": rows,
     });
     let json_bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(audit_path)
-        .map_err(|e| e.to_string())?;
+    let mut f =
+        tempfile::NamedTempFile::new_in(audit_path.parent().unwrap()).map_err(|e| e.to_string())?;
     f.write_all(&json_bytes).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
+    f.as_file().sync_all().map_err(|e| e.to_string())?;
+    if audit_paths(state_dir, project_key, project_root)? != paths {
+        return Err("Evidence membership changed; audit aborted.".to_owned());
+    }
+    for (path, hash) in &hashes {
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if is_reparse_or_symlink(Path::new(path))
+            || !meta.is_file()
+            || meta.len() > 1_048_576
+            || sha256_hex(&fs::read(path).map_err(|e| e.to_string())?) != *hash
+        {
+            return Err("Evidence changed; audit aborted, originals untouched.".to_owned());
+        }
+    }
+    f.persist_noclobber(audit_path).map_err(|e| e.to_string())?;
     println!("Audit exported; originals kept/hashed, UNKNOWN advisory, no PASS.");
     Ok(())
 }
@@ -474,10 +503,10 @@ fn get_survivor_patterns(cfg: &HashMap<String, String>, warnings: &mut Vec<Strin
 
 fn collect_survivor_rows(
     procs: &[ProcessSnapshotEntry],
-    since: DateTime<Utc>,
+    since: Utc,
     patterns: &[String],
     cwd: &str,
-) -> (Vec<(i64, DateTime<Utc>, String)>, usize) {
+) -> (Vec<(i64, Utc, String)>, usize) {
     let mut parents: HashMap<i64, i64> = HashMap::new();
     let mut by_id: HashMap<i64, &ProcessSnapshotEntry> = HashMap::new();
     for p in procs {
@@ -628,7 +657,12 @@ pub fn mask_completed_failure_blocked_word(text: &str) -> String {
     out
 }
 
-pub(super) type GuardedActiveSummary = (i64, Vec<(String, String, String, String)>, Vec<String>);
+pub(super) type GuardedActiveSummary = (
+    i64,
+    Vec<(String, String, String, String)>,
+    Vec<String>,
+    Vec<String>,
+);
 
 pub fn expire_markers_and_retain(
     actives: &[StateEntry],
@@ -641,6 +675,7 @@ pub fn expire_markers_and_retain(
     let mut active_pid = 0i64;
     let mut abandoned = Vec::new();
     let mut expired_now = Vec::new();
+    let mut unknown = Vec::new();
     for ae in actives {
         let ms =
             get_active_marker_state(&ae.doc, &ae.path, max_age_hours, results, snap.as_deref());
@@ -648,6 +683,10 @@ pub fn expire_markers_and_retain(
             if active_pid == 0 {
                 active_pid = ms.owner_pid;
             }
+            continue;
+        }
+        if ms.state == "unknown" {
+            unknown.push(format!("{}: {}", ae.path, ms.detail));
             continue;
         }
         if ms.state == "died" {
@@ -669,11 +708,15 @@ pub fn expire_markers_and_retain(
             };
             expired_now.push(format!("{label} ({})", ms.detail));
         }
-        if !preserve_originals {
+        if !preserve_originals
+            && let Ok(_lock) = nhm_core::json_io::acquire_file_lock(Path::new(&ae.path), 100)
+            && nhm_core::json_io::read_json_file(ae.path.clone())
+                .is_ok_and(|current| current == ae.doc)
+        {
             let _ = fs::remove_file(&ae.path);
         }
     }
-    (active_pid, abandoned, expired_now)
+    (active_pid, abandoned, expired_now, unknown)
 }
 
 #[cfg(test)]

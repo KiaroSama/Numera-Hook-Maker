@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::{acquire_file_lock, field};
 use regex::Regex;
@@ -93,6 +93,12 @@ pub fn get_stop_project_key(project_root: &str) -> String {
     if project_root.trim().is_empty() {
         return short_hash("");
     }
+    if !cfg!(windows) {
+        let full = std::path::absolute(project_root)
+            .map(|path| lexical_clean_path(&path))
+            .unwrap_or_else(|_| PathBuf::from(project_root));
+        return format!("v2-{}", short_hash(&full.to_string_lossy()));
+    }
     let replaced = project_root.replace('/', "\\");
     let mut norm = replaced.clone();
     if let Ok(abs) = std::path::absolute(&replaced) {
@@ -110,6 +116,24 @@ pub fn get_stop_project_key(project_root: &str) -> String {
         trimmed = norm;
     }
     short_hash(&trimmed.to_lowercase())
+}
+
+/// Project key for local hook markers, preserving their Windows filenames.
+pub fn get_local_project_key(project_root: &str) -> String {
+    if cfg!(windows) {
+        short_hash(&project_root.to_lowercase())
+    } else {
+        get_stop_project_key(project_root)
+    }
+}
+
+/// Preserves the ASCII-folded marker filenames used by older Windows hooks.
+pub fn get_ascii_folded_local_project_key(project_root: &str) -> String {
+    if cfg!(windows) {
+        short_hash(&project_root.to_ascii_lowercase())
+    } else {
+        get_stop_project_key(project_root)
+    }
 }
 
 fn lexical_clean_path(path: &Path) -> PathBuf {
@@ -294,7 +318,7 @@ pub fn remove_retired_stop_chains(ledger: &mut Value, current_session: &str) -> 
         return Err("The property 'chains' cannot be found on this object. Verify that the property exists.".to_owned());
     }
 
-    let mut last_seen: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut last_seen: HashMap<String, Utc> = HashMap::new();
     for map_name in ["chains", "entries", "unresolved"] {
         let ts_field = match map_name {
             "chains" => "eventUtc",
@@ -306,9 +330,8 @@ pub fn remove_retired_stop_chains(ledger: &mut Value, current_session: &str) -> 
                 let session = entry_session(key, value);
                 let dt = field(Some(value), ts_field)
                     .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|d| d.with_timezone(&Utc))
-                    .unwrap_or(DateTime::<Utc>::MAX_UTC);
+                    .and_then(|s| Utc::parse_from_rfc3339(s).ok())
+                    .unwrap_or(Utc::MAX);
                 last_seen
                     .entry(session)
                     .and_modify(|existing| {
@@ -321,7 +344,7 @@ pub fn remove_retired_stop_chains(ledger: &mut Value, current_session: &str) -> 
         }
     }
 
-    let cutoff = Utc::now() - Duration::days(STOP_LEDGER_RETENTION_DAYS);
+    let cutoff = Utc::now() - Duration::from_hours(24 * STOP_LEDGER_RETENTION_DAYS);
     let retired: BTreeSet<String> = last_seen
         .into_iter()
         .filter(|(session, ts)| session != current_session && *ts < cutoff)
@@ -486,6 +509,13 @@ pub fn test_stop_stand_down_ledger(
     hook_name: &str,
     is_continuation: bool,
 ) -> bool {
+    if hook_input.get("hookmaker_identity_error").is_some()
+        || ps_field_str(Some(hook_input), "session_id")
+            .trim()
+            .is_empty()
+    {
+        return false;
+    }
     if !is_continuation || get_stop_event_id(hook_input).starts_with("t:") {
         return false;
     }
@@ -519,6 +549,17 @@ pub fn invoke_stop_admission(
     is_continuation: bool,
     finding_fingerprint: &str,
 ) -> StopAdmissionDecision {
+    if hook_input.get("hookmaker_identity_error").is_some()
+        || ps_field_str(Some(hook_input), "session_id")
+            .trim()
+            .is_empty()
+    {
+        return StopAdmissionDecision {
+            admitted: false,
+            degraded: true,
+            reason: "identity-unavailable".to_owned(),
+        };
+    }
     let keys = get_stop_ledger_keys(hook_input, hook_name);
     let Some(path) = get_stop_ledger_path(&ps_field_str(Some(hook_input), "cwd")) else {
         return StopAdmissionDecision {

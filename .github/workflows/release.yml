@@ -18,8 +18,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  preflight:
+    name: Validate release revision and workspace version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and version
+        id: version
+        run: python3 -I .github/scripts/release_preflight.py
+
   acceptance:
     name: Full CI acceptance before signing
+    needs: preflight
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     uses: ./.github/workflows/ci.yml
     with:
@@ -27,13 +43,23 @@ jobs:
 
   secret-acceptance:
     name: Secret-scan acceptance before signing
+    needs: preflight
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     uses: ./.github/workflows/gitleaks.yml
     with:
       release_acceptance: true
 
+  coverage-acceptance:
+    name: Measured coverage acceptance before signing
+    needs: preflight
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    uses: ./.github/workflows/coverage.yml
+    with:
+      release_acceptance: true
+
   package:
     name: Standalone package ${{ matrix.platform }}
+    needs: preflight
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -63,8 +89,10 @@ jobs:
         env:
           EXPECTED_TRIPLE: ${{ matrix.triple }}
         run: |
-          rustup toolchain install
+          channel="$(python -I .github/scripts/check_rust_pin.py)"
+          rustup toolchain install "$channel"
           rustup show active-toolchain
+          test "$(rustc --version | awk '{print $2}')" = "$channel"
           host="$(rustc -vV | awk '/^host: / {print $2}')"
           test "$host" = "$EXPECTED_TRIPLE"
 
@@ -83,13 +111,13 @@ jobs:
         shell: bash
         run: cargo build --locked --release --bin numera-hook-maker
 
-      - name: Stage canonical binary, verify embedded logo and arch, and smoke-test launchers
+      - name: Stage canonical binary, verify resources, and smoke-test extracted archive
         id: stage_pkg
         shell: bash
         env:
           MATRIX_PLATFORM: ${{ matrix.platform }}
+          PACKAGE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             src="target/release/numera-hook-maker.exe"
             exe_name="Numera Hook Maker.exe"
@@ -97,40 +125,16 @@ jobs:
             src="target/release/numera-hook-maker"
             exe_name="Numera Hook Maker"
           fi
-          rm -rf stage dist
-          mkdir -p stage/bin stage/assets stage/docs/signing dist
+          mkdir -p stage/bin
           cp "$src" "stage/bin/${exe_name}"
           chmod +x "stage/bin/${exe_name}"
           "stage/bin/${exe_name}" verify-binary \
             --executable "stage/bin/${exe_name}" \
             --target "$MATRIX_PLATFORM" \
             --logo assets/logo.png
-          "stage/bin/${exe_name}" --version | grep -q "Numera Hook Maker ${version}"
-          "stage/bin/${exe_name}" validate-config --config-path sync-hooks.example.json
-          cp run.ps1 run.sh sync-hooks.example.json LICENSE README.md stage/
-          cp assets/logo.png stage/assets/logo.png
-          cp docs/signing/publisher.json stage/docs/signing/publisher.json
-          chmod +x stage/run.sh
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            pwsh -NoProfile -File stage/run.ps1 --version | grep -q "Numera Hook Maker ${version}"
-          else
-            ./stage/run.sh --version | grep -q "Numera Hook Maker ${version}"
-          fi
-          zip_name="numera-hook-maker-${version}-${MATRIX_PLATFORM}.zip"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path 'stage').Path, (Join-Path (Resolve-Path 'dist').Path '${zip_name}'))"
-          else
-            python3 -I - "$zip_name" <<'PYTHON'
-          import pathlib, sys, zipfile
-          stage = pathlib.Path("stage")
-          out = pathlib.Path("dist") / sys.argv[1]
-          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              for path in sorted(stage.rglob("*")):
-                  if path.is_file():
-                      zf.write(path, path.relative_to(stage).as_posix())
-          PYTHON
-          fi
-          (cd dist && sha256sum "${zip_name}" > "${zip_name}.sha256")
+          python -I .github/scripts/stage_release.py "stage/bin/${exe_name}" "$PACKAGE_VERSION" "$MATRIX_PLATFORM" "$NUMERA_SOURCE_REVISION"
+          zip_name="numera-hook-maker-${PACKAGE_VERSION}-${MATRIX_PLATFORM}.zip"
+          (cd dist && sha256sum -b "${zip_name}" > "${zip_name}.sha256")
           mkdir -p raw-bin
           cp "stage/bin/${exe_name}" "raw-bin/${exe_name}"
 
@@ -155,7 +159,7 @@ jobs:
   signing:
     name: Sign standalone package ${{ matrix.platform }}
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [package, acceptance, secret-acceptance]
+    needs: [preflight, package, acceptance, secret-acceptance, coverage-acceptance]
     environment: numera-signing
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -182,16 +186,21 @@ jobs:
           name: numera-hook-maker-bin-${{ matrix.platform }}
           path: stage/bin
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: numera-hook-maker-${{ matrix.platform }}
+          path: unsigned
+
       - name: Sign binary, package signed archive, and verify tamper rejection
         shell: bash
         env:
           MATRIX_PLATFORM: ${{ matrix.platform }}
+          PACKAGE_VERSION: ${{ needs.preflight.outputs.version }}
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
           NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
         run: |
           test -n "$NUMERA_SIGNING_PFX_BASE64"
           test -n "$NUMERA_SIGNING_PASSWORD"
-          version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
           pfx="$work/signing.pfx"
@@ -238,27 +247,10 @@ jobs:
 
           "$exe" verify-binary --executable "$exe" --target "$MATRIX_PLATFORM" --logo assets/logo.png
 
-          mkdir -p stage/assets stage/docs/signing dist
-          cp run.ps1 run.sh sync-hooks.example.json LICENSE README.md stage/
-          cp assets/logo.png stage/assets/logo.png
-          cp docs/signing/publisher.json stage/docs/signing/publisher.json
-          chmod +x stage/run.sh
-          zip_name="numera-hook-maker-${version}-${MATRIX_PLATFORM}.zip"
+          zip_name="numera-hook-maker-${PACKAGE_VERSION}-${MATRIX_PLATFORM}.zip"
           archive="dist/${zip_name}"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            pwsh -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path 'stage').Path, (Join-Path (Resolve-Path 'dist').Path '${zip_name}'))"
-          else
-            python3 -I - "$archive" <<'PYTHON'
-          import pathlib, sys, zipfile
-          stage = pathlib.Path("stage")
-          out = pathlib.Path(sys.argv[1])
-          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              for path in sorted(stage.rglob("*")):
-                  if path.is_file():
-                      zf.write(path, path.relative_to(stage).as_posix())
-          PYTHON
-          fi
-          (cd dist && sha256sum "${zip_name}" > "${zip_name}.sha256")
+          python -I .github/scripts/stage_release.py "$exe" "$PACKAGE_VERSION" "$MATRIX_PLATFORM" "$NUMERA_SOURCE_REVISION" "unsigned/${zip_name}"
+          (cd dist && sha256sum -b "${zip_name}" > "${zip_name}.sha256")
           openssl dgst -sha256 -sign "$key" -out "${archive}.sig" "$archive"
           openssl dgst -sha256 -verify "$pub" -signature "${archive}.sig" "$archive"
           cp "$archive" "$work/tampered.zip"
@@ -295,12 +287,6 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Verify tag matches Cargo workspace version
-        shell: bash
-        run: |
-          cargo_version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
-          test "$GITHUB_REF_NAME" = "v${cargo_version}"
-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: numera-hook-maker-signed-*
@@ -333,6 +319,7 @@ jobs:
             test -f "$zip_file"
             test -f "${zip_file}.sha256"
             test -f "${zip_file}.sig"
+            sha256sum -b "$zip_file" | cmp - "${zip_file}.sha256"
             openssl dgst -sha256 -verify publisher-key.pem -signature "${zip_file}.sig" "$zip_file"
           done
           sha256sum numera-hook-maker-*.zip > SHA256SUMS
@@ -352,5 +339,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 dist/*.zip.sig dist/SHA256SUMS dist/SHA256SUMS.sig dist/publisher-cert.pem dist/publisher-key.pem --clobber --repo "$GITHUB_REPOSITORY"
+          python3 -I .github/scripts/publish_release.py

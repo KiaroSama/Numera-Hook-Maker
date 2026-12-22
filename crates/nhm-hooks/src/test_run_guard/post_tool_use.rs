@@ -17,7 +17,7 @@ use super::command_analysis::{
 use super::guards::{StateEntry, get_deferring_active_run};
 use super::invocation_identity::{get_guarded_binding_finding, get_guarded_invocation_identity};
 use super::state_io::{
-    get_per_run_state_entries, get_state_fingerprint_for, test_should_report, val_str,
+    get_per_run_state_entries_for_project, get_state_fingerprint_for, test_should_report, val_str,
 };
 
 pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
@@ -62,8 +62,14 @@ pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
         this_cmd_fp = get_command_fingerprint(&cmd.file_path, &cmd.arguments);
     }
 
-    let observed_entries = get_per_run_state_entries(state_dir, "observed", project_key);
-    let mut result_entries = get_per_run_state_entries(state_dir, "result", project_key);
+    let observed_entries = get_per_run_state_entries_for_project(
+        state_dir,
+        "observed",
+        project_key,
+        Some(project_root),
+    );
+    let mut result_entries =
+        get_per_run_state_entries_for_project(state_dir, "result", project_key, Some(project_root));
     result_entries.sort_by(|a, b| a.age_minutes.total_cmp(&b.age_minutes));
 
     let mut observed: Option<Value> = None;
@@ -74,7 +80,7 @@ pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
     {
         observed = Some(entry.doc.clone());
     }
-    if observed.is_none() && !this_cmd_fp.is_empty() {
+    if observed.is_none() && this_run_id.is_empty() && !this_cmd_fp.is_empty() {
         let mut by_cmd: Vec<&StateEntry> = observed_entries
             .iter()
             .filter(|e| {
@@ -103,7 +109,8 @@ pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
         {
             result = Some(paired.doc.clone());
             result_age_minutes = paired.age_minutes;
-        } else if !this_cmd_fp.is_empty()
+        } else if this_run_id.is_empty()
+            && !this_cmd_fp.is_empty()
             && let Some(same_cmd) = result_entries
                 .iter()
                 .find(|e| val_str(&e.doc, "commandFingerprint") == this_cmd_fp)
@@ -111,7 +118,13 @@ pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
             result = Some(same_cmd.doc.clone());
             result_age_minutes = same_cmd.age_minutes;
         }
-    } else if let Some(newest) = result_entries.first() {
+    } else if let Some(newest) = result_entries.iter().find(|entry| {
+        !this_run_id.is_empty()
+            && val_str(&entry.doc, "runId") == this_run_id
+            && !this_cmd_fp.is_empty()
+            && val_str(&entry.doc, "commandFingerprint") == this_cmd_fp
+            && val_str(&entry.doc, "projectFingerprint") == state_fp
+    }) {
         result = Some(newest.doc.clone());
         result_age_minutes = newest.age_minutes;
     }
@@ -121,13 +134,25 @@ pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
             test_result_matches_observed(Some(res_doc), Some(obs_doc), &state_fp)
         }
         (Some(_), None) => false,
-        (None, _) => true,
+        (None, Some(res_doc)) => {
+            !this_run_id.is_empty()
+                && !this_cmd_fp.is_empty()
+                && val_str(res_doc, "runId") == this_run_id
+                && val_str(res_doc, "commandFingerprint") == this_cmd_fp
+                && val_str(res_doc, "projectFingerprint") == state_fp
+        }
+        (None, None) => false,
     };
     let is_stale =
         identity_unresolved || result.is_none() || !identity_matches || result_age_minutes > 60.0;
 
     if is_stale && result.is_none() {
-        let active_entries = get_per_run_state_entries(state_dir, "active", project_key);
+        let active_entries = get_per_run_state_entries_for_project(
+            state_dir,
+            "active",
+            project_key,
+            Some(project_root),
+        );
         if !active_entries.is_empty()
             && let Some(snapshot) = get_process_snapshot(5)
             && let Some(still_running) = get_deferring_active_run(

@@ -3,7 +3,7 @@
 use crate::capability::{CLIENT_IDS, DEFAULT_HOOK_TIMEOUT_SECONDS, get_client_capability};
 use crate::catalog::{expected_matcher, find_catalog_entry};
 use crate::path_canonical::trim_trailing_dir_sep;
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::json_io::acquire_file_lock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -90,7 +90,6 @@ pub fn build_status_message(hook_name: &str, profile: &str) -> String {
 
 /// Extracts hook name & profile if a command belongs to NHM or legacy Hook Maker.
 pub fn parse_nhm_command(cmd: &str) -> Option<(String, String)> {
-    static BIN_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static LEGACY_RE: OnceLock<Option<Regex>> = OnceLock::new();
     static PROFILE_RE: OnceLock<Option<Regex>> = OnceLock::new();
 
@@ -99,27 +98,52 @@ pub fn parse_nhm_command(cmd: &str) -> Option<(String, String)> {
         return None;
     }
 
-    if let Some(re) = BIN_RE.get_or_init(|| {
-        Regex::new(r#"(?i)(?:numera[ -]hook[ -]maker(?:\.exe)?)["']?\s+hook\s+([^\s"']+)"#).ok()
-    }) && let Some(caps) = re.captures(trimmed)
-    {
-        let hook = caps.get(1)?.as_str().to_owned();
-        let profile = PROFILE_RE
-            .get_or_init(|| Regex::new(r#"(?i)\s--?profile\s+(?:"([^"]+)"|([^\s"]+))"#).ok())
-            .as_ref()
-            .and_then(|p| p.captures(trimmed))
-            .and_then(|c| c.get(1).or_else(|| c.get(2)))
-            .map(|m| m.as_str().to_owned())
-            .unwrap_or_default();
-        return Some((hook, profile));
+    let tokens = nhm_core::tokens::tokenize_command(trimmed);
+    match nhm_protocol::receipts::parse_native_hook_command(trimmed) {
+        Ok(Some(binding)) => return Some((binding.hook, binding.profile.unwrap_or_default())),
+        Err(_) => {
+            // Historical display-only native commands lacked an explicit client.
+            if let [program, subcommand, hook] = tokens.as_slice()
+                && subcommand == "hook"
+                && matches!(
+                    program
+                        .rsplit(['/', '\\'])
+                        .next()?
+                        .to_ascii_lowercase()
+                        .trim_end_matches(".exe"),
+                    "numera hook maker" | "numera-hook-maker"
+                )
+                && !hook.is_empty()
+                && hook
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+            {
+                return Some((hook.clone(), String::new()));
+            }
+            return None;
+        }
+        Ok(None) => {}
     }
+
+    let program = tokens
+        .first()?
+        .rsplit(['/', '\\'])
+        .next()?
+        .to_ascii_lowercase();
+    if !matches!(program.trim_end_matches(".exe"), "pwsh" | "powershell") {
+        return None;
+    }
+    let script = tokens
+        .windows(2)
+        .find(|pair| pair[0].eq_ignore_ascii_case("-File"))?
+        .get(1)?;
 
     if let Some(re) = LEGACY_RE.get_or_init(|| {
         Regex::new(
             r#"(?i)(?:Hook[- ]?Maker|Numera-Hook-Maker)[\\/]+([^\\/"']+)[\\/]+([^\\/"']+\.ps1)"#,
         )
         .ok()
-    }) && let Some(caps) = re.captures(trimmed)
+    }) && let Some(caps) = re.captures(script)
     {
         let leaf = caps.get(2)?.as_str();
         let hook = leaf.strip_suffix(".ps1").unwrap_or(leaf).to_owned();
@@ -153,7 +177,7 @@ pub fn handler_belongs_to_install(
         };
         let matches_name = parsed_hook.eq_ignore_ascii_case(friendly_name)
             || (!source_name.is_empty() && parsed_hook.eq_ignore_ascii_case(source_name));
-        if matches_name && parsed_profile.eq_ignore_ascii_case(profile_id) {
+        if matches_name && parsed_profile == profile_id {
             return true;
         }
     }
@@ -244,6 +268,18 @@ pub fn upsert_client_settings_registration(
     spec: &SettingsRegistrationSpec<'_>,
 ) -> Result<(), String> {
     let settings_path = spec.settings_path;
+    if let Some(parent) = settings_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let lock = acquire_file_lock(settings_path, 2000)?;
+    let doc = registration_document(spec)?;
+    let _ = backup_settings_file(settings_path, spec.backup_stamp)?;
+    lock.write_json_atomic(doc)?;
+    Ok(())
+}
+
+fn registration_document(spec: &SettingsRegistrationSpec<'_>) -> Result<Value, String> {
+    let settings_path = spec.settings_path;
     let client_id = spec.client_id;
     let friendly_name = spec.friendly_name;
     let source_name = spec.source_name;
@@ -251,23 +287,19 @@ pub fn upsert_client_settings_registration(
     let events = spec.events;
     let binary_path = spec.binary_path;
     let timeout = spec.timeout;
-    let backup_stamp = spec.backup_stamp;
-    if let Some(parent) = settings_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    // Keep the snapshot, backup, and publication in one settings transaction.
-    let lock = acquire_file_lock(settings_path, 2000)?;
-    let _ = backup_settings_file(settings_path, backup_stamp)?;
     let mut doc = read_or_create_settings_object(settings_path)?;
     let hooks_val = doc
         .entry("hooks".to_owned())
         .or_insert_with(|| Value::Object(Map::new()));
-    if !hooks_val.is_object() {
-        *hooks_val = Value::Object(Map::new());
-    }
     let Some(hooks_obj) = hooks_val.as_object_mut() else {
         return Err("Invalid hooks object".to_owned());
     };
+    if let Some(event) = events
+        .iter()
+        .find(|event| hooks_obj.get(*event).is_some_and(|value| !value.is_array()))
+    {
+        return Err(format!("Invalid hooks.{event} array"));
+    }
 
     // Prune stale registrations across all events for this hook+profile.
     let existing_events: Vec<String> = hooks_obj.keys().cloned().collect();
@@ -310,16 +342,114 @@ pub fn upsert_client_settings_registration(
         let arr = hooks_obj
             .entry(ev.clone())
             .or_insert_with(|| Value::Array(Vec::new()));
-        if !arr.is_array() {
-            *arr = Value::Array(Vec::new());
-        }
         if let Some(vec) = arr.as_array_mut() {
             vec.push(group);
         }
     }
 
-    lock.write_json_atomic(Value::Object(doc))?;
-    Ok(())
+    Ok(Value::Object(doc))
+}
+
+/// Holds a migration's settings lock and the exact original and intended bytes.
+pub(crate) struct MigrationRegistration {
+    path: PathBuf,
+    lock: nhm_core::json_io::FileLockGuard,
+    original: Option<Vec<u8>>,
+    original_permissions: Option<fs::Permissions>,
+    document: Value,
+    intended: Vec<u8>,
+    published: bool,
+}
+
+fn migration_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    if path.is_symlink() || crate::path_canonical::path_has_reparse_component(path) {
+        return Err(format!("Linked migration settings: {}", path.display()));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => fs::read(path).map(Some).map_err(|e| e.to_string()),
+        Ok(_) => Err(format!("Invalid migration settings: {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+impl MigrationRegistration {
+    pub(crate) fn prepare(spec: &SettingsRegistrationSpec<'_>) -> Result<Self, String> {
+        let path = spec.settings_path.to_path_buf();
+        migration_bytes(&path)?;
+        let lock = acquire_file_lock(&path, 2000)?;
+        let original = migration_bytes(&path)?;
+        let original_permissions = original
+            .as_ref()
+            .map(|_| fs::metadata(&path).map(|meta| meta.permissions()))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let document = registration_document(spec)?;
+        let intended = serde_json::to_vec_pretty(&document).map_err(|e| e.to_string())?;
+        Ok(Self {
+            path,
+            lock,
+            original,
+            original_permissions,
+            document,
+            intended,
+            published: false,
+        })
+    }
+
+    pub(crate) fn publish(&mut self, stamp: &str) -> Result<(), String> {
+        if migration_bytes(&self.path)? != self.original {
+            return Err(format!(
+                "Migration settings changed: {}",
+                self.path.display()
+            ));
+        }
+        backup_settings_file(&self.path, stamp)?;
+        if migration_bytes(&self.path)? != self.original {
+            return Err(format!(
+                "Migration settings changed: {}",
+                self.path.display()
+            ));
+        }
+        self.lock.write_json_atomic(self.document.clone())?;
+        self.published = true;
+        self.verify()
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        if migration_bytes(&self.path)?.as_deref() == Some(self.intended.as_slice()) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Published migration settings changed: {}",
+                self.path.display()
+            ))
+        }
+    }
+
+    pub(crate) fn rollback(&mut self) -> Result<(), String> {
+        if !self.published {
+            return Ok(());
+        }
+        self.verify()?;
+        if let Some(bytes) = &self.original {
+            let parent = self.path.parent().ok_or("Missing settings parent")?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut temp, bytes).map_err(|e| e.to_string())?;
+            if let Some(permissions) = &self.original_permissions {
+                temp.as_file()
+                    .set_permissions(permissions.clone())
+                    .map_err(|e| e.to_string())?;
+            }
+            temp.as_file().sync_all().map_err(|e| e.to_string())?;
+            self.verify()?;
+            temp.persist(&self.path).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_file(&self.path).map_err(|e| e.to_string())?;
+        }
+        self.published = false;
+        Ok(())
+    }
 }
 
 pub fn prune_event_handlers(
@@ -416,44 +546,64 @@ pub fn migrate_project_legacy_hook_env(project_root: &Path) {
     }
 }
 
-/// Returns true when any client capability has at least one active Claude hook registered.
+/// Callers deciding whether to retain existing bridges must treat unknown settings as active.
 pub fn project_has_active_claude_hooks(project_root: &Path) -> bool {
-    let local = project_root.join(".claude").join("settings.local.json");
-    let shared = project_root.join(".claude").join("settings.json");
-    for path in [local, shared] {
-        if settings_file_has_active_hooks(&path) {
-            return true;
-        }
-    }
-    false
+    checked_claude_hooks(project_root).unwrap_or(true)
 }
 
-/// Returns true when a standalone Antigravity or OpenCode manifest has active hooks.
+pub(crate) fn checked_claude_hooks(project_root: &Path) -> Result<bool, String> {
+    let dir = project_root.join(".claude");
+    let local = settings_file_has_active_hooks(&dir.join("settings.local.json"))?;
+    let shared = settings_file_has_active_hooks(&dir.join("settings.json"))?;
+    Ok(local || shared)
+}
+
 pub fn project_has_active_client_hooks(project_root: &Path, client_id: &str) -> bool {
-    let path = if client_id.eq_ignore_ascii_case("antigravity") {
-        project_root.join(".agents").join("numera-hooks.json")
-    } else if client_id.eq_ignore_ascii_case("opencode") {
-        project_root.join(".opencode").join("numera-hooks.json")
-    } else {
-        return false;
-    };
-    settings_file_has_active_hooks(&path)
+    checked_client_hooks(project_root, client_id).unwrap_or(true)
 }
 
-fn settings_file_has_active_hooks(path: &Path) -> bool {
-    if let Ok(doc) = read_or_create_settings_object(path) {
-        if doc.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
-            return false;
-        }
-        if let Some(hooks) = doc.get("hooks").and_then(Value::as_object)
-            && hooks
-                .values()
-                .any(|arr| arr.as_array().is_some_and(|a| !a.is_empty()))
-        {
-            return true;
-        }
+pub(crate) fn checked_client_hooks(project_root: &Path, client_id: &str) -> Result<bool, String> {
+    let dir = if client_id.eq_ignore_ascii_case("antigravity") {
+        ".agents"
+    } else if client_id.eq_ignore_ascii_case("opencode") {
+        ".opencode"
+    } else {
+        return Ok(false);
+    };
+    settings_file_has_active_hooks(&project_root.join(dir).join("numera-hooks.json"))
+}
+
+fn settings_file_has_active_hooks(path: &Path) -> Result<bool, String> {
+    let invalid = || {
+        format!(
+            "Cannot verify hook activity in {}. Existing bridges retained.",
+            path.display()
+        )
+    };
+    if crate::path_canonical::path_has_reparse_component(path) {
+        return Err(invalid());
     }
-    false
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Ok(m) if m.is_file() && m.len() > 0 => (),
+        _ => return Err(invalid()),
+    }
+    let raw = fs::read_to_string(path).map_err(|_| invalid())?;
+    let value: Value =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_| invalid())?;
+    let doc = value.as_object().ok_or_else(invalid)?;
+    let disabled = match doc.get("disableAllHooks") {
+        None => false,
+        Some(flag) => flag.as_bool().ok_or_else(invalid)?,
+    };
+    let Some(hooks) = doc.get("hooks") else {
+        return Ok(false);
+    };
+    let mut active = false;
+    for groups in hooks.as_object().ok_or_else(invalid)?.values() {
+        active |= !groups.as_array().ok_or_else(invalid)?.is_empty();
+    }
+    Ok(active && !disabled)
 }
 
 /// Resolves default client runtime root for a managed record.

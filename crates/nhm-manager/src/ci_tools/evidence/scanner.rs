@@ -185,11 +185,17 @@ pub(crate) fn evidence_category(path: &str) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanStop {
+    Deadline,
+    OperationLimit,
+}
+
 pub(crate) fn scan_evidence_operations(
     text: &str,
     category: &str,
     deadline: Instant,
-) -> (Vec<EvidenceOperation>, bool) {
+) -> (Vec<EvidenceOperation>, Option<ScanStop>) {
     static PATTERNS: OnceLock<Vec<(&'static str, Option<Regex>)>> = OnceLock::new();
     static WF_CMD: OnceLock<Option<Regex>> = OnceLock::new();
     static WF_ACT: OnceLock<Option<Regex>> = OnceLock::new();
@@ -209,12 +215,12 @@ pub(crate) fn scan_evidence_operations(
     let mut ops = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         if Instant::now() >= deadline {
-            return (ops, true);
+            return (ops, Some(ScanStop::Deadline));
         }
         for (kind, re_opt) in base {
             if re_opt.as_ref().is_some_and(|re| re.is_match(line)) {
                 if ops.len() >= MAX_OPS_PER_FILE {
-                    return (ops, true);
+                    return (ops, Some(ScanStop::OperationLimit));
                 }
                 ops.push(EvidenceOperation {
                     line: idx + 1,
@@ -226,7 +232,7 @@ pub(crate) fn scan_evidence_operations(
             for (kind, re_opt) in [("workflow-command", wf_cmd), ("workflow-action", wf_act)] {
                 if re_opt.as_ref().is_some_and(|re| re.is_match(line)) {
                     if ops.len() >= MAX_OPS_PER_FILE {
-                        return (ops, true);
+                        return (ops, Some(ScanStop::OperationLimit));
                     }
                     ops.push(EvidenceOperation {
                         line: idx + 1,
@@ -236,7 +242,7 @@ pub(crate) fn scan_evidence_operations(
             }
         }
     }
-    (ops, false)
+    (ops, None)
 }
 
 #[cfg(test)]

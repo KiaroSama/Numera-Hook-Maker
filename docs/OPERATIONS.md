@@ -477,13 +477,12 @@ configuration change.
 
 ## Resetting sync groups (`36`)
 
-Item **`36` Reset sync groups** removes every sync group from `sync-hooks.json` in one confirmed
-step; for when the config has accumulated stale groups and you want a clean start. It lists each
-group (id, name, route count) first, then asks one `y/n` question defaulting to **no** (Enter
-cancels; nothing is changed on decline). A timestamped backup
-(`sync-hooks.json.backup-<stamp>`) is written beside the config before anything is removed, the
-legacy `example-sync-profile` is kept if an older version seeded one, and the result is
-re-validated. This changes
+Item **`36` Reset sync groups** removes verified wizard-created sync groups from `sync-hooks.json`.
+It lists the profile IDs before asking a `y/n` question defaulting to **no** (Enter cancels).
+The wizard records a fingerprint when it creates a group. Manual, edited, unmarked, and otherwise
+ambiguous profiles are preserved, including legacy example profiles. A timestamped backup
+(`sync-hooks.json.backup-<stamp>-<pid>`) is written and verified before the validated configuration
+is replaced. This changes
 routing **configuration only**: no hook is uninstalled and no file in any project is touched; use
 item `35` for that.
 
@@ -592,46 +591,39 @@ environment variables are expanded:
 
 ## Writing your own hooks
 
-The easiest path is launcher menu `1` -> **Create a new hook**: name it, pick a
-template, answer at most one question, and a working `.ps1` lands in `hooks/` (optionally
-installed right away). Templates:
+Choose launcher menu `1` and **Create a new hook**. Select one of the five templates, give it a name and answer the template's question if it has one. The wizard creates the declarative descriptor `state/custom-hooks/<slug>.json`; it offers immediate registration. The slug uses lowercase ASCII letters, digits and hyphens. The descriptor ID is `custom-<slug>`.
 
-1. **Context note**; injects a fixed note (your text) into every session/prompt.
-2. **Prompt guard**; blocks prompts containing your forbidden words.
-3. **Tool logger**; appends every tool call to a log file next to the hook.
-4. **Git sync check**; warns when the project is out of sync with its git remote (uncommitted
-   changes, unpushed/unpulled commits, or a branch that was never pushed); silent for in-sync
-   and non-git projects, and falls back to the last fetched state when offline.
-5. **Empty skeleton**; a commented template for your own logic.
+| Template | Default events |
+| --- | --- |
+| Context note | `SessionStart`, `UserPromptSubmit` |
+| Prompt guard | `UserPromptSubmit` |
+| Tool logger | `PreToolUse` |
+| Git sync check | `SessionStart`, `PreToolUse`, `Stop`, `SubagentStop` |
+| Empty skeleton | `SessionStart`, `UserPromptSubmit` (silent) |
 
-Template 4 is also shipped ready-made as `hooks/Git-Sync-Check/Git-Sync-Check.ps1` if you prefer to
-install it directly (menu `1` -> install an existing hook).
-
-In the wizard, `0` steps back one question and `exit` quits; the menus never pause for Enter.
-
-Under the hood, a hook is just a script in `hooks/` that reads a JSON event from **stdin**
-and, optionally, prints a JSON response to **stdout**. Minimal example (`hooks\MyHook.ps1`):
-
-```powershell
-$e = [Console]::In.ReadToEnd() | ConvertFrom-Json
-if ($e.hook_event_name -ne 'SessionStart') { exit 0 }
-@{ hookSpecificOutput = @{ hookEventName = $e.hook_event_name; additionalContext = 'Review the project notes.' } } |
-    ConvertTo-Json -Depth 5 -Compress
-```
-
-Save the file under `hooks/`. In the launcher choose `1` (**Create or install a hook**), then `1` (**Install an existing hook**). Select your script, `SessionStart` for this example, the client, and the target projects. For hooks that need their own settings, keep the configuration separate from `sync-hooks.json`.
+Select supported client events at installation. Menu `1` then **Install an existing hook** lists saved descriptors and the built-in `Git-Sync-Check`. In the wizard, `0` goes back one question and `exit` quits. Legacy custom PowerShell scripts may be recognized by the status scanner, but the native descriptor engine cannot execute an arbitrary script.
 
 ## Manual setup and validation
 
-Use these commands from the Numera Hook Maker checkout:
+Use these commands from a directory containing the shipped binary and sample, either an extracted release or a checkout with the matching binary already in `bin/`. Linux ZIP extraction with `unzip` preserves execution permissions.
+
+Windows:
 
 ```powershell
-.\scripts\Setup-SyncGroup.ps1 -NoInstall
-.\Numera Hook Maker validate-config
-pwsh -NoLogo -NoProfile -File .\scripts\Test-Engine.ps1
+.\run.ps1 --version
+& ".\bin\Numera Hook Maker.exe" validate-config --config-path sync-hooks.example.json
+& ".\bin\Numera Hook Maker.exe" wizard --no-install
 ```
 
-`-NoInstall` configures groups without installing the hooks. `Validate-Config.ps1` checks the sync configuration, and `Test-Engine.ps1` runs the engine smoke test.
+Linux:
+
+```sh
+./run.sh --version
+"./bin/Numera Hook Maker" validate-config --config-path sync-hooks.example.json
+"./bin/Numera Hook Maker" wizard --no-install
+```
+
+`--no-install` previews installation and sync setup without saving configuration, seeding files, or writing audit logs. The status scan remains available without persistence; management actions that write changes or tracking state are skipped. Full workspace tests run in hosted CI.
 
 Install a sync profile or a saved custom template directly with the packaged Rust binary:
 
@@ -646,6 +638,7 @@ also appear after the fixed management rows on **Install an existing hook**. Dup
 names do not overwrite existing descriptors. The packaged binary evaluates these data-only
 templates itself: Context note, Prompt guard (literal case-insensitive terms), Tool logger
 (event/tool/path metadata only, never tool arguments), Git sync check, or a silent skeleton.
+The tool logger stops appending at 16 MiB and reports the limit. Existing rows are retained.
 They do not load or execute arbitrary legacy PowerShell hook scripts. Registrations refer
 to the descriptor at the Hook Maker installation root, so descriptor edits apply to all
 registrations for that identifier; keep that root and the packaged binary together.

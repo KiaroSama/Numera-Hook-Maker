@@ -4,14 +4,14 @@ use crate::catalog::{effective_timeout_seconds, expected_matcher, find_catalog_e
 use crate::installer::migration::find_retired_default_migration;
 use crate::installer::native_git::{build_stage_wrapper, compare_pre_push_wrapper_body};
 use crate::installer::settings::{
-    handler_belongs_to_install, read_or_create_settings_object, registration_command,
+    parse_nhm_command, read_or_create_settings_object, registration_command,
     resolve_binary_command_path,
 };
 use crate::path_canonical::trim_trailing_dir_sep;
 use crate::registry::model::{ClientSubrecord, InstallRecord};
 use crate::registry::validate::get_canonical_client_settings_path;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -48,6 +48,87 @@ pub struct RecordEvaluation {
 /// Evaluates whether a managed install record is current, drifted, legacy-PS,
 /// pending event migration, or unreachable.
 pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) -> RecordEvaluation {
+    evaluate_with_snapshot(record, tool_root, &mut EvaluationSnapshot::default())
+}
+
+#[derive(Default)]
+pub(crate) struct EvaluationSnapshot {
+    settings: BTreeMap<String, Result<IndexedSettings, String>>,
+    paths: BTreeMap<String, String>,
+    bridges: BTreeMap<(String, bool, bool), bool>,
+}
+
+struct IndexedHandler {
+    serial: usize,
+    matcher: String,
+    handler: Value,
+}
+
+#[derive(Default)]
+struct IndexedSettings {
+    events: BTreeSet<String>,
+    owners: BTreeMap<(String, String), BTreeMap<String, Vec<IndexedHandler>>>,
+}
+
+impl IndexedSettings {
+    fn read(path: &Path) -> Result<Self, String> {
+        if !path.is_file() {
+            return Err("settings file missing".into());
+        }
+        let doc = read_or_create_settings_object(path)?;
+        let hooks = doc
+            .get("hooks")
+            .and_then(Value::as_object)
+            .ok_or("hooks section missing")?;
+        let mut index = Self::default();
+        let mut serial = 0;
+        for (event, groups) in hooks {
+            let Some(groups) = groups.as_array() else {
+                continue;
+            };
+            index.events.insert(event.clone());
+            for group in groups {
+                let matcher = group.get("matcher").and_then(Value::as_str).unwrap_or("");
+                let Some(handlers) = group.get("hooks").and_then(Value::as_array) else {
+                    continue;
+                };
+                for handler in handlers {
+                    serial += 1;
+                    let owners: BTreeSet<_> = ["command", "commandWindows", "command_windows"]
+                        .iter()
+                        .filter_map(|key| {
+                            handler
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .and_then(parse_nhm_command)
+                        })
+                        .map(|(name, profile)| (name.to_ascii_lowercase(), profile))
+                        .collect();
+                    for owner in owners {
+                        index
+                            .owners
+                            .entry(owner)
+                            .or_default()
+                            .entry(event.clone())
+                            .or_default()
+                            .push(IndexedHandler {
+                                serial,
+                                matcher: matcher.into(),
+                                handler: handler.clone(),
+                            });
+                    }
+                }
+            }
+        }
+        Ok(index)
+    }
+}
+
+pub(crate) fn evaluate_with_snapshot(
+    record: &InstallRecord,
+    tool_root: &Path,
+    snapshot: &mut EvaluationSnapshot,
+) -> RecordEvaluation {
     if record.scope == "project" {
         let proj = Path::new(&record.target_project_root);
         if !proj.is_dir() {
@@ -78,7 +159,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
             continue;
         }
         if let Some(drift) =
-            check_client_subrecord_drift(record, &client_id, sub, &binary_path, entry)
+            check_client_subrecord_drift(record, &client_id, sub, &binary_path, entry, snapshot)
         {
             clients_to_repair.push(client_id.clone());
             reasons.push(format!("{client_id}: {drift}"));
@@ -93,7 +174,7 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
         let matches = fs::read_to_string(wrapper)
             .ok()
             .is_some_and(|actual| compare_pre_push_wrapper_body(&expected_body, &actual));
-        if !matches {
+        if !matches || super::native_git::preserved_hook_state(wrapper, native).is_err() {
             reasons.push("nativeGit pre-push drifted or legacy".to_owned());
             if clients_to_repair.is_empty() {
                 clients_to_repair.extend(record.installed_client_names());
@@ -107,15 +188,12 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
             record.clients.contains_key("claude") || record.clients.contains_key("antigravity");
         let needs_oc =
             record.clients.contains_key("claude") || record.clients.contains_key("opencode");
-        let agy_missing = needs_agy && !proj.join(".agents").join("hooks.json").is_file();
-        let oc_missing = needs_oc
-            && !proj
-                .join(".opencode")
-                .join("plugins")
-                .join("numera-hook-maker-bridge")
-                .join("index.js")
-                .is_file();
-        agy_missing || oc_missing
+        !*snapshot
+            .bridges
+            .entry((record.target_project_root.clone(), needs_agy, needs_oc))
+            .or_insert_with(|| {
+                super::bridges::bridges_current(proj, &binary_path, needs_agy, needs_oc)
+            })
     } else {
         false
     };
@@ -156,32 +234,37 @@ fn check_client_subrecord_drift(
     sub: &ClientSubrecord,
     binary_path: &str,
     entry: Option<&crate::catalog::HookCatalogEntry>,
+    snapshot: &mut EvaluationSnapshot,
 ) -> Option<String> {
     let settings_path_str =
         get_canonical_client_settings_path(client_id, &record.scope, &record.target_project_root)?;
     let settings_path = Path::new(&settings_path_str);
-    if !settings_path.is_file() {
-        return Some("settings file missing".to_owned());
-    }
-    let doc = match read_or_create_settings_object(settings_path) {
+    let key = snapshot
+        .paths
+        .entry(settings_path_str.clone())
+        .or_insert_with(|| crate::path_canonical::canonical_path_key(&settings_path_str))
+        .clone();
+    let indexed = match snapshot
+        .settings
+        .entry(key)
+        .or_insert_with(|| IndexedSettings::read(settings_path))
+    {
         Ok(doc) => doc,
-        Err(e) => return Some(e),
+        Err(e) => return Some(e.clone()),
     };
-    let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) else {
-        return Some("hooks section missing".to_owned());
-    };
+    let names = BTreeSet::from([
+        record.friendly_name.to_ascii_lowercase(),
+        record.internal_name.to_ascii_lowercase(),
+    ]);
+    let by_owner: Vec<_> = names
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| indexed.owners.get(&(name, record.profile.clone())))
+        .collect();
 
     // Keep registrations written before record IDs were embedded valid.
     let command_id = if sub.command.contains(" --record-id ") {
-        crate::registry::model::derive_install_record_id(
-            &record.friendly_name,
-            if record.scope == "global" {
-                "global"
-            } else {
-                &record.target_project_root
-            },
-            &record.profile,
-        )
+        record.id.clone()
     } else {
         String::new()
     };
@@ -204,57 +287,42 @@ fn check_client_subrecord_drift(
         return Some("legacy runtimeRoot needs upgrade".to_owned());
     }
 
-    for (event, groups) in hooks_obj {
-        if !sub.events.contains(event)
-            && groups.as_array().is_some_and(|list| {
-                list.iter()
-                    .filter_map(|group| group.get("hooks").and_then(Value::as_array))
-                    .flatten()
-                    .any(|handler| {
-                        handler_belongs_to_install(
-                            handler,
-                            &record.friendly_name,
-                            &record.internal_name,
-                            &record.profile,
-                        )
-                    })
-            })
-        {
+    for event in by_owner.iter().flat_map(|events| events.keys()) {
+        if !sub.events.contains(event) {
             return Some(format!("unexpected registration for '{event}'"));
         }
     }
     for ev in &sub.events {
-        let Some(groups) = hooks_obj.get(ev).and_then(Value::as_array) else {
+        if !indexed.events.contains(ev) {
             return Some(format!("missing event '{ev}'"));
-        };
+        }
         let exp_matcher = expected_matcher(ev, client_id, &record.friendly_name);
         let mut found_exact = false;
         let mut count_owned = 0usize;
-        for group in groups {
-            let group_matcher = group.get("matcher").and_then(Value::as_str).unwrap_or("");
-            let Some(handlers) = group.get("hooks").and_then(Value::as_array) else {
-                continue;
-            };
-            for h in handlers {
-                if handler_belongs_to_install(
-                    h,
-                    &record.friendly_name,
-                    &record.internal_name,
-                    &record.profile,
-                ) {
-                    count_owned += 1;
-                    let cmd = h.get("command").and_then(Value::as_str).unwrap_or("");
-                    let to = h.get("timeout").and_then(Value::as_u64).unwrap_or(0);
-                    if cmd == expected_cmd
-                        && to == expected_timeout
-                        && group_matcher == exp_matcher
-                        && h.get("type").and_then(Value::as_str) == Some("command")
-                        && (client_id != "codex"
-                            || h.get("commandWindows").and_then(Value::as_str)
-                                == Some(expected_cmd.as_str()))
-                    {
-                        found_exact = true;
-                    }
+        let mut seen = BTreeSet::new();
+        for registration in by_owner
+            .iter()
+            .filter_map(|events| events.get(ev))
+            .flatten()
+        {
+            if seen.insert(registration.serial) {
+                count_owned += 1;
+                let h = &registration.handler;
+                let group_matcher = &registration.matcher;
+                let cmd = h.get("command").and_then(Value::as_str).unwrap_or("");
+                let to = h.get("timeout").and_then(Value::as_u64).unwrap_or(0);
+                if cmd == expected_cmd
+                    && to == expected_timeout
+                    && group_matcher == exp_matcher
+                    && h.get("type").and_then(Value::as_str) == Some("command")
+                    && (client_id != "codex"
+                        || (h.get("commandWindows").and_then(Value::as_str)
+                            == Some(expected_cmd.as_str())
+                            && (sub.status_message.is_empty()
+                                || h.get("statusMessage").and_then(Value::as_str)
+                                    == Some(sub.status_message.as_str()))))
+                {
+                    found_exact = true;
                 }
             }
         }

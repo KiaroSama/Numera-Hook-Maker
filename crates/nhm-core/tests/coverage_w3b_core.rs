@@ -22,6 +22,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -104,7 +105,7 @@ fn manual_workflow_covers_triggers_jobs_security_and_self_hosted_matrix() {
 #[test]
 fn paths_and_json_io_cover_edge_cases_and_carryover_roundtrip() {
     const CHILD: &str = "NHM_W3B_CORE_IO";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let repo = root.join("repo");
         let nested = repo.join("a/b/c");
@@ -177,3 +178,6 @@ fn paths_and_json_io_cover_edge_cases_and_carryover_roundtrip() {
         dir.path(),
     );
 }
+
+#[path = "support/child_root.rs"]
+mod child_root;

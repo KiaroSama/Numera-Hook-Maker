@@ -10,6 +10,7 @@ use crate::registry::validate::{
 };
 use nhm_core::hash::sha256_hex;
 use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 pub const DISCOVERED_HOOK_TYPES: &[&str] =
@@ -193,7 +194,7 @@ fn managed_registered_targets(command: &str, command_windows: &str) -> Vec<Strin
         if let Some(rx) = re.as_ref() {
             for cap in rx.captures_iter(text) {
                 if let Some(m) = cap.get(1) {
-                    let key = canonical_path_key(&trim_trailing_dir_sep(m.as_str()));
+                    let key = trim_trailing_dir_sep(m.as_str());
                     if !key.is_empty() && !keys.contains(&key) {
                         keys.push(key);
                     }
@@ -208,17 +209,98 @@ pub fn test_discovered_covered_by_managed<'a>(
     registry: &'a InstallRegistry,
     record: &DiscoveredRecord,
 ) -> Option<&'a InstallRecord> {
-    for entry in &registry.installs {
-        let Some(managed) = entry.as_managed() else {
-            continue;
-        };
+    ManagedEvidenceIndex::new(registry).covered(record)
+}
 
+pub(crate) struct ManagedEvidenceIndex<'a> {
+    records: Vec<&'a InstallRecord>,
+    by_settings: BTreeMap<(String, String), Vec<usize>>,
+    by_native: BTreeMap<String, Vec<usize>>,
+    path_keys: std::cell::RefCell<BTreeMap<String, String>>,
+}
+
+impl<'a> ManagedEvidenceIndex<'a> {
+    pub(crate) fn new(registry: &'a InstallRegistry) -> Self {
+        let mut index = Self {
+            records: Vec::new(),
+            by_settings: BTreeMap::new(),
+            by_native: BTreeMap::new(),
+            path_keys: std::cell::RefCell::new(BTreeMap::new()),
+        };
+        for record in registry
+            .installs
+            .iter()
+            .filter_map(RegistryRecord::as_managed)
+        {
+            let id = index.records.len();
+            index.records.push(record);
+            for (client, sub) in &record.clients {
+                if let Some(sub) = sub {
+                    let key = index.path_key(&sub.settings_path);
+                    index
+                        .by_settings
+                        .entry((client.clone(), key))
+                        .or_default()
+                        .push(id);
+                }
+            }
+            if let Some(native) = &record.native_git {
+                let key = index.path_key(&native.wrapper_path);
+                index.by_native.entry(key).or_default().push(id);
+            }
+        }
+        index
+    }
+
+    fn path_key(&self, raw: &str) -> String {
+        self.path_keys
+            .borrow_mut()
+            .entry(raw.to_owned())
+            .or_insert_with(|| canonical_path_key(raw))
+            .clone()
+    }
+
+    pub(crate) fn covered(&self, record: &DiscoveredRecord) -> Option<&'a InstallRecord> {
+        let mut candidates = BTreeSet::new();
+        for client in &record.clients {
+            let path = self.path_key(&client.settings_path);
+            if let Some(ids) = self.by_settings.get(&(client.client.clone(), path)) {
+                candidates.extend(ids.iter().copied());
+            }
+        }
+        if let Some(native) = &record.native_git {
+            let path = self.path_key(&native.hook_path);
+            if let Some(ids) = self.by_native.get(&path) {
+                candidates.extend(ids.iter().copied());
+            }
+        }
+        match_managed(
+            candidates.into_iter().map(|id| self.records[id]),
+            record,
+            |raw| self.path_key(raw),
+        )
+    }
+}
+
+fn match_managed<'a>(
+    records: impl Iterator<Item = &'a InstallRecord>,
+    record: &DiscoveredRecord,
+    path_key: impl Fn(&str) -> String,
+) -> Option<&'a InstallRecord> {
+    if record.managed_by != "hookMaker" {
+        return None;
+    }
+    let mut matched = None;
+    for managed in records {
         if let (Some(disc_native), Some(managed_native)) = (&record.native_git, &managed.native_git)
         {
-            let dkey = canonical_path_key(&disc_native.hook_path);
-            let mkey = canonical_path_key(&managed_native.wrapper_path);
+            let dkey = path_key(&disc_native.hook_path);
+            let mkey = path_key(&managed_native.wrapper_path);
             if !dkey.is_empty() && dkey == mkey {
-                return Some(managed);
+                if matched.replace(managed).is_some() {
+                    return None;
+                }
+                continue;
             }
         }
 
@@ -226,17 +308,75 @@ pub fn test_discovered_covered_by_managed<'a>(
             let Some(Some(sub)) = managed.clients.get(&client_ev.client) else {
                 continue;
             };
-            let m_settings = canonical_path_key(&sub.settings_path);
-            let d_settings = canonical_path_key(&client_ev.settings_path);
+            let m_settings = path_key(&sub.settings_path);
+            let d_settings = path_key(&client_ev.settings_path);
             if m_settings.is_empty() || m_settings != d_settings {
                 continue;
             }
+            if let Some(id) = client_ev
+                .extra
+                .get("recordId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                if id == managed.id
+                    && managed
+                        .friendly_name
+                        .eq_ignore_ascii_case(&record.friendly_name)
+                    && client_ev
+                        .extra
+                        .get("profile")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(managed.profile.as_str())
+                    && client_ev
+                        .extra
+                        .get("commandFingerprint")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|fingerprint| {
+                            [sub.command.as_str(), sub.command_windows.as_str()]
+                                .iter()
+                                .any(|command| sha256_hex(command.trim().as_bytes()) == fingerprint)
+                        })
+                    && matched.replace(managed).is_some()
+                {
+                    return None;
+                }
+                continue;
+            }
+            if !managed
+                .friendly_name
+                .eq_ignore_ascii_case(&record.friendly_name)
+                || client_ev
+                    .extra
+                    .get("profile")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|profile| profile != managed.profile)
+            {
+                continue;
+            }
+            if client_ev.extra.contains_key("recordId")
+                && nhm_protocol::receipts::parse_native_hook_command(&sub.command)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|binding| {
+                        binding.record_id.is_none()
+                            && binding.client.as_str() == client_ev.client
+                            && binding.hook.eq_ignore_ascii_case(&record.friendly_name)
+                            && binding.profile.unwrap_or_default() == managed.profile
+                    })
+            {
+                if matched.replace(managed).is_some() {
+                    return None;
+                }
+                continue;
+            }
             let mut managed_keys = Vec::new();
-            let script_key = canonical_path_key(&sub.runtime_script);
+            let script_key = path_key(&sub.runtime_script);
             if !script_key.is_empty() {
                 managed_keys.push(script_key);
             }
             for t in managed_registered_targets(&sub.command, &sub.command_windows) {
+                let t = path_key(&t);
                 if !managed_keys.contains(&t) {
                     managed_keys.push(t);
                 }
@@ -244,13 +384,14 @@ pub fn test_discovered_covered_by_managed<'a>(
             if client_ev
                 .parsed_targets
                 .iter()
-                .any(|t| managed_keys.contains(&canonical_path_key(t)))
+                .any(|t| managed_keys.contains(&path_key(t)))
+                && matched.replace(managed).is_some()
             {
-                return Some(managed);
+                return None;
             }
         }
     }
-    None
+    matched
 }
 
 pub fn merge_discovered_record(

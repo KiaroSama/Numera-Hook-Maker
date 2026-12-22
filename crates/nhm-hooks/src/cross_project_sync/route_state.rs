@@ -2,14 +2,12 @@
 //! (`hooks/Cross-Project-.ai-Knowledge-Sync/Cross-Project-.ai-Knowledge-Sync.ps1` + `_routelifecycle.ps1`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
-use std::io::Read;
 use std::path::Path;
 
 use nhm_core::hash::sha256_hex;
 use nhm_core::json_io::{FileLockGuard, acquire_file_lock};
 use nhm_core::paths::{is_path_inside, normalize_path};
-use regex::RegexBuilder;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -42,6 +40,8 @@ pub struct SnapshotFileRecord {
 pub struct ContentSnapshot {
     pub fingerprint: String,
     pub files: Vec<SnapshotFileRecord>,
+    #[serde(skip)]
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,26 +136,31 @@ pub fn get_safe_id(text: &str) -> String {
 }
 
 pub fn test_wildcard_match(value: &str, patterns: &[String]) -> bool {
-    for pattern in patterns {
-        let mut regex_pat = String::from("^");
-        for ch in pattern.chars() {
-            match ch {
-                '*' => regex_pat.push_str(".*"),
-                '?' => regex_pat.push('.'),
-                other => regex_pat.push_str(&regex::escape(&other.to_string())),
+    compile_wildcards(patterns)
+        .iter()
+        .any(|re| re.is_match(value))
+}
+
+pub(super) fn compile_wildcards(patterns: &[String]) -> Vec<Regex> {
+    patterns
+        .iter()
+        .filter_map(|pattern| {
+            let mut regex_pat = String::from("^");
+            for ch in pattern.chars() {
+                match ch {
+                    '*' => regex_pat.push_str(".*"),
+                    '?' => regex_pat.push('.'),
+                    other => regex_pat.push_str(&regex::escape(&other.to_string())),
+                }
             }
-        }
-        regex_pat.push('$');
-        if RegexBuilder::new(&regex_pat)
-            .case_insensitive(true)
-            .dot_matches_new_line(true)
-            .build()
-            .is_ok_and(|re| re.is_match(value))
-        {
-            return true;
-        }
-    }
-    false
+            regex_pat.push('$');
+            RegexBuilder::new(&regex_pat)
+                .case_insensitive(true)
+                .dot_matches_new_line(true)
+                .build()
+                .ok()
+        })
+        .collect()
 }
 
 pub fn get_endpoint_roots(endpoint: &Value) -> Vec<String> {
@@ -194,11 +199,15 @@ pub fn get_content_snapshot(files: &[EligibleFile]) -> ContentSnapshot {
         if !test_sync_path_chain(&f.source_root, &f.full_path, true, false) {
             continue;
         }
-        let Ok(mut file) = File::open(&f.full_path) else {
+        let Ok(bytes) = nhm_core::verified_file::read_regular_single_link(
+            Path::new(&f.full_path),
+            f.length.max(0) as u64,
+        ) else {
             continue;
         };
-        let mut bytes = Vec::new();
-        if file.read_to_end(&mut bytes).is_err() {
+        if bytes.len() as i64 != f.length
+            || !test_sync_path_chain(&f.source_root, &f.full_path, true, false)
+        {
             continue;
         }
         let hash = sha256_hex(&bytes);
@@ -215,6 +224,7 @@ pub fn get_content_snapshot(files: &[EligibleFile]) -> ContentSnapshot {
     }
     ContentSnapshot {
         fingerprint: get_string_hash(&buf),
+        complete: records.len() == files.len(),
         files: records,
     }
 }
@@ -559,10 +569,16 @@ pub fn get_matching_routes(
         if profile_id.trim().is_empty() {
             continue;
         }
-        if !profile_filter.trim().is_empty() && !profile_id.eq_ignore_ascii_case(profile_filter) {
+        if !profile_filter.trim().is_empty() && profile_id != profile_filter {
             continue;
         }
-        if prof.get("enabled").and_then(Value::as_bool) == Some(false) {
+        if profiles
+            .iter()
+            .filter(|p| p.get("id").and_then(Value::as_str) == Some(profile_id))
+            .count()
+            != 1
+            || prof.get("enabled").and_then(Value::as_bool) == Some(false)
+        {
             continue;
         }
         let Some(routes) = prof.get("routes").and_then(Value::as_array) else {
@@ -573,10 +589,16 @@ pub fn get_matching_routes(
             if route_id.trim().is_empty() {
                 continue;
             }
-            if !route_filter.trim().is_empty() && !route_id.eq_ignore_ascii_case(route_filter) {
+            if !route_filter.trim().is_empty() && route_id != route_filter {
                 continue;
             }
-            if route.get("enabled").and_then(Value::as_bool) == Some(false) {
+            if routes
+                .iter()
+                .filter(|r| r.get("id").and_then(Value::as_str) == Some(route_id))
+                .count()
+                != 1
+                || route.get("enabled").and_then(Value::as_bool) == Some(false)
+            {
                 continue;
             }
             if !event_name.trim().is_empty() {
@@ -667,10 +689,7 @@ pub fn enter_route_state_lock(state_path: &str) -> Result<FileLockGuard, String>
 }
 
 pub fn test_sync_route_current(config_path: &Path, ctx: &RouteContext) -> bool {
-    let Ok(raw) = fs::read_to_string(config_path) else {
-        return false;
-    };
-    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+    let Some(doc) = super::read_config(config_path) else {
         return false;
     };
     let resolved = get_matching_routes(
@@ -680,7 +699,10 @@ pub fn test_sync_route_current(config_path: &Path, ctx: &RouteContext) -> bool {
         &ctx.profile_id,
         &ctx.route_id,
     );
-    resolved.len() == 1 && resolved[0].route == ctx.route
+    resolved.len() == 1
+        && resolved[0].route == ctx.route
+        && resolved[0].profile == ctx.profile
+        && resolved[0].defaults == ctx.defaults
 }
 
 #[cfg(test)]

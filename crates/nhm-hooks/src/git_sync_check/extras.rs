@@ -1,5 +1,8 @@
 //! Helpers for `git_sync_check`: commit identity, branch disposition, workflow reminders.
 
+use crate::ci_status_check::api::capture_command;
+use nhm_core::budget::HookDeadline;
+use std::cell::Cell;
 use std::process::Command;
 
 use nhm_protocol::client::HookInput;
@@ -27,20 +30,48 @@ pub struct BranchDisposition {
     pub capped: bool,
 }
 
+thread_local! {
+    static GIT_DEADLINE: Cell<Option<HookDeadline>> = const { Cell::new(None) };
+    static GIT_INCOMPLETE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) struct GitBudget(Option<HookDeadline>, bool);
+impl GitBudget {
+    pub(super) fn start() -> Self {
+        Self(
+            GIT_DEADLINE.replace(Some(HookDeadline::from_timeout_seconds(
+                crate::common::runtime_timeout("Git-Sync-Check").unwrap_or(60),
+                5,
+            ))),
+            GIT_INCOMPLETE.replace(false),
+        )
+    }
+    pub(super) fn complete() -> bool {
+        !GIT_INCOMPLETE.get()
+    }
+}
+impl Drop for GitBudget {
+    fn drop(&mut self) {
+        GIT_DEADLINE.set(self.0);
+        GIT_INCOMPLETE.set(self.1);
+    }
+}
+
+pub(super) fn run_git_inspection(cmd: &mut Command, seconds: u64) -> (bool, i32, String) {
+    let time = GIT_DEADLINE.get().map_or(seconds, |deadline| {
+        deadline.remaining_seconds().min(seconds)
+    });
+    let output = capture_command(cmd, time, 1_048_576);
+    if matches!(output.1, 124 | 125) {
+        GIT_INCOMPLETE.set(true);
+    }
+    output
+}
+
 pub fn git_cmd(repo_path: &str, args: &[&str]) -> (bool, i32, Vec<String>) {
-    let Ok(out) = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args(args)
-        .output()
-    else {
-        return (false, 1, Vec::new());
-    };
-    let lines = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    (out.status.success(), out.status.code().unwrap_or(1), lines)
+    let (ok, code, text) =
+        run_git_inspection(Command::new("git").arg("-C").arg(repo_path).args(args), 5);
+    (ok, code, text.lines().map(str::to_owned).collect())
 }
 
 fn test_system_commit_email(email: &str) -> bool {
@@ -170,78 +201,90 @@ pub fn get_commit_identity_reminder(report: &CommitIdentityReport, scope: &str) 
 }
 
 pub fn get_git_workflow_reminder(input: &HookInput) -> String {
-    let cmd = input
-        .tool_input
-        .as_ref()
-        .and_then(|v| v.get("command"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let kind = classify_git_workflow_command(cmd);
-    if kind == "branch" {
-        return "Git-Sync-Check: advisory default branch; side branch/worktree/PR needs user request or reported forcing reason; one task branch/PR. Rule: global-repository-rules.md.".to_owned();
-    }
-    if kind == "push" {
-        let cwd = input.cwd.as_deref().unwrap_or("").trim();
-        let scan_note = "Pre-push scan (V109): run BOTH Snyk (snyk_code_scan/snyk_sca_scan/snyk_secret_scan) AND Semgrep (semgrep_scan) on the current diff/commit and fix EVERY valid finding before push (respect disabled-MCP policy; never stage scan artifacts).";
-        if cwd.is_empty() {
-            return format!("Git-Sync-Check: {scan_note}");
+    use crate::test_run_guard::{
+        RawCommandInput, extract_raw_command_and_tokens, remove_inline_data_blocks,
+    };
+    let Some((raw, tokens)) = extract_raw_command_and_tokens(input) else {
+        return String::new();
+    };
+    let segments = match raw {
+        RawCommandInput::Text(text) if text.len() <= 8192 => {
+            static SEGMENTS: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+                Regex::new(r#""[^"]*"|'[^']*'|[;&|\r\n]+|[^"';&|\r\n]+"#).ok()
+            });
+            let cleaned = remove_inline_data_blocks(&text);
+            let Some(re) = SEGMENTS.as_ref() else {
+                return String::new();
+            };
+            let mut group = String::new();
+            let mut segments = Vec::new();
+            for part in re.find_iter(&cleaned) {
+                let chunk = part.as_str();
+                if chunk.starts_with([';', '&', '|', '\r', '\n']) {
+                    if !group.trim().is_empty() {
+                        segments.push(nhm_core::tokens::tokenize_command(&group));
+                        group.clear();
+                    }
+                } else {
+                    group.push_str(chunk);
+                }
+            }
+            if !group.trim().is_empty() {
+                segments.push(nhm_core::tokens::tokenize_command(&group));
+            }
+            segments
         }
-        let (ok, _, out) = git_cmd(cwd, &["status", "--porcelain", "--untracked-files=no"]);
-        let count = out.into_iter().filter(|l| !l.trim().is_empty()).count();
-        if !ok || count == 0 {
-            return format!("Git-Sync-Check: {scan_note}");
+        RawCommandInput::Argv(_) if tokens.iter().map(String::len).sum::<usize>() <= 8192 => {
+            vec![tokens]
         }
-        return format!(
-            "Git-Sync-Check: task has {count} uncommitted change(s). Pushes ONCE; manual workflow_dispatch exact-SHA batch. {scan_note} Rule: global-repository-rules.md."
-        );
-    }
-    String::new()
-}
-
-fn classify_git_workflow_command(cmd: &str) -> &'static str {
-    if cmd.trim().is_empty() || cmd.len() > 8192 {
-        return "";
-    }
-    let Ok(re_split) = Regex::new(r"&&|\|\||;|\r?\n|\|") else {
-        return "";
+        _ => return String::new(),
     };
-    let Ok(re_gh) = Regex::new(r"^gh\s+pr\s+create\b") else {
-        return "";
-    };
-    let Ok(re_git) = Regex::new(r#"^git(?:\s+-C\s+("[^"]*"|'[^']*'|\S+))?\s+(.*)$"#) else {
-        return "";
-    };
-    let Ok(re_co) =
-        Regex::new(r"^(?:checkout\s+-[bB]|switch\s+(?:-[cC]|--create|--force-create))\b")
-    else {
-        return "";
-    };
-    let Ok(re_wt) = Regex::new(r"^worktree\s+add\b") else {
-        return "";
-    };
-    let Ok(re_br) = Regex::new(r"^branch\s+([^\s-]+[^\s]*)\s*(?:\S+\s*)?$") else {
-        return "";
-    };
-    let Ok(re_push) = Regex::new(r"^push\b") else {
-        return "";
-    };
-    for part in re_split.split(cmd) {
-        let t = part.trim();
-        if re_gh.is_match(t) {
-            return "branch";
-        }
-        let Some(cap) = re_git.captures(t) else {
+    let mut kinds = Vec::new();
+    for segment in segments {
+        let Some(first) = segment.first() else {
             continue;
         };
-        let rest = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-        if re_co.is_match(rest) || re_wt.is_match(rest) || re_br.is_match(rest) {
-            return "branch";
+        let prog = nhm_core::tokens::program_name(first);
+        let mut args = &segment[1..];
+        if prog == "git" && args.first().is_some_and(|arg| arg == "-C") {
+            args = args.get(2..).unwrap_or_default();
         }
-        if re_push.is_match(rest) {
-            return "push";
+        let kind = match (
+            prog.as_str(),
+            args.first().map(String::as_str),
+            args.get(1).map(String::as_str),
+        ) {
+            ("gh", Some("pr"), Some("create"))
+            | ("git", Some("worktree"), Some("add"))
+            | ("git", Some("checkout"), Some("-b" | "-B"))
+            | ("git", Some("switch"), Some("-c" | "-C" | "--create" | "--force-create")) => {
+                "branch"
+            }
+            ("git", Some("branch"), Some(name)) if !name.starts_with('-') && args.len() <= 3 => {
+                "branch"
+            }
+            ("git", Some("push"), _) => "push",
+            _ => continue,
+        };
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
         }
     }
-    ""
+    kinds.into_iter().map(|kind| {
+        if kind == "branch" {
+            return "Git-Sync-Check: advisory default branch; side branch/worktree/PR needs user request or reported forcing reason; one task branch/PR. Rule: global-repository-rules.md.".to_owned();
+        }
+        let cwd = input.cwd_str().trim();
+        let scan_note = "Pre-push scan (V109): run BOTH Snyk (snyk_code_scan/snyk_sca_scan/snyk_secret_scan) AND Semgrep (semgrep_scan) on the current diff/commit and fix EVERY valid finding before push (respect disabled-MCP policy; never stage scan artifacts).";
+        if !cwd.is_empty() {
+            let (ok, _, out) = git_cmd(cwd, &["status", "--porcelain", "--untracked-files=no"]);
+            let count = out.into_iter().filter(|l| !l.trim().is_empty()).count();
+            if ok && count > 0 {
+                return format!("Git-Sync-Check: task has {count} uncommitted change(s). Pushes ONCE; manual workflow_dispatch exact-SHA batch. {scan_note} Rule: global-repository-rules.md.");
+            }
+        }
+        format!("Git-Sync-Check: {scan_note}")
+    }).collect::<Vec<_>>().join("\n")
 }
 
 pub fn get_branch_disposition(
@@ -393,9 +436,8 @@ pub fn format_branch_disposition_instruction(disp: &BranchDisposition) -> String
 }
 
 pub fn get_open_pull_request_line(repo_path: &str) -> String {
-    let Ok(out) = Command::new("gh")
-        .current_dir(repo_path)
-        .args([
+    let (ok, _, text) = run_git_inspection(
+        Command::new("gh").current_dir(repo_path).args([
             "pr",
             "list",
             "--state",
@@ -404,15 +446,13 @@ pub fn get_open_pull_request_line(repo_path: &str) -> String {
             "20",
             "--json",
             "number,headRefName",
-        ])
-        .output()
-    else {
-        return "Open PRs: UNCHECKED (gh missing).".to_owned();
-    };
-    if !out.status.success() {
-        return "Open PRs: UNCHECKED (gh failed).".to_owned();
+        ]),
+        10,
+    );
+    if !ok {
+        return "Open PRs: UNCHECKED (gh unavailable).".to_owned();
     }
-    let Ok(prs) = serde_json::from_slice::<Vec<Value>>(&out.stdout) else {
+    let Ok(prs) = serde_json::from_str::<Vec<Value>>(&text) else {
         return "Open PRs: UNCHECKED (unreadable).".to_owned();
     };
     if prs.is_empty() {
@@ -430,4 +470,36 @@ pub fn get_open_pull_request_line(repo_path: &str) -> String {
         "Open PRs: {} - merge/close or report survivor+reason.",
         names.join(", ")
     )
+}
+
+#[cfg(test)]
+mod regressions {
+    use super::*;
+    #[test]
+    fn regression_ci165_git_reminder() {
+        for tool_input in [
+            serde_json::json!({"command":"git switch -c feature;git push && git push"}),
+            serde_json::json!({"cmd":"git switch -c feature && git push && git push"}),
+        ] {
+            let input = HookInput {
+                tool_input: Some(tool_input),
+                ..HookInput::default()
+            };
+            let message = get_git_workflow_reminder(&input);
+            assert_eq!(message.matches("advisory default branch").count(), 1);
+            assert_eq!(message.matches("Pre-push scan").count(), 1);
+        }
+        let input = HookInput {
+            tool_input: Some(serde_json::json!({"cmd":["git", "push"]})),
+            ..HookInput::default()
+        };
+        assert!(get_git_workflow_reminder(&input).contains("Pre-push scan"));
+        let inert = HookInput {
+            tool_input: Some(
+                serde_json::json!({"command":"echo 'git push && git switch -c feature'"}),
+            ),
+            ..HookInput::default()
+        };
+        assert!(get_git_workflow_reminder(&inert).is_empty());
+    }
 }

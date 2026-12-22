@@ -95,7 +95,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     };
 
     let session_id = input.session_id.as_deref().unwrap_or("");
-    let project_key = short_hash(&cwd.to_ascii_lowercase());
+    let project_key = nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd);
     let fp = short_hash(&format!(
         "{session_id}|{event_name}|{indexed}|{db_path}|{note}"
     ));

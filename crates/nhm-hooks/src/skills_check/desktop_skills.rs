@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use super::discovery_core::{
     SkillDiscoveryConfig, SkillIndex, add_discovered_skill, dir_mtime_ticks, file_mtime_ticks,
-    get_discovery_reference_state, get_discovery_skill_hash, new_discovered_skill,
-    read_discovery_json, test_discovery_contained_path,
+    get_discovery_hash_and_reference_state, new_discovered_skill, read_discovery_json,
+    test_discovery_contained_path,
 };
 
 pub(super) struct DesktopSessionSnapshot {
@@ -240,8 +240,7 @@ pub(super) fn get_desktop_discovery(cfg: &SkillDiscoveryConfig, result: &mut Ski
             if !enabled_flag {
                 skill.status = "disabled".to_owned();
             }
-            let hash = get_discovery_skill_hash(&folder);
-            let ref_state = get_discovery_reference_state(&folder);
+            let (hash, ref_state) = get_discovery_hash_and_reference_state(&folder);
             if ref_state != "complete" {
                 result
                     .partial

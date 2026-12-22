@@ -3,7 +3,6 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use nhm_core::hash::short_hash;
 use nhm_hooks::session_summary_check::{
     self,
     generation::{
@@ -25,6 +24,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let status = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -81,7 +81,7 @@ fn compact_line() -> Value {
 #[test]
 fn session_summary_generation_lifecycle_and_delivery_paths() {
     const CHILD: &str = "NHM_COV_SUMMARY_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let project = root_path.join("proj");
         fs::create_dir_all(&project).unwrap();
@@ -125,7 +125,7 @@ fn session_summary_generation_lifecycle_and_delivery_paths() {
         // Record a prior blocked gate marker for SessionStart pickup.
         let state_dir = root_path.join("HookMaker").join("state");
         fs::create_dir_all(&state_dir).unwrap();
-        let project_key = short_hash(&cwd.to_lowercase());
+        let project_key = nhm_protocol::stop_ledger::get_local_project_key(cwd);
         fs::write(
             state_dir.join(format!("StopBlock-CustomGate-{project_key}.txt")),
             "s-gen\n",
@@ -300,7 +300,7 @@ fn writing_voice_helpers_parse_commands_files_comments_and_telegram_context() {
 #[test]
 fn writing_voice_execute_covers_session_prompt_stop_comments_and_rtl() {
     const CHILD: &str = "NHM_COV_VOICE_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let project = root_path.join("project");
         fs::create_dir_all(&project).unwrap();
@@ -461,3 +461,6 @@ fn writing_voice_execute_covers_session_prompt_stop_comments_and_rtl() {
         root.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 dunce.workspace = true
 fs2.workspace = true
 globset.workspace = true

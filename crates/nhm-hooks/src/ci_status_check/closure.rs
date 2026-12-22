@@ -128,6 +128,25 @@ pub fn get_docs_protected_projection(lines: &[String]) -> Option<String> {
     Some(repo_identity_hash(&parts.join("\n")))
 }
 
+pub(super) fn verified_document_version(
+    ctx: &mut CiRuntimeCtx,
+    root: &str,
+    sha: &str,
+    path: &str,
+    contract: &Value,
+) -> Option<String> {
+    let before = contract.get("beforeBlob")?.as_str()?;
+    let after = contract.get("afterBlob")?.as_str()?;
+    if !super::api::is_sha_hex(before) || !super::api::is_sha_hex(after) {
+        return None;
+    }
+    let (ok, _, rows) = ctx.run_git(root, &["rev-parse", &format!("{sha}:{path}")]);
+    if !ok || rows.len() != 1 || !matches!(rows[0].as_str(), v if v == before || v == after) {
+        return None;
+    }
+    Some(rows[0].clone())
+}
+
 fn check_closure_doc(
     ctx: &mut CiRuntimeCtx,
     project_root: &str,
@@ -162,6 +181,23 @@ fn check_closure_doc(
         .collect();
     if binding.len() != 1 {
         return false;
+    }
+    if policy.get("candidatePages").is_some() {
+        let Some(blob) = verified_document_version(ctx, project_root, sha, path, binding[0]) else {
+            return false;
+        };
+        let baseline_or_ancestor = ["baseline", "ancestor"].iter().any(|key| {
+            policy
+                .get(key)
+                .and_then(|v| v.get("sha"))
+                .and_then(Value::as_str)
+                == Some(sha)
+        });
+        if baseline_or_ancestor
+            && binding[0].get("beforeBlob").and_then(Value::as_str) != Some(blob.as_str())
+        {
+            return false;
+        }
     }
     let (ok, code, lines) = ctx.run_git_preserve_empty(project_root, &["show", &spec]);
     if !ok || code != 0 {
@@ -291,8 +327,75 @@ pub fn test_ci_reviewed_closure(ctx: &mut CiRuntimeCtx, input: &ClosureCheck<'_>
             return false;
         }
     }
-    let _ = candidates;
-    true
+    let declared = if let Some(pages) = policy.get("candidatePages").and_then(Value::as_array) {
+        if schema != 3 || policy.get("candidates").is_some() || pages.is_empty() || pages.len() > 16
+        {
+            return false;
+        }
+        let mut rows = Vec::new();
+        for page in pages {
+            let Some(items) = page.get("candidates").and_then(Value::as_array) else {
+                return false;
+            };
+            if items.is_empty()
+                || items.len() > 100
+                || items
+                    .iter()
+                    .try_fold(0u64, |sum, row| {
+                        sum.checked_add(row.get("bytes")?.as_u64()?)
+                    })
+                    .is_none_or(|sum| sum > 1_048_576)
+            {
+                return false;
+            }
+            rows.extend(items.iter().cloned());
+        }
+        rows
+    } else if let Some(items) = policy.get("candidates").and_then(Value::as_array) {
+        items.clone()
+    } else {
+        return false;
+    };
+    let bounded = if schema == 3 { 256 } else { 100 };
+    if candidates.len() > bounded || declared.len() != candidates.len() {
+        return false;
+    }
+    let normalize = |rows: &[Value]| -> Option<Vec<String>> {
+        let mut paths = HashSet::new();
+        let mut normalized = Vec::new();
+        let mut bytes = 0u64;
+        for row in rows {
+            let path = row.get("path")?.as_str()?;
+            let blob = row.get("blob")?.as_str()?;
+            let size = row.get("bytes")?.as_u64()?;
+            let ops = row.get("operations")?.as_array()?;
+            if !paths.insert(path) || ops.is_empty() || !super::api::is_sha_hex(blob) {
+                return None;
+            }
+            let mut roles = ops.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+            roles.sort_unstable();
+            if roles.windows(2).any(|pair| pair[0] == pair[1]) {
+                return None;
+            }
+            bytes = bytes.checked_add(size)?;
+            normalized.push(format!("{path}|{blob}|{size}|{}", roles.join(",")));
+        }
+        if bytes
+            > if schema == 3 {
+                16 * 1_048_576
+            } else {
+                1_048_576
+            }
+        {
+            return None;
+        }
+        normalized.sort_unstable();
+        Some(normalized)
+    };
+    match (normalize(candidates), normalize(&declared)) {
+        (Some(actual), Some(expected)) => actual == expected,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

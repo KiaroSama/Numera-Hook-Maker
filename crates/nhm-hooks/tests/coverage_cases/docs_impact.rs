@@ -219,9 +219,9 @@ fn ci_green_head_requires_repo_clean_impact_files_and_valid_provenance() {
         "CiStatusCheck-{}.txt",
         short_hash(&format!("{}|owner/repo", root_str.to_ascii_lowercase()))
     ));
-    let now = chrono::Utc::now();
-    let observed = (now - chrono::Duration::seconds(10)).to_rfc3339();
-    let completed = (now - chrono::Duration::seconds(20)).to_rfc3339();
+    let now = nhm_core::clock::Utc::now();
+    let observed = (now - nhm_core::clock::Duration::from_secs(10)).to_rfc3339();
+    let completed = (now - nhm_core::clock::Duration::from_secs(20)).to_rfc3339();
     let fp = "c".repeat(64);
     let proof_json = serde_json::json!({
         "schema": 1,

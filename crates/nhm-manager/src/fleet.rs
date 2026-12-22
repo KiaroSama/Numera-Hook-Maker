@@ -5,7 +5,7 @@ mod moves;
 use crate::audit::ManagementAuditSession;
 use crate::installer::bridges::sync_project_upstream_bridges;
 use crate::installer::evaluate::{
-    RecordEvaluation, RecordUpdateState, evaluate_record_update_state,
+    EvaluationSnapshot, RecordEvaluation, RecordUpdateState, evaluate_with_snapshot,
 };
 use crate::installer::repair::repair_client_bindings;
 use crate::installer::settings::{migrate_project_legacy_hook_env, resolve_binary_command_path};
@@ -18,7 +18,7 @@ use crate::registry::storage::{
 use crate::relocate::rebase_legacy_paths;
 use crate::results::{ComponentStatus, OverallResult};
 pub use checks::{Comparison, FleetMarker, FleetOptions};
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,10 +65,11 @@ fn evaluate_loaded_fleet(
         .filter_map(|r| r.into_managed())
         .collect();
 
+    let mut snapshot = EvaluationSnapshot::default();
     let evals = managed
-        .into_par_iter()
+        .into_iter()
         .map(|rec| {
-            let eval = evaluate_record_update_state(&rec, tool_root);
+            let eval = evaluate_with_snapshot(&rec, tool_root, &mut snapshot);
             FleetRecordEval { record: rec, eval }
         })
         .collect();
@@ -170,7 +171,7 @@ pub fn update_with_options(
     opts: &FleetOptions,
 ) -> FleetSummary {
     let _lifecycle = match apply
-        .then(|| crate::registry::storage::guard_install(tool_root))
+        .then(|| crate::registry::storage::enter_install_lifecycle(tool_root))
         .transpose()
     {
         Ok(guard) => guard,
@@ -317,8 +318,10 @@ fn apply_updates(
         if !item.eval.clients_to_repair.is_empty() {
             let group_key = if item.record.scope == "global" {
                 "global".to_owned()
-            } else {
+            } else if cfg!(windows) {
                 item.record.target_project_root.to_ascii_lowercase()
+            } else {
+                item.record.target_project_root.clone()
             };
             project_groups.entry(group_key).or_default().push(item);
         }

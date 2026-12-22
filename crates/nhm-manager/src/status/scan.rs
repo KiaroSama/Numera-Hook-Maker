@@ -33,6 +33,9 @@ pub struct RegistrationFinding {
     pub parsed_target: String,
     pub friendly_name: String,
     pub is_nhm_managed: bool,
+    pub profile: String,
+    pub record_id: String,
+    pub command_fingerprint: String,
     pub handler_fingerprint: String,
     pub matcher_fingerprint: String,
 }
@@ -62,6 +65,7 @@ pub struct WalkState {
     pub errors: Vec<String>,
     pub registrations: Vec<RegistrationFinding>,
     pub natives: Vec<NativeFinding>,
+    pub include_global: bool,
     seen_settings: HashSet<String>,
     seen_git_repos: HashSet<String>,
 }
@@ -126,10 +130,12 @@ pub fn invoke_scan_walk(root: &Path, max_depth: usize, state: &mut WalkState) {
 
         for entry_res in entries {
             let Ok(entry) = entry_res else {
+                state.inaccessible.push(dir.to_string_lossy().into_owned());
                 continue;
             };
             let path = entry.path();
             let Ok(ft) = entry.file_type() else {
+                state.inaccessible.push(path.to_string_lossy().into_owned());
                 continue;
             };
             if !ft.is_dir() {
@@ -161,17 +167,30 @@ pub fn invoke_scan_walk(root: &Path, max_depth: usize, state: &mut WalkState) {
 fn inspect_project_dir(dir: &Path, state: &mut WalkState) {
     let proj_root = trim_trailing_dir_sep(&dir.to_string_lossy());
     let claude_dir = dir.join(".claude");
+    if claude_dir.exists() && (is_reparse_or_symlink(&claude_dir) || !claude_dir.is_dir()) {
+        state
+            .inaccessible
+            .push(claude_dir.to_string_lossy().into_owned());
+    }
     if claude_dir.is_dir() && !is_reparse_or_symlink(&claude_dir) {
         for name in ["settings.local.json", "settings.json"] {
             let candidate = claude_dir.join(name);
             if candidate.is_file() && !is_reparse_or_symlink(&candidate) {
                 read_settings_registrations(&candidate, "claude", "project", &proj_root, state);
+            } else if candidate.exists() {
+                state
+                    .inaccessible
+                    .push(candidate.to_string_lossy().into_owned());
             }
         }
     }
     let codex_file = dir.join(".codex").join("hooks.json");
     if codex_file.is_file() && !is_reparse_or_symlink(&codex_file) {
         read_settings_registrations(&codex_file, "codex", "project", &proj_root, state);
+    } else if codex_file.exists() {
+        state
+            .inaccessible
+            .push(codex_file.to_string_lossy().into_owned());
     }
 
     let git_entry = dir.join(".git");
@@ -196,7 +215,14 @@ pub fn read_settings_registrations(
     project_root: &str,
     state: &mut WalkState,
 ) {
-    let key = trim_trailing_dir_sep(&settings_path.to_string_lossy()).to_ascii_lowercase();
+    let key = crate::path_canonical::canonical_path_key(&settings_path.to_string_lossy());
+    let is_global = get_global_settings_candidates().iter().any(|candidate| {
+        crate::path_canonical::canonical_path_key(&candidate.path.to_string_lossy()) == key
+    });
+    if is_global && !state.include_global {
+        return;
+    }
+    let scope = if is_global { "global" } else { scope };
     if !state.seen_settings.insert(key) {
         return;
     }
@@ -204,22 +230,37 @@ pub fn read_settings_registrations(
 
     let Ok(raw) = fs::read_to_string(settings_path) else {
         state
+            .inaccessible
+            .push(settings_path.to_string_lossy().into_owned());
+        state
             .warnings
             .push(format!("Could not read {}", settings_path.display()));
         return;
     };
     let Ok(doc) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
         state
+            .inaccessible
+            .push(settings_path.to_string_lossy().into_owned());
+        state
             .warnings
             .push(format!("Invalid JSON in {}", settings_path.display()));
         return;
     };
+    if !doc.is_object() || doc.get("hooks").is_some_and(|hooks| !hooks.is_object()) {
+        state
+            .inaccessible
+            .push(settings_path.to_string_lossy().into_owned());
+        return;
+    }
     let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) else {
         return;
     };
 
     for (event_name, groups_val) in hooks_obj {
         let Some(groups) = groups_val.as_array() else {
+            state
+                .inaccessible
+                .push(settings_path.to_string_lossy().into_owned());
             continue;
         };
         for group in groups {
@@ -242,7 +283,8 @@ pub fn read_settings_registrations(
                     } else {
                         ("command", "")
                     };
-                let (friendly, parsed_target, is_nhm) = classify_command(cmd);
+                let (friendly, parsed_target, is_nhm, profile, record_id) =
+                    classify_command(cmd, client);
                 state.registrations.push(RegistrationFinding {
                     client: client.to_owned(),
                     scope: scope.to_owned(),
@@ -258,6 +300,9 @@ pub fn read_settings_registrations(
                     parsed_target,
                     friendly_name: friendly,
                     is_nhm_managed: is_nhm,
+                    profile,
+                    record_id,
+                    command_fingerprint: sha256_hex(cmd.trim().as_bytes()),
                     handler_fingerprint: handler_fingerprint(event_name, matcher, handler),
                     matcher_fingerprint: matcher_fp.clone(),
                 });
@@ -266,9 +311,28 @@ pub fn read_settings_registrations(
     }
 }
 
-fn classify_command(cmd: &str) -> (String, String, bool) {
-    if let Some((hook_name, _profile)) = parse_nhm_command(cmd) {
-        return (hook_name.clone(), hook_name, true);
+fn classify_command(cmd: &str, client: &str) -> (String, String, bool, String, String) {
+    match nhm_protocol::receipts::parse_native_hook_command(cmd) {
+        Ok(Some(binding)) if binding.client.as_str() == client => {
+            return (
+                binding.hook.clone(),
+                binding.hook,
+                true,
+                binding.profile.unwrap_or_default(),
+                binding.record_id.unwrap_or_default(),
+            );
+        }
+        Ok(None) if cmd.to_ascii_lowercase().contains(".ps1") => {
+            if let Some((hook, profile)) = parse_nhm_command(cmd) {
+                let target = cmd
+                    .split('"')
+                    .find(|s| s.to_ascii_lowercase().ends_with(".ps1"))
+                    .unwrap_or(&hook)
+                    .to_owned();
+                return (hook, target, true, profile, String::new());
+            }
+        }
+        _ => {}
     }
     let trimmed = cmd.trim();
     let target = trimmed
@@ -289,12 +353,15 @@ fn classify_command(cmd: &str) -> (String, String, bool) {
     } else {
         leaf
     };
-    (friendly, target, false)
+    (friendly, target, false, String::new(), String::new())
 }
 
 fn inspect_git_hooks(repo_dir: &Path, state: &mut WalkState) {
     let repo_str = trim_trailing_dir_sep(&repo_dir.to_string_lossy());
-    if !state.seen_git_repos.insert(repo_str.to_ascii_lowercase()) {
+    if !state
+        .seen_git_repos
+        .insert(crate::path_canonical::canonical_path_key(&repo_str))
+    {
         return;
     }
     state.git_repositories_seen += 1;
@@ -304,17 +371,27 @@ fn inspect_git_hooks(repo_dir: &Path, state: &mut WalkState) {
         return;
     }
     let Ok(rd) = fs::read_dir(&hooks_dir) else {
+        state
+            .inaccessible
+            .push(hooks_dir.to_string_lossy().into_owned());
         return;
     };
     let hooks_path_str = trim_trailing_dir_sep(&hooks_dir.to_string_lossy());
 
-    for entry in rd.flatten() {
+    for entry in rd {
+        let Ok(entry) = entry else {
+            state
+                .inaccessible
+                .push(hooks_dir.to_string_lossy().into_owned());
+            continue;
+        };
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if !path.is_file() || is_reparse_or_symlink(&path) || name.ends_with(".sample") {
             continue;
         }
         let Ok(bytes) = fs::read(&path) else {
+            state.inaccessible.push(path.to_string_lossy().into_owned());
             continue;
         };
         let text = String::from_utf8_lossy(&bytes);

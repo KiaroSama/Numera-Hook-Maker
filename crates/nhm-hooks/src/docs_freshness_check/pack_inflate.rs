@@ -18,7 +18,10 @@ pub(super) fn read_object(dirs: &GitDirs, oid: &[u8; 20]) -> Option<(String, Vec
         .join(&hex_id[..2])
         .join(&hex_id[2..]);
     if loose.is_file() {
-        let raw = inflate_zlib(&fs::read(&loose).ok()?)?;
+        let raw = inflate_zlib(&read_bounded(
+            &loose,
+            MAX_OBJECT_BYTES as u64 + 1024 * 1024,
+        )?)?;
         let nul = raw.iter().position(|&b| b == 0)?;
         let (kind, _) = std::str::from_utf8(&raw[..nul]).ok()?.split_once(' ')?;
         return Some((kind.to_owned(), raw[nul + 1..].to_vec()));
@@ -43,11 +46,13 @@ fn read_packed_object(dirs: &GitDirs, oid: &[u8; 20], depth: usize) -> Option<(S
 }
 
 fn find_offset_in_idx(idx_path: &Path, oid: &[u8; 20]) -> Option<u64> {
-    let data = fs::read(idx_path).ok()?;
-    if data.len() < 8 + 256 * 4 || &data[0..4] != b"\xfftOc" {
+    let mut file = File::open(idx_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let header = read_at::<1032>(&mut file, 0)?;
+    if &header[0..4] != b"\xfftOc" {
         return None;
     }
-    if u32::from_be_bytes([data[4], data[5], data[6], data[7]]) != 2 {
+    if u32::from_be_bytes([header[4], header[5], header[6], header[7]]) != 2 {
         return None;
     }
     let fan = 8usize;
@@ -55,35 +60,57 @@ fn find_offset_in_idx(idx_path: &Path, oid: &[u8; 20]) -> Option<u64> {
     let mut lo = if first == 0 {
         0
     } else {
-        read_be_u32(&data, fan + (first - 1) * 4)? as usize
+        read_be_u32(&header, fan + (first - 1) * 4)? as u64
     };
-    let mut hi = read_be_u32(&data, fan + first * 4)? as usize;
-    let total = read_be_u32(&data, fan + 255 * 4)? as usize;
-    let names = fan + 256 * 4;
+    let mut hi = read_be_u32(&header, fan + first * 4)? as u64;
+    let total = read_be_u32(&header, fan + 255 * 4)? as u64;
+    let names = 1032u64;
+    if lo > hi || hi > total || names + total * 28 > len {
+        return None;
+    }
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         let off = names + mid * 20;
-        if off + 20 > data.len() {
-            return None;
-        }
-        match data[off..off + 20].cmp(oid) {
+        match read_at::<20>(&mut file, off)?.cmp(oid) {
             std::cmp::Ordering::Less => lo = mid + 1,
             std::cmp::Ordering::Greater => hi = mid,
             std::cmp::Ordering::Equal => {
                 let offsets = names + total * 20 + total * 4;
-                let off32 = read_be_u32(&data, offsets + mid * 4)?;
+                let off32 = u32::from_be_bytes(read_at::<4>(&mut file, offsets + mid * 4)?);
                 if (off32 & 0x8000_0000) == 0 {
                     return Some(u64::from(off32));
                 }
-                let large_base = offsets + total * 4 + ((off32 & 0x7FFF_FFFF) as usize) * 8;
-                let s = data.get(large_base..large_base + 8)?;
-                return Some(u64::from_be_bytes([
-                    s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-                ]));
+                let large_base = offsets + total * 4 + u64::from(off32 & 0x7FFF_FFFF) * 8;
+                return Some(u64::from_be_bytes(read_at::<8>(&mut file, large_base)?));
             }
         }
     }
     None
+}
+
+fn read_at<const N: usize>(file: &mut File, offset: u64) -> Option<[u8; N]> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = [0u8; N];
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+pub(super) fn read_bounded(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut file = File::open(path).ok()?;
+    let before = file.metadata().ok()?;
+    if before.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    (&mut file).take(limit + 1).read_to_end(&mut bytes).ok()?;
+    let after = file.metadata().ok()?;
+    if bytes.len() as u64 != before.len()
+        || after.len() != before.len()
+        || after.modified().ok()? != before.modified().ok()?
+    {
+        return None;
+    }
+    Some(bytes)
 }
 
 fn read_pack_entry_at(

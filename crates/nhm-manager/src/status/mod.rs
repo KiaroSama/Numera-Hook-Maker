@@ -7,8 +7,8 @@ use crate::path_canonical::{
     path_has_reparse_component, paths_equal_platform, resolve_real_directory_path,
     trim_trailing_dir_sep,
 };
-use crate::registry::storage::get_install_registry_path;
-use chrono::{SecondsFormat, Utc};
+use crate::registry::storage::{get_install_registry_dir, get_install_registry_path};
+use nhm_core::clock::Utc;
 use nhm_core::json_io::write_json_file_atomic;
 use nhm_protocol::scope::is_reparse_or_symlink;
 use serde_json::{Value, json};
@@ -117,30 +117,35 @@ pub fn run_hook_status_scan(req: &HookStatusScanRequest) -> Result<HookStatusSca
     }
 
     let mut walk = scan::WalkState::default();
+    walk.include_global = req.include_global;
     scan::find_upward_context(Path::new(&primary_root), &mut walk);
-
-    for root in &scan_roots {
-        if req.include_global && !paths_equal_platform(root, &primary_root) {
-            for cand in &global_candidates {
-                let cand_str = cand.path.to_string_lossy();
-                if is_contained_in(&cand_str, root) && cand.path.is_file() {
-                    scan::read_settings_registrations(
-                        &cand.path,
-                        cand.client,
-                        "global",
-                        root,
-                        &mut walk,
-                    );
-                }
+    scan::invoke_scan_walk(Path::new(&primary_root), req.max_depth, &mut walk);
+    let mut global_files = Vec::new();
+    if req.include_global {
+        for candidate in &global_candidates {
+            if path_has_reparse_component(&candidate.path) {
+                walk.skipped_reparse
+                    .push(candidate.path.to_string_lossy().into_owned());
+                continue;
             }
-            continue;
+            global_files.push(candidate.path.to_string_lossy().into_owned());
+            if candidate.path.is_file() {
+                scan::read_settings_registrations(
+                    &candidate.path,
+                    candidate.client,
+                    "global",
+                    "",
+                    &mut walk,
+                );
+            }
         }
-        scan::invoke_scan_walk(Path::new(root), req.max_depth, &mut walk);
     }
 
     let mut findings = records::build_discovered_records(&scan_id, &scan_roots, &walk);
-    let coverage_complete =
-        walk.inaccessible.is_empty() && walk.skipped_reparse.is_empty() && req.max_depth == 0;
+    let coverage_complete = walk.inaccessible.is_empty()
+        && walk.skipped_reparse.is_empty()
+        && walk.pruned_directories == 0
+        && req.max_depth == 0;
     let mut warnings = walk.warnings;
     let mut errors = walk.errors;
     let mut overall = if !coverage_complete || !warnings.is_empty() {
@@ -155,10 +160,11 @@ pub fn run_hook_status_scan(req: &HookStatusScanRequest) -> Result<HookStatusSca
     let mut persisted = false;
 
     if !req.no_persist {
-        match records::save_discovered_records(
+        match records::save_discovered_records_with_global(
             &req.tool_root,
             &scan_id,
-            &scan_roots,
+            std::slice::from_ref(&primary_root),
+            &global_files,
             &mut findings,
             coverage_complete,
         ) {
@@ -168,6 +174,9 @@ pub fn run_hook_status_scan(req: &HookStatusScanRequest) -> Result<HookStatusSca
                 matched = stats.matched;
                 persisted = stats.persisted;
                 warnings.extend(stats.warnings);
+                if !persisted {
+                    overall = "partial";
+                }
             }
             Err(e) => {
                 errors.push(format!("scan results could not be persisted: {e}"));
@@ -176,13 +185,23 @@ pub fn run_hook_status_scan(req: &HookStatusScanRequest) -> Result<HookStatusSca
         }
     }
 
+    if !warnings.is_empty() || !errors.is_empty() {
+        overall = "partial";
+    }
+
     let ambiguous_count = findings
         .iter()
         .filter(|r| matches!(r.status.as_str(), "ambiguous" | "manualRepair"))
         .count();
     let pruned_names: BTreeSet<String> = walk.pruned_names.into_iter().collect();
 
-    let document = json!({
+    let registry_dir = get_install_registry_dir(&req.tool_root);
+    let registry_path = if registry_dir.is_dir() {
+        registry_dir
+    } else {
+        get_install_registry_path(&req.tool_root)
+    };
+    let mut document = json!({
         "schema": 1,
         "overall": overall,
         "scanId": scan_id,
@@ -194,6 +213,7 @@ pub fn run_hook_status_scan(req: &HookStatusScanRequest) -> Result<HookStatusSca
             "skippedReparse": walk.skipped_reparse,
             "prunedDirectories": walk.pruned_directories,
             "prunedNames": pruned_names.into_iter().collect::<Vec<_>>(),
+            "standaloneRegistrations": { "antigravity": "outsideCoverage", "opencode": "outsideCoverage" },
         },
         "counts": {
             "directories": walk.directories_inspected,
@@ -208,18 +228,27 @@ pub fn run_hook_status_scan(req: &HookStatusScanRequest) -> Result<HookStatusSca
         "recordsMatched": matched,
         "warnings": warnings,
         "errors": errors,
-        "registryPath": get_install_registry_path(&req.tool_root).to_string_lossy(),
+        "registryPath": registry_path.to_string_lossy(),
+        "persisted": persisted,
         "elapsedSeconds": ((started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0),
-        "atUtc": Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
+        "atUtc": Utc::now().utc_nanos(),
     });
 
+    let mut exit_code = i32::from(!req.no_persist && !persisted);
     if let Some(ref res_path) = req.result_path {
         if let Some(parent) = res_path.parent()
             && !parent.as_os_str().is_empty()
         {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = write_json_file_atomic(document.clone(), res_path.to_string_lossy().into_owned());
+        if let Err(error) =
+            write_json_file_atomic(document.clone(), res_path.to_string_lossy().into_owned())
+        {
+            overall = "partial";
+            exit_code = 1;
+            document["overall"] = json!(overall);
+            document["outputError"] = json!(error);
+        }
     }
 
     let suffix = if req.no_persist {
@@ -237,7 +266,7 @@ pub fn run_hook_status_scan(req: &HookStatusScanRequest) -> Result<HookStatusSca
 
     Ok(HookStatusScanResult {
         overall: overall.to_owned(),
-        exit_code: 0,
+        exit_code,
         document,
         summary_line,
     })

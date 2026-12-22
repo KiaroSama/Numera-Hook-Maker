@@ -379,7 +379,12 @@ fn evaluate_stop_voice(
         } else {
             raw_path.to_path_buf()
         };
-        let key = joined.to_string_lossy().to_lowercase();
+        let key = joined.to_string_lossy().into_owned();
+        let key = if cfg!(windows) {
+            key.to_lowercase()
+        } else {
+            key
+        };
         if !rtl_seen.insert(key) {
             continue;
         }

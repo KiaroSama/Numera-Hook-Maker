@@ -11,7 +11,6 @@ use crate::wizard::presentation::{
     PhaseColor, format_question_prompt, read_answer, write_error_line, write_field,
     write_menu_line, write_note_line, write_ok_line, write_phase_header,
 };
-use rayon::prelude::*;
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -166,60 +165,21 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
         jobs.push((cand, target));
     }
 
-    // Run independent project hook relocations in parallel; avoid concurrent writes to sync-hooks.json.
-    let outcomes = if jobs.len() > 1 {
-        let empty_cfg = Path::new("");
-        let mut results: Vec<_> = jobs
-            .par_iter()
-            .map(|(cand, target)| {
-                let mut out = invoke_project_relocation(
-                    &cand.old_root,
-                    target,
-                    &cand.records,
-                    tool_root,
-                    empty_cfg,
-                    false,
-                );
-                if cand.records.is_empty() || out.installed > 0 {
-                    // Sync-config updates run serially right below.
-                    out.config_change = Default::default();
-                }
-                out
-            })
-            .collect();
-        for ((cand, target), out) in jobs.iter().zip(results.iter_mut()) {
-            if cand.records.is_empty() || out.installed > 0 {
-                match crate::relocate::update_sync_config_root(
-                    config_path,
-                    &cand.old_root,
-                    target,
-                    false,
-                ) {
-                    Ok(c) => out.config_change = c,
-                    Err(e) => out.failures.push(e),
-                }
-            }
-        }
-        results
-    } else {
-        jobs.iter()
-            .map(|(cand, target)| {
-                invoke_project_relocation(
-                    &cand.old_root,
-                    target,
-                    &cand.records,
-                    tool_root,
-                    config_path,
-                    false,
-                )
-            })
-            .collect()
-    };
+    let outcomes = jobs.iter().map(|(cand, target)| {
+        invoke_project_relocation(
+            &cand.old_root,
+            target,
+            &cand.records,
+            tool_root,
+            config_path,
+            false,
+        )
+    });
 
     for out in outcomes {
         processed += 1;
         total_reinstalled += out.installed;
-        total_failed += out.install_failed;
+        total_failed += (out.install_failed + out.drop_failed).max(usize::from(!out.succeeded()));
         write_ok_line(&format!(
             "Relocated -> {} (reinstalled={}, failed={}, syncRootsUpdated={})",
             out.new_root, out.installed, out.install_failed, out.config_change.roots

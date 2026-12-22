@@ -313,6 +313,9 @@ pub fn get_current_user_task_identity(hook_input: &Value) -> UserTaskIdentity {
         task_id: String::new(),
         degraded: true,
     };
+    if hook_input.get("hookmaker_identity_error").is_some() {
+        return unknown;
+    }
     let Some(scope) = get_task_scope(Some(hook_input)) else {
         return unknown;
     };
@@ -355,9 +358,11 @@ pub fn register_user_task_boundary(hook_input: &mut Value) {
     let fingerprint = get_task_prompt_fingerprint(&prompt);
     let turn = ps_field_str(Some(hook_input), "turn_id");
     if turn.len() > TASK_IDENTITY_MAX_ELEMENT_LEN {
+        hook_input["hookmaker_identity_error"] = Value::String("invalid-turn".to_owned());
         return;
     }
     if event == "UserPromptSubmit" && fingerprint.is_empty() {
+        hook_input["hookmaker_identity_error"] = Value::String("empty-prompt".to_owned());
         return;
     }
 
@@ -478,6 +483,28 @@ pub fn register_task_continuation(
         state: result.state,
         text: Some(text),
     }
+}
+
+pub(crate) fn retire_task_continuation(input: &Value, correction: &str) {
+    let Some(token) = extract_correction_token(correction) else {
+        return;
+    };
+    let key = format!("token:{token}");
+    let identity = get_current_user_task_identity(input);
+    if identity.degraded {
+        return;
+    }
+    let _ = invoke_task_identity_update(input, |record, _| {
+        let Some(mut record) = record else {
+            return Ok(None);
+        };
+        if record.task_id == identity.task_id {
+            record
+                .block_fingerprints
+                .retain(|fingerprint| fingerprint != &key);
+        }
+        Ok(Some(record))
+    });
 }
 
 /// Legacy continuation fingerprint registration without prepending a header (`Add-TaskBlockFingerprint`).

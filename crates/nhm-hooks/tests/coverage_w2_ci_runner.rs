@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_hooks::ci_status_check::{
     api::CiRuntimeCtx,
     runner_alive::{
@@ -203,6 +203,7 @@ mod unix_wsl {
                 .unwrap();
         let out = Command::new(env::current_exe().unwrap())
             .args(["--exact", test_name, "--nocapture"])
+            .current_dir(root)
             .env(sentinel, root)
             .env("PATH", joined)
             .env("NHM_FAKE_WSL_DIR", wsl_dir)
@@ -334,7 +335,7 @@ exit 1
     #[test]
     fn wsl_inventory_and_retirement_advice_cover_happy_and_negative_branches() {
         const CHILD: &str = "NHM_COV_W2_CI_WSL_INV";
-        if let Some(sandbox) = env::var_os(CHILD) {
+        if let Some(sandbox) = crate::child_root::resolve(CHILD) {
             let s = Path::new(&sandbox);
             let wsl = s.join("wsl-data");
             let root_dir = s.join("repo");
@@ -469,7 +470,7 @@ exit 1
     #[test]
     fn wsl_live_project_runner_and_gate_cover_idle_busy_and_unverified() {
         const CHILD: &str = "NHM_COV_W2_CI_WSL_LIVE";
-        if let Some(sandbox) = env::var_os(CHILD) {
+        if let Some(sandbox) = crate::child_root::resolve(CHILD) {
             let s = Path::new(&sandbox);
             let wsl = s.join("wsl-data");
             let proj = s.join("my-repo");
@@ -561,3 +562,7 @@ exit 1
         );
     }
 }
+
+#[cfg(unix)]
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

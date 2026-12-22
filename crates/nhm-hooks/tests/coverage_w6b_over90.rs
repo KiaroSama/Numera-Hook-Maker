@@ -14,6 +14,7 @@ use tempfile::tempdir;
 fn run_child(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -36,7 +37,7 @@ fn run_child(test_name: &str, sentinel: &str, root: &Path) {
 #[test]
 fn w6b_ai_memory_stale_other_files_cooldown_and_fresh() {
     const CHILD: &str = "NHM_W6B_AI_MEMORY";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
         let ai_dir = proj.join(".ai");
@@ -129,7 +130,7 @@ fn w6b_ai_memory_stale_other_files_cooldown_and_fresh() {
 #[test]
 fn w6b_install_location_cuda_python_pip_and_execute_edges() {
     const CHILD: &str = "NHM_W6B_INSTALL_LOC";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = PathBuf::from(sb);
         let proj = root.join("proj");
         let state = root.join("localdata/HookMaker/state");
@@ -244,3 +245,6 @@ fn w6b_install_location_cuda_python_pip_and_execute_edges() {
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

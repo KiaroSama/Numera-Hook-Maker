@@ -28,6 +28,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let status = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -200,7 +201,7 @@ fn secrets_classify_covers_overrides_patterns_and_stale_public_removal() {
 #[test]
 fn secrets_git_scan_and_execute_detect_leaks_and_manage_registry() {
     const CHILD: &str = "NHM_COV_SECRETS_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let repo = root_path.join("repo");
         fs::create_dir_all(&repo).unwrap();
@@ -368,7 +369,7 @@ fn secrets_git_scan_and_execute_detect_leaks_and_manage_registry() {
 #[test]
 fn ignore_rules_check_adds_base_patterns_flags_tracked_and_respects_modes() {
     const CHILD: &str = "NHM_COV_IGNORE_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let non_git = root_path.join("plain");
         fs::create_dir_all(&non_git).unwrap();
@@ -456,3 +457,6 @@ fn ignore_rules_check_adds_base_patterns_flags_tracked_and_respects_modes() {
         root.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

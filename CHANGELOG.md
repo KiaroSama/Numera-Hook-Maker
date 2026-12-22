@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.4.0] - 2026-12-22
+
+### Changed
+
+- Ordinary CI findings and cache residue are advisory by default. Verified unsafe cleanup or an active/leaked process remains subject to the safety gates.
+- The fleet, registry, installation and recovery paths have stricter ownership, client binding, timeout and evidence validation. Sync reset preserves manual, unknown and ownership-ambiguous profiles.
+- Release signing requires native CI, non-skipped Gitleaks and coverage of at least 90.01% on both Linux and Windows for the exact source revision. Tag versions are checked before the build matrix.
+- Release ZIPs include the bilingual guides, use one package inventory and are checked after extraction. Windows packages must contain the expected icon and product version resources. Publication verifies all 16 assets on a draft before making it public.
+- The validation and support guides now describe native CLI commands, four client choices, standalone bridges and source-bound workload review.
+
+### Dependencies
+
+- Replaced `chrono` with `jiff` 1.1.1 for date and timestamp handling.
+
 ## [2.3.0] - 2026-12-21
 
 ### Changed

@@ -12,6 +12,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -32,7 +33,7 @@ fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
 #[test]
 fn client_prose_verdicts_formatting_and_dedup_claims() {
     const CHILD: &str = "NHM_W3_PROTO_CLIENT";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -177,7 +178,7 @@ fn task_identity_and_stop_ledger_cover_full_lifecycle_and_corruption() {
     };
 
     const CHILD: &str = "NHM_W3B_PROTO_STATE";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -241,3 +242,6 @@ fn task_identity_and_stop_ledger_cover_full_lifecycle_and_corruption() {
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

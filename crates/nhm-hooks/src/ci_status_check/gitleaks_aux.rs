@@ -263,7 +263,7 @@ pub fn get_ci_auxiliary_skipped_checks(
     let mut allowed = HashSet::new();
     let mut seen_suites = HashSet::new();
     let prefix = format!("https://api.github.com/repos/{repo_slug}/check-runs/");
-    let now = chrono::Utc::now();
+    let now = nhm_core::clock::Utc::now();
 
     for run in runs {
         if json_str(run.get("path")) != "dynamic/github-code-scanning/codeql"

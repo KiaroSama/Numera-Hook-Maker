@@ -1,8 +1,7 @@
-use std::env;
 use std::fs;
 use std::path::Path;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_hooks::ci_status_check::{
     cli::{invoke_ci_wait_command, report_external_blocker},
     execute,
@@ -102,7 +101,7 @@ fn main() {
 "#;
         let src = bin.join("gh_shim.rs");
         fs::write(&src, code).unwrap();
-        let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let rustc = "rustc";
         let st = std::process::Command::new(rustc)
             .args(["-C", "debuginfo=0", "-o"])
             .arg(bin.join("gh.exe"))
@@ -137,6 +136,7 @@ fn run_obj(sha: &str, id: i64, status: &str, concl: &str) -> Value {
     json!({
         "id": id,
         "workflow_id": 10,
+        "check_suite_id": id + 1000,
         "run_attempt": 1,
         "name": "CI",
         "path": ".github/workflows/ci.yml",
@@ -163,12 +163,31 @@ fn seed_empty_checks(gh: &Path, sha: &str) {
     );
 }
 
+const SCAN_WF: &str = "name: Gitleaks\non: [push]\njobs:\n  scan:\n    name: Gitleaks secret scan\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Scan\n        run: echo ok\n";
+
 fn seed_green_public(gh: &Path, sha: &str, run_id: i64, check_id: i64) {
-    let done_at = (Utc::now() - Duration::seconds(60)).to_rfc3339();
+    let done_at = (Utc::now() - Duration::from_secs(60)).to_rfc3339();
+    let scan_id = run_id + 10000;
+    let scan_check_id = check_id + 10000;
+    let mut scan = run_obj(sha, scan_id, "completed", "success");
+    scan["path"] = json!(".github/workflows/gitleaks.yml");
+    scan["workflow_id"] = json!(20);
+    scan["event"] = json!("push");
+    scan["name"] = json!("Gitleaks");
     put_api(
         gh,
         &format!("repos/{REPO}/actions/runs?head_sha={sha}&per_page=50"),
-        &json!({"total_count": 1, "workflow_runs": [run_obj(sha, run_id, "completed", "success")]}),
+        &json!({"total_count": 2, "workflow_runs": [run_obj(sha, run_id, "completed", "success"), scan]}),
+    );
+    put_api(
+        gh,
+        &format!("repos/{REPO}/actions/runs/{scan_id}/attempts/1/jobs?per_page=100"),
+        &json!({
+            "total_count": 1, "jobs":[{"id":201,"run_id":scan_id,"run_attempt":1,"head_sha":sha,
+            "name":"Gitleaks secret scan","status":"completed","conclusion":"success","labels":["ubuntu-24.04"],
+            "check_run_url":format!("https://api.github.com/repos/{REPO}/check-runs/{scan_check_id}"),
+            "completed_at":done_at,"steps":[{"number":1,"name":"Scan","status":"completed","conclusion":"success","completed_at":done_at}]}]
+        }),
     );
     put_api(
         gh,
@@ -200,8 +219,8 @@ fn seed_green_public(gh: &Path, sha: &str, run_id: i64, check_id: i64) {
         gh,
         &format!("repos/{REPO}/commits/{sha}/check-runs?filter=latest&per_page=100"),
         &json!({
-            "total_count": 1,
-            "check_runs": [{
+            "total_count": 2,
+            "check_runs": [{"id":scan_check_id,"name":"Gitleaks secret scan","head_sha":sha,"status":"completed","conclusion":"success","completed_at":done_at},{
                 "id": check_id,
                 "name": "Build",
                 "head_sha": sha,
@@ -226,7 +245,7 @@ fn seed_green_public(gh: &Path, sha: &str, run_id: i64, check_id: i64) {
 #[test]
 fn execute_covers_all_end_to_end_gh_outcomes() {
     const CHILD: &str = "NHM_COV_W2_CI_EXEC_GH";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let gh = s.join("gh-data");
         let state = state_dir_for(s);
@@ -240,6 +259,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
             "repo",
             &[
                 (".github/workflows/ci.yml", wf),
+                (".github/workflows/gitleaks.yml", SCAN_WF),
                 (
                     "Cargo.toml",
                     "[package]\nname = \"fx\"\nversion = \"0.1.0\"\n",
@@ -267,7 +287,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
         );
         seed_empty_checks(&gh, &sha);
         let out_pend = execute(&stop_input, Some(ClientId::Claude));
-        assert_eq!(out_pend.kind, HookResultKind::Block);
+        assert_eq!(out_pend.kind, HookResultKind::Advisory);
         assert!(
             out_pend.message.contains("wait-for-ci"),
             "{}",
@@ -308,7 +328,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
             &json!({"total_count": 0, "check_runs": []}),
         );
         let out_fail = execute(&stop_input, Some(ClientId::Claude));
-        assert_eq!(out_fail.kind, HookResultKind::Block);
+        assert_eq!(out_fail.kind, HookResultKind::Advisory);
         assert!(out_fail.message.contains("FAILED:"), "{}", out_fail.message);
         let _ = fs::remove_file(&wait_path);
         let _ = fs::remove_file(&state_path);
@@ -322,7 +342,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
         );
         seed_empty_checks(&gh, &sha);
         let out_infra = execute(&stop_input, Some(ClientId::Claude));
-        assert_eq!(out_infra.kind, HookResultKind::Block);
+        assert_eq!(out_infra.kind, HookResultKind::Advisory);
         assert!(
             out_infra.message.contains("Abnormal:"),
             "{}",
@@ -342,7 +362,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
         put_api(
             &gh,
             &format!("repos/{REPO}/commits/{sha}/check-runs?per_page=100&page=1"),
-            &json!({"total_count": 1, "check_runs": [{"id": 500, "conclusion": "failure"}]}),
+            &json!({"total_count": 1, "check_runs": [{"id":500,"head_sha":sha,"check_suite":{"id":1104},"output":{"annotations_count":1},"conclusion":"failure"}]}),
         );
         put_api(
             &gh,
@@ -370,7 +390,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
             &json!({"full_name": REPO, "private": true, "visibility": "private"}),
         );
         let out_priv = execute(&stop_input, Some(ClientId::Claude));
-        assert_eq!(out_priv.kind, HookResultKind::Block);
+        assert_eq!(out_priv.kind, HookResultKind::Advisory);
         assert!(
             out_priv.message.contains("Private CI UNVERIFIED"),
             "{}",
@@ -437,7 +457,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
         }))
         .unwrap();
         let out_man = execute(&man_in, Some(ClientId::Claude));
-        assert_eq!(out_man.kind, HookResultKind::Block);
+        assert_eq!(out_man.kind, HookResultKind::Advisory);
         assert!(
             out_man.message.contains("final dispatch missing")
                 || out_man
@@ -464,7 +484,7 @@ fn execute_covers_all_end_to_end_gh_outcomes() {
 #[test]
 fn cli_wait_and_report_external_blocker_cover_full_gh_paths() {
     const CHILD: &str = "NHM_COV_W2_CI_CLI_GH";
-    if let Some(sandbox) = env::var_os(CHILD) {
+    if let Some(sandbox) = child_root::resolve(CHILD) {
         let s = Path::new(&sandbox);
         let gh = s.join("gh-data");
         let state = state_dir_for(s);
@@ -473,7 +493,14 @@ fn cli_wait_and_report_external_blocker_cover_full_gh_paths() {
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(s.join("tmp")).unwrap();
         let wf = "name: CI\non: [workflow_dispatch]\njobs:\n  build:\n    name: Build\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Run tests\n        run: echo ok\n";
-        let (work, sha) = setup_pushed_repo(s, "repo", &[(".github/workflows/ci.yml", wf)]);
+        let (work, sha) = setup_pushed_repo(
+            s,
+            "repo",
+            &[
+                (".github/workflows/ci.yml", wf),
+                (".github/workflows/gitleaks.yml", SCAN_WF),
+            ],
+        );
         let cwd = work.to_string_lossy().into_owned();
         let wp = get_ci_wait_path(&state, REPO, &sha);
         let other_sha = "1111111111111111111111111111111111111111";
@@ -578,12 +605,26 @@ fn cli_wait_and_report_external_blocker_cover_full_gh_paths() {
             &policy,
         )
         .unwrap_err();
-        assert!(e_bill.contains("billing evidence"), "{e_bill}");
+        assert!(e_bill.contains("Complete exact-SHA"), "{e_bill}");
 
-        let ok_ext = report_external_blocker(
+        let missing = report_external_blocker(
             &cwd,
             "github-outage",
             "verified upstream github outage",
+            &state,
+            &policy,
+        )
+        .unwrap_err();
+        assert!(missing.contains("Complete exact-SHA"));
+        put_api(
+            &gh,
+            &format!("repos/{REPO}/actions/runs?head_sha={sha}&per_page=50"),
+            &json!({"total_count":1,"workflow_runs":[run_obj(&sha,205,"completed","cancelled")]}),
+        );
+        let ok_ext = report_external_blocker(
+            &cwd,
+            "other-external",
+            "Verified cancellation of infrastructure attempt.",
             &state,
             &policy,
         )
@@ -603,3 +644,5 @@ fn cli_wait_and_report_external_blocker_cover_full_gh_paths() {
         &[("EXTRA_BIN", &bin), ("NHM_FAKE_GH_DIR", &gh)],
     );
 }
+
+use super::child_root;

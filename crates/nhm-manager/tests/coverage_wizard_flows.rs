@@ -42,7 +42,7 @@ fn config_install_dry_run_reads_env_without_writing_settings() {
     assert_eq!(project.path().read_dir().unwrap().count(), 0);
 
     // Non-dry-run prompts for confirmation and leaves files untouched when declined.
-    let mut confirm_in = Cursor::new("3\n1\nn\n0\n");
+    let mut confirm_in = Cursor::new("3\n1\n0\n1\nn\n");
     let mut confirm_tx = Vec::new();
     run_custom_hook_menu(
         &mut confirm_in,
@@ -54,7 +54,12 @@ fn config_install_dry_run_reads_env_without_writing_settings() {
     )
     .unwrap();
     let confirm_tx = String::from_utf8(confirm_tx).unwrap();
-    assert!(confirm_tx.contains("Install these configured registrations now?"));
+    assert_eq!(
+        confirm_tx
+            .matches("Install these configured registrations now?")
+            .count(),
+        2
+    );
     assert!(!config.exists());
     assert_eq!(project.path().read_dir().unwrap().count(), 0);
 }
@@ -151,7 +156,7 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
     std::fs::create_dir(&second).unwrap();
     let config = tools.path().join("sync-hooks.json");
     let input = format!(
-        "1\n2\nFixture Group\n{}\n{}\ndone\n3\ny\n",
+        "1\n2\nFixture Group\n{}\n{}\ndone\n3\n0\n\ny\n",
         first.display(),
         second.display()
     );
@@ -169,15 +174,23 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
     assert_eq!(first.read_dir().unwrap().count(), 0);
     assert_eq!(second.read_dir().unwrap().count(), 0);
 
+    let mut confirmation = Vec::new();
     run_custom_hook_menu(
         &mut Cursor::new(input.as_bytes()),
-        &mut Vec::new(),
+        &mut confirmation,
         tools.path(),
         &config,
         false,
         "fixture",
     )
     .unwrap();
+    assert_eq!(
+        String::from_utf8(confirmation)
+            .unwrap()
+            .matches("Save this sync profile and install hooks?")
+            .count(),
+        2
+    );
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
     let profile = &doc["profiles"][0];
     assert!(
@@ -234,7 +247,7 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
         assert_eq!(read_install_registry(tools.path()).installs.len(), 2);
     }
     run_uninstall_flow(
-        &mut Cursor::new(format!("{}\n1\ny\n", first.display())),
+        &mut Cursor::new(format!("{}\n1\n0\n1\ny\n", first.display())),
         &mut Vec::new(),
         tools.path(),
         "fixture",
@@ -254,8 +267,12 @@ fn sync_group_wizard_registers_two_projects_and_removes_only_the_selected_projec
 fn wizard_sync_reset_preserves_configuration_on_cancel_and_clears_after_confirmation() {
     let tools = tempdir().unwrap();
     let config = tools.path().join("sync-hooks.json");
-    let original = br#"{"profiles":[{"id":"fixture","name":"Fixture","routes":[]}]}"#;
-    std::fs::write(&config, original).unwrap();
+    let mut profile = serde_json::json!({"id":"fixture","name":"Fixture","routes":[]});
+    profile["numeraWizardFingerprint"] =
+        serde_json::json!(nhm_core::hash::sha256_hex(profile.to_string().as_bytes()));
+    let manual = serde_json::json!({"id":"manual","name":"Manual","routes":[]});
+    let original = serde_json::to_vec(&serde_json::json!({"profiles":[profile,manual]})).unwrap();
+    std::fs::write(&config, &original).unwrap();
     let reset = HOOK_CATALOG
         .iter()
         .filter(|entry| !entry.is_sync_engine)
@@ -280,7 +297,7 @@ fn wizard_sync_reset_preserves_configuration_on_cancel_and_clears_after_confirma
         } else {
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
-                serde_json::json!({"profiles":[]})
+                serde_json::json!({"profiles":[manual]})
             );
         }
     }
@@ -322,6 +339,74 @@ fn single_step_back_traverses_one_level_across_wizard_flows() {
     assert_eq!(create_text.matches("Select template").count(), 2);
     assert_eq!(create_text.matches("Custom hook name").count(), 2);
     assert_eq!(create_text.matches("Note or pattern text").count(), 1);
+}
+
+#[test]
+fn regression_wizard_navigation() {
+    let tools = tempdir().unwrap();
+    let target = tempdir().unwrap();
+    let cfg = tools.path().join("sync-hooks.json");
+    let root = target.path().display();
+    let mut shared = Vec::new();
+    assert_eq!(
+        run_custom_hook_menu(
+            &mut Cursor::new(format!("1\n3-31\n1\n2\n{root}\ndone\n")),
+            &mut shared,
+            tools.path(),
+            &cfg,
+            true,
+            "fixture"
+        )
+        .unwrap(),
+        StepOutcome::Done
+    );
+    let shared = String::from_utf8(shared).unwrap();
+    assert_eq!(shared.matches("How should they be configured?").count(), 1);
+    assert_eq!(shared.matches("Select client(s)").count(), 1);
+
+    // Invalid batch answer, back from the first event, then back from the second hook into the first roots.
+    let mut input = format!("1\n3-31\ninvalid\n2\n0\n2\n1\n2\n{root}\ndone\n0\ndone\n");
+    for _ in 1..29 {
+        input.push_str(&format!("1\n2\n{root}\ndone\n"));
+    }
+    // Confirmation Back returns to the last roots, then clients, then events; previously entered answers remain.
+    input.push_str("0\n0\n0\n\n\ndone\nn\n");
+    let mut transcript = Vec::new();
+    assert_eq!(
+        run_custom_hook_menu(
+            &mut Cursor::new(input),
+            &mut transcript,
+            tools.path(),
+            &cfg,
+            false,
+            "fixture"
+        )
+        .unwrap(),
+        StepOutcome::Done
+    );
+    let transcript = String::from_utf8(transcript).unwrap();
+    assert_eq!(
+        transcript.matches("How should they be configured?").count(),
+        3
+    );
+    assert_eq!(transcript.matches("Start now?").count(), 2);
+    assert!(transcript.matches("Select events").count() > 29);
+    assert!(!cfg.exists());
+    assert_eq!(target.path().read_dir().unwrap().count(), 0);
+
+    let mut exit = Vec::new();
+    assert_eq!(
+        run_custom_hook_menu(
+            &mut Cursor::new("1\n3-31\n2\n1\nExIt\n"),
+            &mut exit,
+            tools.path(),
+            &cfg,
+            false,
+            "fixture"
+        ),
+        Err("WIZ:EXIT")
+    );
+    assert_eq!(target.path().read_dir().unwrap().count(), 0);
 }
 
 #[test]

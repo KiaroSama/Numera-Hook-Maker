@@ -25,6 +25,7 @@ const VALID_HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456
 fn run_isolated(test_name: &str, sentinel: &str, root: &Path) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(sentinel, root)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
@@ -419,7 +420,7 @@ fn capability_covers_all_clients_events_and_errors() {
 #[test]
 fn repository_trust_covers_status_approve_revoke_and_non_repo_error() {
     const CHILD: &str = "NHM_W6_TRUST";
-    if let Some(sb) = std::env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let tool = root.join("tool");
         let plain = root.join("plain");
@@ -484,3 +485,6 @@ fn repository_trust_covers_status_approve_revoke_and_non_repo_error() {
         dir.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

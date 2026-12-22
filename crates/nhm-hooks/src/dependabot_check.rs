@@ -1,10 +1,13 @@
 //! Port of `hooks/Dependabot-Check/Dependabot-Check.ps1`.
 
+use crate::ci_status_check::api::capture_command;
+use nhm_core::budget::HookDeadline;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::LazyLock;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_git_hub_repository;
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
@@ -32,12 +35,16 @@ fn update_kind(pr: &Value) -> &'static str {
     if is_security_label || title.to_ascii_lowercase().contains("security") {
         return "SECURITY";
     }
-    if let Ok(group_re) = Regex::new(r"(?i)\bthe\s+\S+.*\bgroup\b")
+    static GROUP_RE: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"(?i)\bthe\s+\S+.*\bgroup\b").ok());
+    if let Some(group_re) = GROUP_RE.as_ref()
         && group_re.is_match(title)
     {
         return "grouped";
     }
-    if let Ok(ver_re) = Regex::new(r"from\s+([0-9][\w.+-]*)\s+to\s+([0-9][\w.+-]*)")
+    static VERSION_RE: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"from\s+([0-9][\w.+-]*)\s+to\s+([0-9][\w.+-]*)").ok());
+    if let Some(ver_re) = VERSION_RE.as_ref()
         && let Some(caps) = ver_re.captures(title)
     {
         let from_v = &caps[1];
@@ -59,9 +66,7 @@ fn update_kind(pr: &Value) -> &'static str {
 }
 
 fn check_summary(pr: &Value) -> String {
-    let mut pass = 0usize;
-    let mut fail = 0usize;
-    let mut pending = 0usize;
+    let mut counts = [0usize; 5];
     if let Some(arr) = pr.get("statusCheckRollup").and_then(Value::as_array) {
         for check in arr {
             if check.is_null() {
@@ -69,60 +74,54 @@ fn check_summary(pr: &Value) -> String {
             }
             let status = json_str_field(Some(check), "status").to_ascii_uppercase();
             let conclusion = json_str_field(Some(check), "conclusion").to_ascii_uppercase();
-            if !status.is_empty() && status != "COMPLETED" {
-                pending += 1;
-            } else if matches!(conclusion.as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED") {
-                pass += 1;
-            } else if matches!(
-                conclusion.as_str(),
-                "FAILURE"
-                    | "TIMED_OUT"
-                    | "CANCELLED"
-                    | "STARTUP_FAILURE"
-                    | "STALE"
-                    | "ACTION_REQUIRED"
-            ) {
-                fail += 1;
+            let legacy = json_str_field(Some(check), "state").to_ascii_uppercase();
+            let result = if !status.is_empty() && status != "COMPLETED" {
+                "PENDING"
+            } else if status == "COMPLETED" {
+                conclusion.as_str()
             } else {
-                pending += 1;
-            }
+                legacy.as_str()
+            };
+            let index = match result {
+                "SUCCESS" => 0,
+                "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "STARTUP_FAILURE" | "STALE"
+                | "ACTION_REQUIRED" => 1,
+                "SKIPPED" => 2,
+                "NEUTRAL" => 3,
+                _ => 4,
+            };
+            counts[index] += 1;
         }
     }
-    if pass + fail + pending == 0 {
+    if counts.iter().all(|&count| count == 0) {
         return "no checks reported".to_owned();
     }
-    let mut parts = Vec::new();
-    if pass > 0 {
-        parts.push(format!("{pass} pass"));
-    }
-    if fail > 0 {
-        parts.push(format!("{fail} FAILED"));
-    }
-    if pending > 0 {
-        parts.push(format!("{pending} pending"));
-    }
-    parts.join(", ")
+    counts
+        .iter()
+        .zip(["pass", "FAILED", "skipped", "neutral", "pending"])
+        .filter(|(count, _)| **count != 0)
+        .map(|(count, label)| format!("{count} {label}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-fn read_cached_cooldown(path: &Path) -> (String, DateTime<Utc>) {
+fn read_cached_cooldown(path: &Path) -> (String, Utc) {
     let Ok(raw) = fs::read_to_string(path) else {
-        return (String::new(), DateTime::<Utc>::MIN_UTC);
+        return (String::new(), Utc::MIN);
     };
     let lines: Vec<&str> = raw.lines().collect();
     if lines.len() < 2 {
-        return (String::new(), DateTime::<Utc>::MIN_UTC);
+        return (String::new(), Utc::MIN);
     }
     let fp = lines[0].trim().to_owned();
-    let ts = DateTime::parse_from_rfc3339(lines[1].trim())
-        .map(|d| d.with_timezone(&Utc))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC);
+    let ts = Utc::parse_from_rfc3339(lines[1].trim()).unwrap_or(Utc::MIN);
     (fp, ts)
 }
 
 struct CooldownGate<'a> {
     state_path: Option<&'a Path>,
     last_fp: &'a str,
-    last_time: DateTime<Utc>,
+    last_time: Utc,
     cooldown_minutes: i64,
 }
 
@@ -133,7 +132,7 @@ fn context_if_new(
     message: String,
     client: Option<ClientId>,
 ) -> HookOutput {
-    if fp == gate.last_fp && (Utc::now() - gate.last_time).num_minutes() < gate.cooldown_minutes {
+    if fp == gate.last_fp && (Utc::now() - gate.last_time).as_mins() < gate.cooldown_minutes {
         return silent_output(event_name, client);
     }
     if let Some(sp) = gate.state_path {
@@ -168,14 +167,16 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return silent_output(event_name, client);
     }
 
-    let Ok(inside_out) = Command::new("git")
-        .args(["-C", cwd, "rev-parse", "--is-inside-work-tree"])
-        .output()
-    else {
-        return silent_output(event_name, client);
-    };
-    if !inside_out.status.success() || String::from_utf8_lossy(&inside_out.stdout).trim() != "true"
-    {
+    let deadline = HookDeadline::from_timeout_seconds(
+        crate::common::runtime_timeout(HOOK_NAME).unwrap_or(60),
+        5,
+    );
+    let (ok, _, inside) = capture_command(
+        Command::new("git").args(["-C", cwd, "rev-parse", "--is-inside-work-tree"]),
+        deadline.remaining_seconds().min(5),
+        65_536,
+    );
+    if !ok || inside.trim() != "true" {
         return silent_output(event_name, client);
     }
 
@@ -209,52 +210,73 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let (last_fp, last_time) = state_path
         .as_deref()
         .map(read_cached_cooldown)
-        .unwrap_or((String::new(), DateTime::<Utc>::MIN_UTC));
+        .unwrap_or((String::new(), Utc::MIN));
 
     let mut limit_reason = String::new();
-    match Command::new("gh").args(["auth", "status"]).output() {
-        Err(_) => limit_reason = "the GitHub CLI (gh) is not installed".to_owned(),
-        Ok(out) if !out.status.success() => {
-            limit_reason = "gh is not authenticated (gh auth login)".to_owned();
-        }
-        Ok(_) => {}
+    let (authenticated, _, _) = capture_command(
+        Command::new("gh").args(["auth", "status"]),
+        deadline.remaining_seconds().min(10),
+        1_048_576,
+    );
+    if !authenticated {
+        limit_reason = "gh is not authenticated or authentication unavailable".to_owned();
     }
-
     let mut prs: Vec<Value> = Vec::new();
+    let mut capped = false;
     if limit_reason.is_empty() {
-        match Command::new("gh")
-            .args([
-                "pr",
-                "list",
-                "--repo",
-                &repo_slug,
-                "--author",
-                "app/dependabot",
-                "--state",
-                "open",
-                "--json",
-                "number,title,author,headRefName,baseRefName,headRefOid,isDraft,mergeStateStatus,labels,statusCheckRollup",
-                "--limit",
-                "30",
-            ])
-            .output()
-        {
-            Ok(out) if out.status.success() => {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
-                    for pr in items {
-                        let login = json_str_field(pr.get("author"), "login");
-                        if matches!(login, "app/dependabot" | "dependabot" | "dependabot[bot]") {
-                            prs.push(pr);
-                        }
-                    }
+        let limit = pr_limit.max(30);
+        let (ok, _, raw) = capture_command(Command::new("gh").args([
+                "pr", "list", "--repo", &repo_slug, "--author", "app/dependabot", "--state", "open",
+                "--json", "number,title,author,headRefName,baseRefName,headRefOid,isDraft,mergeStateStatus,labels,statusCheckRollup",
+                "--limit", &limit.to_string(),
+            ]), deadline.remaining_seconds().min(20), 1_048_576);
+        if ok && let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw) {
+            capped = items.len() >= limit;
+            let returned = items.len();
+            let mut numbers = std::collections::HashSet::new();
+            for pr in items {
+                let login = json_str_field(pr.get("author"), "login");
+                if login.is_empty() {
+                    limit_reason = "gh pull request evidence is malformed".to_owned();
+                    break;
                 }
+                if !matches!(login, "app/dependabot" | "dependabot" | "dependabot[bot]") {
+                    continue;
+                }
+                let valid = pr
+                    .get("number")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n > 0 && numbers.insert(n))
+                    && [
+                        "title",
+                        "headRefName",
+                        "baseRefName",
+                        "headRefOid",
+                        "mergeStateStatus",
+                    ]
+                    .iter()
+                    .all(|key| pr.get(key).is_some_and(Value::is_string))
+                    && pr
+                        .get("headRefOid")
+                        .and_then(Value::as_str)
+                        .is_some_and(|sha| {
+                            sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    && pr.get("isDraft").is_some_and(Value::is_boolean)
+                    && ["labels", "statusCheckRollup"]
+                        .iter()
+                        .all(|key| pr.get(key).is_some_and(Value::is_array));
+                if !valid {
+                    limit_reason = "gh pull request evidence is malformed".to_owned();
+                    break;
+                }
+                prs.push(pr);
             }
-            _ => {
-                limit_reason =
-                    "gh could not query pull requests (network or repository permissions)"
-                        .to_owned();
+            if returned > 0 && prs.is_empty() && limit_reason.is_empty() {
+                limit_reason = "gh returned no verified Dependabot rows".to_owned();
             }
+        } else {
+            limit_reason = "gh could not query complete pull request evidence".to_owned();
         }
     }
 
@@ -264,7 +286,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         );
         return context_if_new(
             &CooldownGate {
-                state_path: state_path.as_deref(),
+                state_path: None,
                 last_fp: &last_fp,
                 last_time,
                 cooldown_minutes,
@@ -292,7 +314,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     for pr in &prs {
         let number = pr.get("number").and_then(Value::as_i64).unwrap_or(0);
         let sha = json_str_field(Some(pr), "headRefOid");
-        let sha7 = if sha.len() > 7 { &sha[..7] } else { sha };
+        let sha7 = sha.get(..7).unwrap_or(sha);
         let merge_state = json_str_field(Some(pr), "mergeStateStatus").to_ascii_uppercase();
         let state_note = match merge_state.as_str() {
             "DIRTY" => "MERGE CONFLICT".to_owned(),
@@ -303,7 +325,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             other => other.to_ascii_lowercase(),
         };
         let chk = check_summary(pr);
-        fp_parts.push(format!("{number}:{sha}:{merge_state}:{chk}"));
+        let draft = pr.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+        let kind = update_kind(pr);
+        let base = json_str_field(Some(pr), "baseRefName");
+        fp_parts.push(format!(
+            "{number}:{sha}:{merge_state}:{chk}:{kind}:{draft}:{base}"
+        ));
         if pr_lines.len() < pr_limit {
             let mut title = json_str_field(Some(pr), "title").to_owned();
             if title.chars().count() > 70 {
@@ -315,8 +342,6 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             } else {
                 ""
             };
-            let kind = update_kind(pr);
-            let base = json_str_field(Some(pr), "baseRefName");
             pr_lines.push(format!(
                 "- #{number} {draft_tag}{title} [{kind}; checks: {chk}; {state_note}] base {base}, head sha {sha7}"
             ));
@@ -328,15 +353,28 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     } else {
         String::new()
     };
-    let has_security = prs.iter().any(|pr| update_kind(pr) == "SECURITY");
-    let priority_note = if has_security {
-        "A PR above is marked SECURITY (by title/label, not independently verified severity)."
+    let security = prs
+        .iter()
+        .filter(|pr| update_kind(pr) == "SECURITY")
+        .map(|pr| format!("#{}", pr["number"]))
+        .collect::<Vec<_>>();
+    let priority_note = if security.is_empty() {
+        "None of these are marked SECURITY.".to_owned()
     } else {
-        "None of these are marked SECURITY."
+        format!(
+            "PRs marked SECURITY by title/label (severity unverified): {}.",
+            security.join(", ")
+        )
     };
+    let completeness = if capped {
+        " (query cap reached; total incomplete)"
+    } else {
+        ""
+    };
+    fp_parts.push(format!("capped={capped}"));
 
     let msg = format!(
-        "DEPENDABOT CHECK ({repo_slug}): {} pending Dependabot PR(s) (verified app/dependabot):\n{}{more_note}\n{priority_note} BEFORE action global-github-automation-rules.md Dependabot FULL. Unrelated incl.SECURITY: defer; interrupt only if requested/relevant/confirmed unsafe. No label-only action/auto MAJOR/PRERELEASE.\nCoverage: public dependabot[bot], github-advanced-security[bot] (CodeQL), socket-security[bot], semgrep-code-kiarosama, coderabbitai[bot], Gitleaks workflow; private dependabot[bot], socket-security[bot], Gitleaks workflow, hosted Semgrep only on Sec12's nine repos. vercel[bot] and cloudflare-workers-and-pages are deploy apps, not security coverage.",
+        "DEPENDABOT CHECK ({repo_slug}): {} pending Dependabot PR(s){completeness} (verified app/dependabot):\n{}{more_note}\n{priority_note} BEFORE action global-github-automation-rules.md Dependabot FULL. Unrelated incl.SECURITY: defer; interrupt only if requested/relevant/confirmed unsafe. No label-only action/auto MAJOR/PRERELEASE.\nCoverage: public dependabot[bot], github-advanced-security[bot] (CodeQL), socket-security[bot], semgrep-code-kiarosama, coderabbitai[bot], Gitleaks workflow; private dependabot[bot], socket-security[bot], Gitleaks workflow, hosted Semgrep only on Sec12's nine repos. vercel[bot] and cloudflare-workers-and-pages are deploy apps, not security coverage.",
         prs.len(),
         pr_lines.join("\n"),
     );

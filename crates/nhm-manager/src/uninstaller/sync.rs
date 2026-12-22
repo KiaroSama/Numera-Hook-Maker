@@ -40,17 +40,13 @@ pub(super) fn retire(record: &InstallRecord, complete: bool, preview: bool) -> R
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or("Missing sync profile id.")?;
-        if !ids.insert(id.to_ascii_lowercase()) {
+        if !ids.insert(id.to_owned()) {
             return Err("Duplicate sync profile id.".into());
         }
     }
     let selected = profiles
         .iter_mut()
-        .find(|p| {
-            p["id"]
-                .as_str()
-                .is_some_and(|id| id.eq_ignore_ascii_case(&record.profile))
-        })
+        .find(|p| p["id"].as_str().is_some_and(|id| id == record.profile))
         .ok_or("Missing sync profile.")?;
     let profile = selected["id"]
         .as_str()

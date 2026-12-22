@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::RepositoryStateEvidence;
 use nhm_core::process_tree::ProcessSnapshotEntry;
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ fn proc_entry(
     ProcessSnapshotEntry {
         process_id: pid,
         parent_process_id: ppid,
-        creation_date: Some(Utc::now() + Duration::seconds(age_secs)),
+        creation_date: Some(Utc::now() + Duration::from_secs(age_secs)),
         name: name.into(),
         executable_path: exe.into(),
         command_line: cmd.into(),
@@ -215,7 +215,7 @@ fn survivor_patterns_formatting_foreign_runner_detection_and_dedupe() {
 
     let (rows, foreign) = collect_survivor_rows(
         &procs,
-        Utc::now() - Duration::seconds(5),
+        Utc::now() - Duration::from_secs(5),
         &["pytest*".into(), "node*".into(), "python*".into()],
         repo_dir,
     );
@@ -271,8 +271,8 @@ fn expire_markers_handles_expired_died_and_finished_without_deleting_when_preser
         fs::write(p, "{}").unwrap();
     }
 
-    let old = (Utc::now() - Duration::hours(10)).to_rfc3339();
-    let recent = (Utc::now() - Duration::minutes(5)).to_rfc3339();
+    let old = (Utc::now() - Duration::from_hours(10)).to_rfc3339();
+    let recent = (Utc::now() - Duration::from_mins(5)).to_rfc3339();
     let actives = vec![
         StateEntry {
             doc: json!({"runId":"r-exp","ownerPid":99999991,"ownerProcessStartUtc":old,"markerCreatedUtc":old}),
@@ -290,6 +290,9 @@ fn expire_markers_handles_expired_died_and_finished_without_deleting_when_preser
             mtime_utc: None,
         },
     ];
+    for active in &actives {
+        fs::write(&active.path, active.doc.to_string()).unwrap();
+    }
     let results = vec![StateEntry {
         doc: json!({"runId":"r-fin","overall":"ok"}),
         path: dir.path().join("res.json").to_string_lossy().into_owned(),
@@ -297,9 +300,10 @@ fn expire_markers_handles_expired_died_and_finished_without_deleting_when_preser
     }];
 
     // preserve_originals = true retains files on disk.
-    let (active_pid, abandoned, expired_now) =
+    let (active_pid, abandoned, expired_now, unknown) =
         expire_markers_and_retain(&actives, &results, 1, true, &mut ledger);
     assert_eq!(active_pid, 0);
+    assert!(unknown.is_empty());
     assert_eq!(abandoned.len(), 1);
     assert_eq!(abandoned[0].1, "r-died");
     assert_eq!(expired_now.len(), 1);
@@ -308,7 +312,7 @@ fn expire_markers_handles_expired_died_and_finished_without_deleting_when_preser
     assert!(finished_path.exists());
 
     // preserve_originals = false removes expired and finished markers, keeps died.
-    let (_, _, _) = expire_markers_and_retain(&actives, &results, 1, false, &mut ledger);
+    let (_, _, _, _) = expire_markers_and_retain(&actives, &results, 1, false, &mut ledger);
     assert!(!expired_path.exists());
     assert!(!finished_path.exists());
     assert!(died_path.exists());
@@ -383,7 +387,7 @@ fn deep_debug_seek_and_survivor_rows_cover_remaining_audit_branches() {
 
     let state = dir.path().join("state");
     fs::create_dir_all(&state).unwrap();
-    let since = Utc::now() - Duration::minutes(10);
+    let since = Utc::now() - Duration::from_mins(10);
     let base_path = state.join("TestCompletionCheck-survbase-pk1-s1.json");
     fs::write(
         &base_path,

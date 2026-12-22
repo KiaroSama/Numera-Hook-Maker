@@ -75,7 +75,7 @@ fn try_symlink_file(target: &Path, link: &Path) -> bool {
 #[test]
 fn w6_repo_trust_symlinks_relative_gitdir_oversize_and_approval_rejections() {
     const CHILD: &str = "NHM_W6_REPO_TRUST";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         assert!(get_repository_physical_root("dir?name").is_err());
 
@@ -186,7 +186,7 @@ fn w6_repo_trust_symlinks_relative_gitdir_oversize_and_approval_rejections() {
 #[test]
 fn w6_state_root_fallbacks_and_hermes_env_path() {
     const CHILD: &str = "NHM_W6_STATE_FALLBACK";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -286,7 +286,7 @@ fn w6_state_root_fallbacks_and_hermes_env_path() {
 #[test]
 fn w6_mcp_disable_env_fallbacks_and_parser_edge_cases() {
     const CHILD: &str = "NHM_W6_MCP_DIS";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let root = Path::new(&sb);
         let proj = root.join("proj-a");
         fs::create_dir_all(&proj).unwrap();
@@ -445,3 +445,6 @@ fn w6_mcp_disable_env_fallbacks_and_parser_edge_cases() {
         ],
     );
 }
+
+#[path = "support/child_root.rs"]
+mod child_root;

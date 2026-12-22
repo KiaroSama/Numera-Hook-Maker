@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_hooks::ci_status_check::{
     private_infra::{CircleState, get_ci_circle_observation, test_ci_sengi_job},
     runner_alive::{eval_windows_runner_procs, get_runner_repository_slug_for_root},
@@ -50,8 +50,8 @@ fn runner_snapshot_reports_only_idle_processes_in_the_project_directory() {
 #[test]
 fn reviewed_windows_receipts_distinguish_unfinished_failed_and_confirmed_work() {
     let now = Utc::now();
-    let early = now - Duration::minutes(5);
-    let late = now - Duration::minutes(2);
+    let early = now - Duration::from_mins(5);
+    let late = now - Duration::from_mins(2);
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let prefix = "https://app.circleci.com/pipelines/github/Acme/Fixture/";
     let binding = json!({
@@ -88,7 +88,7 @@ fn reviewed_windows_receipts_distinguish_unfinished_failed_and_confirmed_work() 
         ("completed_at", json!("invalid")),
         (
             "completed_at",
-            json!((now + Duration::days(1)).to_rfc3339()),
+            json!((now + Duration::from_hours(24)).to_rfc3339()),
         ),
     ] {
         let mut changed = check.clone();

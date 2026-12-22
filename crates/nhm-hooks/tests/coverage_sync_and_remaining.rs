@@ -15,6 +15,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let status = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -67,7 +68,7 @@ fn tool_use_line(name: &str, input: Value) -> Value {
 #[test]
 fn cross_project_sync_execute_and_acknowledge_review_lifecycle() {
     const CHILD: &str = "NHM_COV_SYNC_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let src = root_path.join("source");
         let dst = root_path.join("dest");
@@ -168,9 +169,78 @@ fn cross_project_sync_execute_and_acknowledge_review_lifecycle() {
 }
 
 #[test]
+fn regression_sync_cost() {
+    use cross_project_sync::route_state::get_state_paths;
+    use cross_project_sync::sync_paths::{get_eligible_files, get_scan_stamp_path};
+    let temp = tempdir().unwrap();
+    let first = temp.path().join("a-source");
+    let second = temp.path().join("b-source");
+    let destination = temp.path().join("destination");
+    for root in [&first, &second, &destination] {
+        fs::create_dir_all(root.join(".ai")).unwrap();
+    }
+    for i in 0..24 {
+        fs::write(first.join(".ai").join(format!("note-{i}.md")), "# note").unwrap();
+    }
+    fs::write(first.join(".ai/skip-this.md"), "excluded").unwrap();
+    fs::write(second.join(".ai/second.md"), "# second").unwrap();
+    let patterns = vec!["skip*.md".to_owned()];
+    let eligible = get_eligible_files(
+        first.to_str().unwrap(),
+        first.join(".ai").to_str().unwrap(),
+        &[".md".into()],
+        &patterns,
+        128,
+    )
+    .unwrap();
+    assert_eq!(eligible.len(), 24);
+    assert!(eligible.iter().all(|file| !file.path.starts_with("skip")));
+
+    let config_path = temp.path().join("sync.json");
+    fs::write(&config_path, json!({"defaults":{"rescanMinutes":0,"events":["SessionStart"],"excludePatterns":patterns},"profiles":[{"id":"profile","routes":[
+        {"id":"first","source":{"root":first},"destination":{"root":destination}},
+        {"id":"second","source":{"root":second},"destination":{"root":destination}}
+    ]}]}).to_string()).unwrap();
+    let mut input = HookInput {
+        hook_event_name: Some("SessionStart".into()),
+        cwd: Some(destination.to_string_lossy().into_owned()),
+        session_id: Some("first-session".into()),
+        ..HookInput::default()
+    };
+    let first_out = cross_project_sync::execute_binding(
+        &input,
+        Some(ClientId::Claude),
+        Some(&config_path),
+        "profile",
+        "",
+    );
+    assert_eq!(first_out.kind, HookResultKind::Context);
+    assert!(first_out.message.contains("note-0.md"));
+    assert!(!first_out.message.contains("second.md"));
+    let (second_state, _) = get_state_paths(
+        destination.join(".ai").to_str().unwrap(),
+        "profile",
+        "second",
+        second.to_str().unwrap(),
+    );
+    assert!(!Path::new(&second_state).exists());
+    assert!(!Path::new(&get_scan_stamp_path(&second_state).unwrap()).exists());
+    input.session_id = Some("second-session".into());
+    let next = cross_project_sync::execute_binding(
+        &input,
+        Some(ClientId::Claude),
+        Some(&config_path),
+        "profile",
+        "",
+    );
+    assert!(next.message.contains("second.md"), "{}", next.message);
+    assert!(Path::new(&second_state).is_file());
+}
+
+#[test]
 fn ai_memory_load_check_and_feature_request_work_end_to_end() {
     const CHILD: &str = "NHM_COV_MEM_FEAT_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("proj");
         let ai_dir = proj.join(".ai");
@@ -312,7 +382,7 @@ fn ai_memory_load_check_and_feature_request_work_end_to_end() {
 #[test]
 fn graph_and_cbm_checks_cover_read_update_and_structural_refresh() {
     const CHILD: &str = "NHM_COV_GRAPH_CBM_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let proj = root_path.join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -431,3 +501,6 @@ fn graph_and_cbm_checks_cover_read_update_and_structural_refresh() {
         root.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_core::manual_workflow::get_manual_workflow_state;
 use nhm_protocol::ci_provenance::convert_to_ci_utc_time;
@@ -37,6 +37,7 @@ pub struct ExternalBlockerTarget<'a> {
     pub notice_path: &'a Path,
     pub state_dir: &'a Path,
     pub classification: &'a str,
+    pub attempt: &'a str,
     pub reason: &'a str,
     pub sha7: &'a str,
     pub sha: &'a str,
@@ -62,24 +63,27 @@ pub fn emit_external_blocker_context(
     ctx: &mut CiRuntimeCtx,
     target: &ExternalBlockerTarget<'_>,
 ) -> HookOutput {
-    let stamp = format!(
-        "{}|{}",
-        input.session_id_str(),
-        short_hash(&format!(
-            "{}|{}|{}",
-            dotnet_to_lower_invariant(target.repo_slug),
-            target.sha,
-            target.classification
-        ))
-    );
-    if target.notice_path.is_file()
-        && let Ok(existing) = fs::read_to_string(target.notice_path)
-        && existing.trim() == stamp
+    let identity = nhm_protocol::delivery::get_delivery_identity(&input.to_value());
+    let stamp = short_hash(&format!(
+        "{}|{}|{}|{}|{}",
+        dotnet_to_lower_invariant(target.repo_slug),
+        target.sha,
+        target.classification,
+        target.attempt,
+        target.reason.trim()
+    ));
+    let _ = fs::create_dir_all(target.state_dir);
+    if nhm_protocol::delivery::invoke_delivery_claim(
+        target.notice_path,
+        &format!("{identity}|{stamp}"),
+        &stamp,
+        -1,
+        false,
+    )
+    .is_ok_and(|claim| claim.ok && !claim.admitted)
     {
         return silent_output(target.event_name, target.client);
     }
-    let _ = fs::create_dir_all(target.state_dir);
-    let _ = fs::write(target.notice_path, stamp);
     let recovery = get_ci_cloud_recovery(ctx, target.repo_slug);
     let msg = format!(
         "CI UNVERIFIED; recorded external blocker for {}@{} [{}]: {}. Report blocker, never green. {recovery}",
@@ -113,7 +117,13 @@ pub fn emit_ci_block(
             hook_name: HOOK_NAME,
             event_name: bctx.event_name,
             finding_fingerprint: &fp,
-            condition: "required-workflow",
+            condition: if reason.contains("Gitleaks workflow defect")
+                || reason.contains("must execute green")
+            {
+                "required-workflow"
+            } else {
+                "ci-status"
+            },
         },
         reason,
         bctx.config,
@@ -152,11 +162,47 @@ pub fn block_with_terminal(
         outcome: term_outcome,
         snapshot,
     };
-    if let Some(out) = try_resolve_wait_terminal(ctx, &wt, bctx.event_name, bctx.client) {
-        return out;
+    let output =
+        try_resolve_wait_terminal(ctx, &wt, bctx.event_name, bctx.client).unwrap_or_else(|| {
+            let fp = snapshot.map(|s| s.fingerprint.as_str()).unwrap_or("");
+            emit_ci_block(input, bctx, outcome, fp, reason.to_owned())
+        });
+    if snapshot.is_some_and(|s| s.pending_runs.is_empty() && s.approval_runs.is_empty()) {
+        return with_terminal_runner(input, bctx, output);
     }
-    let fp = snapshot.map(|s| s.fingerprint.as_str()).unwrap_or("");
-    emit_ci_block(input, bctx, outcome, fp, reason.to_owned())
+    output
+}
+
+pub fn with_terminal_runner(
+    input: &HookInput,
+    bctx: &CiBlockContext<'_>,
+    output: HookOutput,
+) -> HookOutput {
+    let Some(mut gate) = super::runner_alive::invoke_runner_left_running_gate(
+        input,
+        bctx.cwd,
+        bctx.sha,
+        bctx.state_path.parent().unwrap_or(Path::new(".")),
+        bctx.config,
+        bctx.event_name,
+        bctx.client,
+    ) else {
+        return output;
+    };
+    let extra = if output.message.is_empty() {
+        &output.reason
+    } else {
+        &output.message
+    };
+    if !extra.is_empty() {
+        gate.message.push(' ');
+        gate.message.push_str(extra);
+        if gate.kind == HookResultKind::Block {
+            gate.reason.clone_from(&gate.message);
+        }
+    }
+    gate.delivery_markers.extend(output.delivery_markers);
+    gate
 }
 
 pub struct ExternalRecheckTarget<'a> {
@@ -198,7 +244,7 @@ pub fn recheck_external_blocker(
         let _ = fs::remove_file(target.external_state_path);
         return ExternalRecheckOutcome::Prefetched(None);
     };
-    if (Utc::now() - rec_time).num_minutes() >= target.settings.external_blocker_ttl_minutes {
+    if (Utc::now() - rec_time).as_mins() >= target.settings.external_blocker_ttl_minutes {
         let _ = fs::remove_file(target.external_state_path);
         return ExternalRecheckOutcome::Prefetched(None);
     }
@@ -210,6 +256,7 @@ pub fn recheck_external_blocker(
         notice_path: target.notice_path,
         state_dir: target.state_dir,
         classification: ext_class,
+        attempt: ext_fp,
         reason: ext_reason,
         sha7: target.sha7,
         sha: bctx.sha,
@@ -217,7 +264,7 @@ pub fn recheck_external_blocker(
         event_name: bctx.event_name,
         client: bctx.client,
     };
-    if (Utc::now() - last_time).num_minutes() < target.settings.external_blocker_recheck_minutes {
+    if (Utc::now() - last_time).as_mins() < target.settings.external_blocker_recheck_minutes {
         return ExternalRecheckOutcome::Done(emit_external_blocker_context(
             input,
             ctx,
@@ -302,7 +349,11 @@ pub fn handle_empty_runs_branch(
             "no-ci",
             None,
         );
-        return Some(silent_output(bctx.event_name, bctx.client));
+        return Some(with_terminal_runner(
+            input,
+            bctx,
+            silent_output(bctx.event_name, bctx.client),
+        ));
     }
     let (carry, carry_reason) = get_docs_only_carryover(
         ctx,
@@ -403,18 +454,26 @@ pub fn handle_empty_runs_branch(
             None,
         );
         if already_noted {
-            return Some(silent_output(bctx.event_name, bctx.client));
+            return Some(with_terminal_runner(
+                input,
+                bctx,
+                silent_output(bctx.event_name, bctx.client),
+            ));
         }
         let msg = format!(
             "no workflow is configured to run: {} ({}); push paths exclude changes. NOT green/built/tested.",
             empty.sha7, bctx.repo_slug
         );
-        return Some(message_output(
-            bctx.event_name,
-            HookResultKind::Advisory,
-            HOOK_NAME,
-            msg,
-            bctx.client,
+        return Some(with_terminal_runner(
+            input,
+            bctx,
+            message_output(
+                bctx.event_name,
+                HookResultKind::Advisory,
+                HOOK_NAME,
+                msg,
+                bctx.client,
+            ),
         ));
     }
     let (exp, w_reason) = get_ci_workload_expectation(

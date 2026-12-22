@@ -4,8 +4,9 @@
 //! without spawning subprocesses.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use crate::clock::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,7 +23,7 @@ const FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 pub struct ProcessSnapshotEntry {
     pub process_id: u32,
     pub parent_process_id: u32,
-    pub creation_date: Option<DateTime<Utc>>,
+    pub creation_date: Option<Utc>,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -36,7 +37,7 @@ pub struct ProcessSnapshotEntry {
 #[serde(rename_all = "PascalCase")]
 pub struct ProcessIdentity {
     pub id: u32,
-    pub created: DateTime<Utc>,
+    pub created: Utc,
 }
 
 /// Bounded BFS result of owned descendants rooted at a verified process.
@@ -50,16 +51,64 @@ pub struct OwnedDescendantsResult {
 
 /// Captures a live OS process snapshot with parent PIDs and creation times.
 pub fn get_process_snapshot(timeout_seconds: i64) -> Option<Vec<ProcessSnapshotEntry>> {
-    if timeout_seconds < 0 {
+    if timeout_seconds <= 0 {
+        return None;
+    }
+    let deadline = Instant::now().checked_add(Duration::from_secs(timeout_seconds as u64))?;
+    #[cfg(windows)]
+    {
+        windows_process_snapshot(deadline)
+    }
+    #[cfg(not(windows))]
+    {
+        unix_process_snapshot(deadline)
+    }
+}
+
+/// Queries just one process, without an unrelated system-wide inventory.
+pub fn get_process_identity(pid: u32) -> Option<ProcessSnapshotEntry> {
+    if pid == 0 {
         return None;
     }
     #[cfg(windows)]
     {
-        windows_process_snapshot()
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: query-only access is requested for the supplied PID.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let _guard = HandleGuard(handle);
+        let (creation_date, executable_path, command_line) = query_windows_process_details(handle);
+        Some(ProcessSnapshotEntry {
+            process_id: pid,
+            parent_process_id: 0,
+            creation_date,
+            name: String::new(),
+            executable_path,
+            command_line,
+        })
     }
     #[cfg(not(windows))]
     {
-        unix_process_snapshot()
+        let (parent_process_id, state, creation_date) =
+            parse_proc_stat(pid, read_linux_boot_time_secs())?;
+        if matches!(state, 'Z' | 'X') {
+            return None;
+        }
+        Some(ProcessSnapshotEntry {
+            process_id: pid,
+            parent_process_id,
+            creation_date,
+            executable_path: std::fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            name: String::new(),
+            command_line: String::new(),
+        })
     }
 }
 
@@ -79,7 +128,7 @@ impl Drop for HandleGuard {
 }
 
 #[cfg(windows)]
-fn filetime_to_utc(ft: &windows_sys::Win32::Foundation::FILETIME) -> Option<DateTime<Utc>> {
+fn filetime_to_utc(ft: &windows_sys::Win32::Foundation::FILETIME) -> Option<Utc> {
     let raw = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
     if raw < FILETIME_UNIX_EPOCH_TICKS {
         return None;
@@ -87,7 +136,7 @@ fn filetime_to_utc(ft: &windows_sys::Win32::Foundation::FILETIME) -> Option<Date
     let ticks = raw - FILETIME_UNIX_EPOCH_TICKS;
     let secs = i64::try_from(ticks / 10_000_000).ok()?;
     let nanos = ((ticks % 10_000_000) * 100) as u32;
-    let dt = DateTime::from_timestamp(secs, nanos)?;
+    let dt = Utc::from_timestamp(secs, nanos)?;
     validate_process_utc(dt)
 }
 
@@ -114,7 +163,7 @@ unsafe extern "system" {
 #[cfg(windows)]
 fn query_windows_process_details(
     proc_handle: windows_sys::Win32::Foundation::HANDLE,
-) -> (Option<DateTime<Utc>>, String, String) {
+) -> (Option<Utc>, String, String) {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, PROCESS_NAME_WIN32, QueryFullProcessImageNameW,
@@ -196,8 +245,8 @@ fn query_windows_process_details(
 }
 
 #[cfg(windows)]
-fn windows_process_snapshot() -> Option<Vec<ProcessSnapshotEntry>> {
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+fn windows_process_snapshot(deadline: Instant) -> Option<Vec<ProcessSnapshotEntry>> {
+    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
@@ -219,11 +268,14 @@ fn windows_process_snapshot() -> Option<Vec<ProcessSnapshotEntry>> {
 
     // SAFETY: `snapshot` is a valid ToolHelp process snapshot and `entry.dwSize` is initialized.
     if unsafe { Process32FirstW(snapshot, &mut entry) } == 0 {
-        return Some(Vec::new());
+        return (unsafe { GetLastError() } == ERROR_NO_MORE_FILES).then(Vec::new);
     }
 
     let mut rows = Vec::new();
     loop {
+        if Instant::now() >= deadline {
+            return None;
+        }
         let pid = entry.th32ProcessID;
         let ppid = entry.th32ParentProcessID;
         let exe_end = entry
@@ -256,11 +308,13 @@ fn windows_process_snapshot() -> Option<Vec<ProcessSnapshotEntry>> {
 
         // SAFETY: `snapshot` remains valid and `entry.dwSize` stays set for `Process32NextW`.
         if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+            if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+                return None;
+            }
             break;
         }
     }
-
-    Some(rows)
+    (Instant::now() < deadline).then_some(rows)
 }
 
 #[cfg(not(windows))]
@@ -275,10 +329,7 @@ fn read_linux_boot_time_secs() -> Option<i64> {
 }
 
 #[cfg(not(windows))]
-fn parse_proc_stat(
-    pid: u32,
-    btime_secs: Option<i64>,
-) -> Option<(u32, char, Option<DateTime<Utc>>)> {
+fn parse_proc_stat(pid: u32, btime_secs: Option<i64>) -> Option<(u32, char, Option<Utc>)> {
     let content = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rparen = content.rfind(')')?;
     let after = content.get((rparen + 1)..)?;
@@ -294,7 +345,7 @@ fn parse_proc_stat(
             const CLK_TCK: u64 = 100;
             let secs = btime.saturating_add((ticks / CLK_TCK) as i64);
             let nanos = ((ticks % CLK_TCK) * 10_000_000) as u32;
-            DateTime::from_timestamp(secs, nanos).and_then(validate_process_utc)
+            Utc::from_timestamp(secs, nanos).and_then(validate_process_utc)
         }
         _ => None,
     };
@@ -302,16 +353,23 @@ fn parse_proc_stat(
 }
 
 #[cfg(not(windows))]
-fn unix_process_snapshot() -> Option<Vec<ProcessSnapshotEntry>> {
+fn unix_process_snapshot(deadline: Instant) -> Option<Vec<ProcessSnapshotEntry>> {
     let btime = read_linux_boot_time_secs();
     let entries = std::fs::read_dir("/proc").ok()?;
     let mut rows = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let entry = entry.ok()?;
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
-        if let Some((ppid, _, created)) = parse_proc_stat(pid, btime) {
+        if let Some((ppid, state, created)) = parse_proc_stat(pid, btime) {
+            if matches!(state, 'Z' | 'X') {
+                continue;
+            }
             let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_default();
@@ -336,24 +394,34 @@ fn unix_process_snapshot() -> Option<Vec<ProcessSnapshotEntry>> {
                 executable_path,
                 command_line,
             });
+        } else if !matches!(std::fs::symlink_metadata(format!("/proc/{pid}/stat")), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            rows.push(ProcessSnapshotEntry {
+                process_id: pid,
+                parent_process_id: 0,
+                creation_date: None,
+                name: String::new(),
+                executable_path: String::new(),
+                command_line: String::new(),
+            });
         }
     }
-    Some(rows)
+    (Instant::now() < deadline).then_some(rows)
 }
 
-fn validate_process_utc(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    if dt == DateTime::<Utc>::MIN_UTC || dt == DateTime::<Utc>::MAX_UTC {
+fn validate_process_utc(dt: Utc) -> Option<Utc> {
+    if dt == Utc::MIN || dt == Utc::MAX {
         return None;
     }
-    let year = chrono::Datelike::year(&dt);
+    let year = dt.year();
     if year <= 1 || year >= 9999 {
         return None;
     }
     Some(dt)
 }
 
-/// Parses a JSON timestamp value into UTC `DateTime<Utc>`, returning `None` on invalid inputs.
-pub fn convert_to_process_created_utc(value: Option<&Value>) -> Option<DateTime<Utc>> {
+/// Parses a JSON timestamp value into UTC `Utc`, returning `None` on invalid inputs.
+pub fn convert_to_process_created_utc(value: Option<&Value>) -> Option<Utc> {
     let Value::String(raw) = value? else {
         return None;
     };
@@ -361,8 +429,8 @@ pub fn convert_to_process_created_utc(value: Option<&Value>) -> Option<DateTime<
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return validate_process_utc(dt.with_timezone(&Utc));
+    if let Ok(dt) = Utc::parse_from_rfc3339(trimmed) {
+        return validate_process_utc(dt);
     }
     for fmt in [
         "%Y-%m-%d %H:%M:%S%.f",
@@ -370,30 +438,22 @@ pub fn convert_to_process_created_utc(value: Option<&Value>) -> Option<DateTime<
         "%Y-%m-%d %H:%M:%S",
         "%Y-%m-%dT%H:%M:%S",
     ] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return validate_process_utc(naive.and_utc());
+        if let Ok(naive) = Utc::parse_legacy(trimmed, fmt) {
+            return validate_process_utc(naive);
         }
     }
-    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
-        && let Some(naive) = date.and_hms_opt(0, 0, 0)
-    {
-        return validate_process_utc(naive.and_utc());
+    if let Some(naive) = Utc::midnight(trimmed) {
+        return validate_process_utc(naive);
     }
     None
 }
 
-/// Compares two optional `DateTime<Utc>` process creation times within 1 microsecond (`< 10` .NET ticks).
-pub fn process_creation_times_match(
-    actual: Option<DateTime<Utc>>,
-    expected: Option<DateTime<Utc>>,
-) -> bool {
+/// Compares two optional `Utc` process creation times within 1 microsecond (`< 10` .NET ticks).
+pub fn process_creation_times_match(actual: Option<Utc>, expected: Option<Utc>) -> bool {
     let (Some(a), Some(b)) = (actual, expected) else {
         return false;
     };
-    match (a - b).num_nanoseconds() {
-        Some(ns) => ns.abs() < 1000,
-        None => false,
-    }
+    (a - b).as_nanos().abs() < 1000
 }
 
 /// JSON-value adapter matching `hooks/_processtree.ps1` `Test-ProcessCreationMatch`.
@@ -406,7 +466,7 @@ pub fn test_process_creation_match(actual: Option<&Value>, expected: Option<&Val
 /// Walks up to `PROCESS_TREE_MAX_DEPTH` levels and `PROCESS_TREE_MAX_NODES` descendants owned by `root_id`.
 pub fn get_owned_descendant_id(
     root_id: u32,
-    root_created: Option<DateTime<Utc>>,
+    root_created: Option<Utc>,
     snapshot: &[ProcessSnapshotEntry],
 ) -> OwnedDescendantsResult {
     let Some(root_time) = root_created.and_then(validate_process_utc) else {
@@ -418,7 +478,7 @@ pub fn get_owned_descendant_id(
     };
 
     let mut by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut created: HashMap<u32, Option<DateTime<Utc>>> = HashMap::new();
+    let mut created: HashMap<u32, Option<Utc>> = HashMap::new();
     let mut truncated = false;
 
     for proc_entry in snapshot {
@@ -513,7 +573,7 @@ pub fn get_owned_descendant_id(
 /// Checks whether `process_id` is definitively gone (or replaced by a process with a different start time).
 ///
 /// Access denied or unreadable creation identity returns `false` (unknown, never evidence of absence).
-pub fn test_process_gone(process_id: i64, expected_created: Option<DateTime<Utc>>) -> bool {
+pub fn test_process_gone(process_id: i64, expected_created: Option<Utc>) -> bool {
     if process_id < 0 {
         return true;
     }
@@ -549,7 +609,7 @@ pub fn test_process_gone_json(process_id: i64, expected_created: Option<&Value>)
 }
 
 #[cfg(windows)]
-fn windows_test_process_gone(pid: u32, expected_created: Option<DateTime<Utc>>) -> bool {
+fn windows_test_process_gone(pid: u32, expected_created: Option<Utc>) -> bool {
     use windows_sys::Win32::Foundation::{
         ERROR_INVALID_PARAMETER, FILETIME, GetLastError, STILL_ACTIVE,
     };
@@ -574,7 +634,7 @@ fn windows_test_process_gone(pid: u32, expected_created: Option<DateTime<Utc>>) 
         }
         // NT CidTable masks bottom 2 bits of PID (e.g., PID 7 aliases PID 4 System -> ACCESS_DENIED).
         // Fall back to exact PID matching via ToolHelp32 before treating failure as access-denied unknown.
-        if let Some(snapshot) = windows_process_snapshot() {
+        if let Some(snapshot) = get_process_snapshot(5) {
             return !snapshot.iter().any(|entry| entry.process_id == pid);
         }
         return false;
@@ -601,7 +661,7 @@ fn windows_test_process_gone(pid: u32, expected_created: Option<DateTime<Utc>>) 
             return false;
         }
         let actual = filetime_to_utc(&creation);
-        if !process_creation_times_match(actual, Some(expected)) {
+        if actual.is_some() && !process_creation_times_match(actual, Some(expected)) {
             return true;
         }
     }
@@ -610,7 +670,7 @@ fn windows_test_process_gone(pid: u32, expected_created: Option<DateTime<Utc>>) 
 }
 
 #[cfg(not(windows))]
-fn unix_test_process_gone(pid: u32, expected_created: Option<DateTime<Utc>>) -> bool {
+fn unix_test_process_gone(pid: u32, expected_created: Option<Utc>) -> bool {
     let stat_path = format!("/proc/{pid}/stat");
     match std::fs::symlink_metadata(&stat_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,

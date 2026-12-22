@@ -8,16 +8,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use nhm_core::hash::sha256_hex;
 use nhm_core::json_io::{acquire_file_lock, field};
-use nhm_core::tokens::{program_name, tokenize_command};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::client::{ClientId, get_hook_client_id};
+#[cfg(test)]
+use crate::client::ClientId;
+use crate::client::get_hook_client_id;
 use crate::delivery::{
     append_extension, hookmaker_state_dir, is_hex32, ps_field_str, utc_now_iso, value_to_ps_bool,
     write_utf8_no_bom,
@@ -38,6 +39,7 @@ const RECEIPT_LOCK_TIMEOUT_MS: u64 = 500;
 
 pub const RECEIPT_GATE_NAMES: &[&str] = &[
     "Ai-Memory-Check",
+    "Cbm-Update-Check",
     "Ci-Status-Check",
     "Cloudflare-Deploy",
     "Docs-Freshness-Check",
@@ -50,9 +52,12 @@ pub const RECEIPT_GATE_NAMES: &[&str] = &[
     "Rules-Check",
     "Secrets-Check",
     "Skills-Check",
+    "Speckit-Check",
+    "Synapse-Rules-Check",
     "Test-Completion-Check",
     "Test-Temp-Cleanup",
     "Utf8-Encoding-Check",
+    "Writing-Voice-Check",
 ];
 
 const RECEIPT_TERMINAL_VERDICTS: &[&str] = &["pass", "block", "error"];
@@ -104,7 +109,7 @@ struct ReceiptDocument {
 
 struct ReadReceiptSummary {
     verdict: String,
-    at: DateTime<Utc>,
+    at: Utc,
     running_count: usize,
 }
 
@@ -116,6 +121,17 @@ pub fn get_stop_receipt_digest(text: &str) -> String {
 /// Computes the scoped receipt key for a Stop or SubagentStop event (`Get-StopReceiptScope`).
 pub fn get_stop_receipt_scope(hook_input: Option<&Value>) -> Option<StopReceiptScope> {
     let input = hook_input?;
+    let configuration = get_required_stop_gates(input);
+    get_stop_receipt_scope_with_configuration(input, &configuration)
+}
+
+fn get_stop_receipt_scope_with_configuration(
+    input: &Value,
+    configuration: &RequiredStopGates,
+) -> Option<StopReceiptScope> {
+    if input.get("hookmaker_identity_error").is_some() {
+        return None;
+    }
     let session = ps_field_str(Some(input), "session_id");
     let client = get_hook_client_id()?;
     let root = ps_field_str(Some(input), "cwd");
@@ -141,7 +157,6 @@ pub fn get_stop_receipt_scope(hook_input: Option<&Value>) -> Option<StopReceiptS
         return None;
     }
     let closing = get_closing_assistant_text(input, 262_144);
-    let configuration = get_required_stop_gates(input);
     if !closing.known || !configuration.known {
         return None;
     }
@@ -177,6 +192,16 @@ fn get_stop_gate_receipt_path(hook_input: &Value, gate: &str) -> String {
     let Some(scope) = get_stop_receipt_scope(Some(hook_input)) else {
         return String::new();
     };
+    receipt_scope_path(&scope, gate)
+}
+
+fn receipt_scope_path(scope: &StopReceiptScope, gate: &str) -> String {
+    if gate.is_empty()
+        || gate.len() > 64
+        || !gate.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return String::new();
+    }
     let Some(dir) = hookmaker_state_dir() else {
         return String::new();
     };
@@ -191,7 +216,8 @@ fn get_stop_gate_receipt_path(hook_input: &Value, gate: &str) -> String {
 fn parse_receipt_filename(path: &Path) -> Option<(String, String)> {
     let name = path.file_name()?.to_str()?;
     let re =
-        Regex::new(r"^GateReceipt-v2-[a-f0-9]+-([a-f0-9]{64})-([A-Za-z0-9-]{1,64})\.json$").ok()?;
+        Regex::new(r"^GateReceipt-v2-(?:v2-)?[a-f0-9]+-([a-f0-9]{64})-([A-Za-z0-9-]{1,64})\.json$")
+            .ok()?;
     let caps = re.captures(name)?;
     Some((caps[1].to_owned(), caps[2].to_owned()))
 }
@@ -219,7 +245,7 @@ fn convert_from_stop_receipt_document(
         return None;
     }
     let mut seen = BTreeSet::new();
-    let max_future = Utc::now() + chrono::Duration::seconds(1);
+    let max_future = Utc::now() + nhm_core::clock::Duration::from_secs(1);
     for attempt in &doc.attempts {
         if !is_hex32(&attempt.id) || !seen.insert(attempt.id.clone()) {
             return None;
@@ -229,12 +255,8 @@ fn convert_from_stop_receipt_document(
         {
             return None;
         }
-        let started = DateTime::parse_from_rfc3339(&attempt.started)
-            .ok()?
-            .with_timezone(&Utc);
-        let at = DateTime::parse_from_rfc3339(&attempt.at)
-            .ok()?
-            .with_timezone(&Utc);
+        let started = Utc::parse_from_rfc3339(&attempt.started).ok()?;
+        let at = Utc::parse_from_rfc3339(&attempt.at).ok()?;
         if started > max_future || at > max_future || at < started {
             return None;
         }
@@ -311,19 +333,15 @@ fn write_stop_gate_receipt_file(path: &Path, gate: &str, verdict: &str, attempt_
     true
 }
 
-fn read_stop_gate_receipt(path: &Path, since: Option<DateTime<Utc>>) -> Option<ReadReceiptSummary> {
+fn read_stop_gate_receipt(path: &Path, since: Option<Utc>) -> Option<ReadReceiptSummary> {
     let (scope_id, gate) = parse_receipt_filename(path)?;
     let doc = convert_from_stop_receipt_document(path, &scope_id, &gate)?;
-    let since_utc = since.unwrap_or(DateTime::<Utc>::MIN_UTC);
+    let since_utc = since.unwrap_or(Utc::MIN);
 
     let mut rows = Vec::new();
     for attempt in &doc.attempts {
-        let started = DateTime::parse_from_rfc3339(&attempt.started)
-            .ok()?
-            .with_timezone(&Utc);
-        let at = DateTime::parse_from_rfc3339(&attempt.at)
-            .ok()?
-            .with_timezone(&Utc);
+        let started = Utc::parse_from_rfc3339(&attempt.started).ok()?;
+        let at = Utc::parse_from_rfc3339(&attempt.at).ok()?;
         if started >= since_utc {
             rows.push((attempt, at));
         }
@@ -348,257 +366,17 @@ fn read_stop_gate_receipt(path: &Path, since: Option<DateTime<Utc>>) -> Option<R
     })
 }
 
-fn get_stop_registration_files(hook_input: &Value) -> Vec<PathBuf> {
-    let Some(client) = get_hook_client_id() else {
-        return Vec::new();
-    };
-    let env_root = std::env::var("CLAUDE_PROJECT_DIR").unwrap_or_default();
-    let root = if client == ClientId::Claude && !env_root.trim().is_empty() {
-        env_root
-    } else {
-        ps_field_str(Some(hook_input), "cwd")
-    };
-    if root.trim().is_empty() {
-        return Vec::new();
-    }
-    let root_path = PathBuf::from(root);
-    let home = dirs::home_dir();
-    let mut candidates = match client {
-        ClientId::Claude | ClientId::Antigravity | ClientId::OpenCode => {
-            let mut list = vec![
-                root_path.join(".claude").join("settings.local.json"),
-                root_path.join(".claude").join("settings.json"),
-            ];
-            if let Some(h) = home {
-                list.push(h.join(".claude").join("settings.json"));
-            }
-            list
-        }
-        ClientId::Codex => {
-            let mut list = vec![root_path.join(".codex").join("hooks.json")];
-            if let Some(h) = home {
-                list.push(h.join(".codex").join("hooks.json"));
-            }
-            list
-        }
-    };
-    candidates.retain(|p| p.exists());
-    let mut unique = BTreeMap::new();
-    for p in candidates {
-        unique.insert(p.to_string_lossy().into_owned(), p);
-    }
-    unique.into_values().collect()
-}
+#[path = "native_registration.rs"]
+mod native_registration;
+#[cfg(test)]
+use native_registration::native_receipt_hook;
+pub use native_registration::{NativeHookCommand, parse_native_hook_command};
 
-/// Evaluates whether a hook group's matcher applies to the event (`Test-StopReceiptMatcher`).
-pub fn test_stop_receipt_matcher(
-    group: Option<&Value>,
-    hook_input: Option<&Value>,
-) -> Result<bool, String> {
-    if ps_field_str(hook_input, "hook_event_name") != "SubagentStop" {
-        return Ok(true);
-    }
-    let Some(matcher_val) = field(group, "matcher") else {
-        return Ok(true);
-    };
-    let Some(matcher) = matcher_val.as_str() else {
-        return Err("matcher type".to_owned());
-    };
-    if matcher.is_empty() || matcher == "*" {
-        return Ok(true);
-    }
-    let agent_type = ps_field_str(hook_input, "agent_type");
-    if agent_type.trim().is_empty() {
-        return Err("agent type unavailable".to_owned());
-    }
-    if get_hook_client_id() == Some(ClientId::Codex) {
-        let re = Regex::new(r"^[A-Za-z0-9_|\-]+$").map_err(|e| e.to_string())?;
-        if !re.is_match(matcher) {
-            return Err("matcher needs client resolution".to_owned());
-        }
-        return Ok(matcher.split('|').any(|part| agent_type.contains(part)));
-    }
-    let re = Regex::new(r"^[A-Za-z0-9_ ,|]+$").map_err(|e| e.to_string())?;
-    if !re.is_match(matcher) {
-        return Err("matcher needs client version/resolution".to_owned());
-    }
-    Ok(matcher
-        .split([',', '|'])
-        .any(|part| part.trim() == agent_type))
-}
-
-/// Discovers required Stop/SubagentStop gates from active client registration files.
-pub fn get_required_stop_gates(hook_input: &Value) -> RequiredStopGates {
-    let unknown = RequiredStopGates {
-        known: false,
-        gates: Vec::new(),
-        observer: false,
-        fingerprint: String::new(),
-        coverage: "discovered-managed".to_owned(),
-    };
-    collect_required_stop_gates(hook_input).unwrap_or(unknown)
-}
-
-fn collect_required_stop_gates(hook_input: &Value) -> Option<RequiredStopGates> {
-    let files = get_stop_registration_files(hook_input);
-    let event_name = ps_field_str(Some(hook_input), "hook_event_name");
-    if files.is_empty() || !matches!(event_name.as_str(), "Stop" | "SubagentStop") {
-        return None;
-    }
-    let script_re = Regex::new(
-        r"[\\/](?:Numera[- ]Hook[- ]Maker|Hook-Maker)[\\/]([A-Za-z0-9.-]{1,64})[\\/]([A-Za-z0-9.-]{1,64})\.ps1",
-    ).ok()?;
-
-    let mut names = BTreeSet::new();
-    let mut commands = BTreeMap::new();
-    let mut observer = false;
-    let mut hashes = Vec::new();
-    let is_codex = get_hook_client_id() == Some(ClientId::Codex);
-
-    for file in files {
-        let meta = fs::metadata(&file).ok()?;
-        if !meta.is_file() || meta.len() > RECEIPT_CONFIG_MAX_BYTES {
-            return None;
-        }
-        let raw = fs::read_to_string(&file).ok()?;
-        let raw_clean = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
-        hashes.push(file.to_string_lossy().into_owned());
-        hashes.push(get_stop_receipt_digest(raw_clean));
-
-        let doc: Value = serde_json::from_str(raw_clean).ok()?;
-        let Some(hooks_val) = doc.as_object()?.get("hooks") else {
-            continue;
-        };
-        let Some(groups_val) = hooks_val.as_object()?.get(&event_name) else {
-            continue;
-        };
-        for group in groups_val.as_array()? {
-            let handlers = group.as_object()?.get("hooks")?.as_array()?;
-            if !test_stop_receipt_matcher(Some(group), Some(hook_input)).ok()? {
-                continue;
-            }
-            for handler in handlers {
-                if !collect_handler_gate(
-                    handler,
-                    is_codex,
-                    &script_re,
-                    &mut observer,
-                    &mut commands,
-                    &mut names,
-                ) {
-                    return None;
-                }
-            }
-        }
-    }
-
-    let hashes_json = serde_json::to_string(&hashes).ok()?;
-    Some(RequiredStopGates {
-        known: true,
-        gates: names.into_iter().collect(),
-        observer,
-        fingerprint: get_stop_receipt_digest(&hashes_json),
-        coverage: "discovered-managed".to_owned(),
-    })
-}
-
-// Match the single-binary command emitted by the installer, not an arbitrary
-// command that happens to mention a managed hook name in its arguments.
-fn native_receipt_hook(command: &str) -> Option<String> {
-    let tokens = tokenize_command(command);
-    let [binary, subcommand, hook, client_flag, client, rest @ ..] = tokens.as_slice() else {
-        return None;
-    };
-    let optional_profile = rest.is_empty()
-        || matches!(rest, [flag, profile] if flag == "--profile" && !profile.trim().is_empty());
-    (matches!(
-        program_name(binary).as_str(),
-        "numera hook maker" | "numera-hook-maker"
-    ) && subcommand == "hook"
-        && client_flag == "--client"
-        && client.parse::<ClientId>().is_ok()
-        && optional_profile)
-        .then(|| hook.clone())
-}
-
-fn collect_handler_gate(
-    handler: &Value,
-    is_codex: bool,
-    script_re: &Regex,
-    observer: &mut bool,
-    commands: &mut BTreeMap<String, String>,
-    names: &mut BTreeSet<String>,
-) -> bool {
-    if !handler.is_object() {
-        return false;
-    }
-    if ps_field_str(Some(handler), "type") != "command" {
-        return true;
-    }
-    let command_val = if is_codex && handler.get("commandWindows").is_some() {
-        handler.get("commandWindows")
-    } else {
-        field(Some(handler), "command")
-    };
-    let Some(command) = command_val.and_then(Value::as_str) else {
-        return false;
-    };
-    let mut parts = vec![command.to_owned()];
-    if let Some(args_val) = handler.get("args") {
-        let Some(args_arr) = args_val.as_array() else {
-            return false;
-        };
-        for arg in args_arr {
-            let Some(arg_str) = arg.as_str() else {
-                return false;
-            };
-            parts.push(arg_str.to_owned());
-        }
-    }
-    let combined = parts.join(" ");
-    let hits: Vec<_> = script_re.captures_iter(&combined).collect();
-    let native_name = if hits.is_empty() {
-        native_receipt_hook(&combined)
-    } else {
-        None
-    };
-    let name = match (hits.as_slice(), native_name.as_deref()) {
-        ([], Some(name)) => name,
-        ([], None) => return true,
-        ([hit], _) if hit[1] == hit[2] => &hit[1],
-        _ => return false,
-    };
-    if name == "Session-Summary-Check" {
-        *observer = true;
-        return true;
-    }
-    if !RECEIPT_GATE_NAMES.contains(&name) {
-        return true;
-    }
-    if field(Some(handler), "if").is_some()
-        || field(Some(handler), "async") == Some(&Value::Bool(true))
-    {
-        return false;
-    }
-    let Ok(signature) = serde_json::to_string(&parts) else {
-        return false;
-    };
-    if commands
-        .get(name)
-        .is_some_and(|existing| existing != &signature)
-    {
-        return false;
-    }
-    commands.insert(name.to_owned(), signature);
-    names.insert(name.to_owned());
-    true
-}
-
-/// Checks whether the Stop observer (`Session-Summary-Check`) is registered (`Test-StopObserverRegistered`).
-pub fn test_stop_observer_registered(hook_input: &Value) -> bool {
-    let cfg = get_required_stop_gates(hook_input);
-    cfg.known && cfg.observer
-}
+#[path = "receipts_discovery.rs"]
+mod receipts_discovery;
+pub use receipts_discovery::{
+    get_required_stop_gates, test_stop_observer_registered, test_stop_receipt_matcher,
+};
 
 #[path = "receipts_prune.rs"]
 mod receipts_prune;
@@ -655,7 +433,7 @@ pub fn complete_stop_gate_receipt(receipt: Option<&StartedGateReceipt>, verdict_
 pub fn wait_stop_gate_receipts(
     hook_input: &Value,
     gates: &[String],
-    since: DateTime<Utc>,
+    since: Utc,
     timeout_ms: u64,
     registration_fingerprint: &str,
 ) -> BTreeMap<String, String> {
@@ -668,9 +446,17 @@ pub fn wait_stop_gate_receipts(
     } else {
         initial.fingerprint.clone()
     };
+    let scope = get_stop_receipt_scope_with_configuration(hook_input, &initial);
     let paths: Vec<(String, String)> = gates
         .iter()
-        .map(|gate| (gate.clone(), get_stop_gate_receipt_path(hook_input, gate)))
+        .map(|gate| {
+            (
+                gate.clone(),
+                scope
+                    .as_ref()
+                    .map_or_else(String::new, |scope| receipt_scope_path(scope, gate)),
+            )
+        })
         .collect();
 
     loop {

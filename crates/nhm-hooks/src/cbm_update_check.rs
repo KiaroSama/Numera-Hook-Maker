@@ -4,14 +4,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use nhm_core::cbm_transcript::{get_cbm_cache_dir, get_cbm_project_db_path, test_cbm_installed};
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_latest_work_time_utc;
-use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use nhm_protocol::evidence::{
     TranscriptEventKind, get_structural_refresh_finding, get_transcript_tool_evidence,
-    test_new_gate_fingerprint,
 };
 
 use crate::common::{
@@ -106,7 +104,21 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 r"(?im)^[ \t-]*CBM UPDATE CHECK",
             )
         {
-            if !test_new_gate_fingerprint("CbmUpdateCheck", cwd, &finding.fingerprint) {
+            let client_label = nhm_protocol::client::client_label(
+                client.or_else(nhm_protocol::client::get_hook_client_id),
+            );
+            let gate_marker = hookmaker_state_dir().map(|dir| {
+                (
+                    dir.join(format!(
+                        "CbmUpdateCheck-gate-{client_label}-{}.txt",
+                        nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd)
+                    )),
+                    finding.fingerprint.clone(),
+                )
+            });
+            if gate_marker.as_ref().is_some_and(|(path, fp)| {
+                fs::read_to_string(path).is_ok_and(|seen| seen.trim() == fp)
+            }) {
                 return finish(silent_output(event_name, client));
             }
             let root_json = serde_json::to_string(cwd).unwrap_or_else(|_| "\"\"".to_owned());
@@ -114,18 +126,21 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 "CBM UPDATE CHECK: request \"{}\" edited {} project files; no index_repository after the last edit.\nRun index_repository(repo_path={root_json}, mode=\"moderate\", persistence=true) now, or end the reply with `CBM: not refreshed - <reason>`.",
                 finding.first_prompt, finding.edit_count
             );
-            return finish(stop_block_output(
-                input,
-                StopTarget {
-                    hook_name: HOOK_NAME,
-                    event_name,
-                    finding_fingerprint: &finding.fingerprint,
-                    condition: "required-workflow",
-                },
-                block_msg,
-                &config,
-                client,
-            ));
+            return finish(
+                stop_block_output(
+                    input,
+                    StopTarget {
+                        hook_name: HOOK_NAME,
+                        event_name,
+                        finding_fingerprint: &finding.fingerprint,
+                        condition: "required-workflow",
+                    },
+                    block_msg,
+                    &config,
+                    client,
+                )
+                .with_delivery_marker(gate_marker),
+            );
         }
     }
 
@@ -136,17 +151,20 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let stale_minutes = int_setting(&config, "STALE_MINUTES", 10, 1, 1440);
     let cooldown_minutes = int_setting(&config, "COOLDOWN_MINUTES", 60, 0, 10080);
 
-    let project_key = short_hash(&cwd.to_ascii_lowercase());
+    let project_key = nhm_protocol::stop_ledger::get_ascii_folded_local_project_key(cwd);
     let state_dir = hookmaker_state_dir();
+    let client_label = nhm_protocol::client::client_label(
+        client.or_else(nhm_protocol::client::get_hook_client_id),
+    );
     let cooldown_path = state_dir
         .as_ref()
-        .map(|d| d.join(format!("CbmUpdateCheck-{project_key}.txt")));
+        .map(|d| d.join(format!("CbmUpdateCheck-{client_label}-{project_key}.txt")));
     let now_utc = Utc::now();
     if cooldown_minutes > 0
         && let Some(ref cp) = cooldown_path
         && let Ok(txt) = fs::read_to_string(cp)
-        && let Ok(dt) = DateTime::parse_from_rfc3339(txt.trim())
-        && (now_utc - dt.with_timezone(&Utc)).num_minutes() < cooldown_minutes
+        && let Ok(dt) = Utc::parse_from_rfc3339(txt.trim())
+        && (now_utc - dt).as_mins() < cooldown_minutes
     {
         return finish(silent_output(event_name, client));
     }
@@ -157,16 +175,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let Ok(db_mtime) = db_meta.modified() else {
         return finish(silent_output(event_name, client));
     };
-    let db_utc: DateTime<Utc> = db_mtime.into();
-    if (work_utc - db_utc).num_minutes() <= stale_minutes {
+    let db_utc: Utc = db_mtime.into();
+    if (work_utc - db_utc).as_mins() <= stale_minutes {
         return finish(silent_output(event_name, client));
-    }
-
-    if let Some(ref dir) = state_dir
-        && let Some(ref cp) = cooldown_path
-    {
-        let _ = fs::create_dir_all(dir);
-        let _ = fs::write(cp, now_utc.to_rfc3339());
     }
 
     let root_json = serde_json::to_string(cwd).unwrap_or_else(|_| "\"\"".to_owned());
@@ -175,11 +186,15 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         db_utc.format("%Y-%m-%d %H:%M:%S"),
         work_utc.format("%Y-%m-%d %H:%M:%S"),
     );
-    finish(message_output(
-        event_name,
-        HookResultKind::Context,
-        HOOK_NAME,
-        msg,
-        client,
-    ))
+    finish(
+        message_output(
+            event_name,
+            HookResultKind::Context,
+            HOOK_NAME,
+            msg.clone(),
+            client,
+        )
+        .with_delivery_fingerprint(msg)
+        .with_delivery_marker(cooldown_path.map(|path| (path, now_utc.to_rfc3339()))),
+    )
 }

@@ -444,7 +444,7 @@ pub fn get_operation_mcp_reminder(
     let claim_path = state_dir.join(format!(
         "McpUsageCheck-operation-{}-{}.claims.json",
         active_client,
-        short_hash(&project_root.to_lowercase())
+        crate::stop_ledger::get_local_project_key(project_root)
     ));
     let fp = short_hash(&format!("{text}|{note}"));
     match invoke_delivery_claim(&claim_path, &identity, &fp, -1, false) {

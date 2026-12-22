@@ -3,6 +3,8 @@
 pub mod audit;
 pub mod ci_evidence;
 pub mod cli;
+mod coverage;
+use coverage::get_coverage_threshold_advisory;
 pub mod evidence;
 pub mod ledger;
 pub mod ledger_notes;
@@ -12,11 +14,11 @@ pub mod tail;
 
 pub use cli::{apply_disposition_cli, audit_evidence_cli, resolve_incident_cli};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_repository_state_evidence;
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::read_json_file;
@@ -24,12 +26,12 @@ use nhm_core::paths::normalize_path;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput};
 use serde_json::Value;
 
-use crate::common::{GateReceiptGuard, hookmaker_state_dir, read_hook_env_for, silent_output};
+use crate::common::{GateReceiptGuard, read_hook_env_for, silent_output};
 
 use audit::{expire_markers_and_retain, initialize_deep_debug_activation};
 use ci_evidence::resolve_failed_run_verdict;
 use evidence::{
-    RunEntry, StateEntry, get_completion_state_entries, get_incident_reason_from_doc,
+    RunEntry, StateEntry, get_completion_state_entries_for_project, get_incident_reason_from_doc,
     get_latest_clean_result_entries, get_observed_fingerprint, get_observed_result_assignment,
     get_result_incident_key, get_result_recorded_time, non_empty_leaks, val_str,
 };
@@ -105,10 +107,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         &mut warnings,
     );
 
-    let Some(state_dir) = hookmaker_state_dir() else {
-        return receipt.finish(silent_output(event_name, client));
-    };
-    let project_key = short_hash(&normalize_path(cwd).to_lowercase());
+    let state_dir = nhm_core::guarded_identity::state_dir(dirs::data_local_dir);
+    let project_key = nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(cwd));
     let cleanup_path = state_dir.join(format!("TestTempCleanup-result-{project_key}.json"));
     let dd_marker_path =
         state_dir.join(format!("TestCompletionCheck-deepdebug-{project_key}.json"));
@@ -126,17 +126,28 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let mut ledger = CompletionLedger::load(&state_dir, cwd, &project_key, active_marker_max_hours);
 
     let mut malformed_evidence: Vec<String> = Vec::new();
-    let mut result_entries =
-        get_completion_state_entries(&state_dir, &project_key, "result", &mut malformed_evidence);
+    let mut result_entries = get_completion_state_entries_for_project(
+        &state_dir,
+        &project_key,
+        "result",
+        Some(cwd),
+        &mut malformed_evidence,
+    );
     let historical_results = result_entries.clone();
-    let mut observed_entries = get_completion_state_entries(
+    let mut observed_entries = get_completion_state_entries_for_project(
         &state_dir,
         &project_key,
         "observed",
+        Some(cwd),
         &mut malformed_evidence,
     );
-    let active_entries =
-        get_completion_state_entries(&state_dir, &project_key, "active", &mut malformed_evidence);
+    let active_entries = get_completion_state_entries_for_project(
+        &state_dir,
+        &project_key,
+        "active",
+        Some(cwd),
+        &mut malformed_evidence,
+    );
 
     if !ledger.historical_dispositions.is_empty()
         && (repo_state.state != "available"
@@ -216,13 +227,14 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         );
     }
 
-    let (active_pid, abandoned_runs, expired_now) = expire_markers_and_retain(
+    let (active_pid, abandoned_runs, expired_now, unknown_markers) = expire_markers_and_retain(
         &active_entries,
         &result_entries,
         active_marker_max_hours,
         preserve_originals,
         &mut ledger,
     );
+    malformed_evidence.extend(unknown_markers);
     if !expired_now.is_empty() {
         let _ = ledger.save_with_lock(false, |_| Ok(()));
     }
@@ -239,11 +251,6 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .cloned()
         .collect();
     let observed_current = !current_observed.is_empty();
-    let observed_cmd_fps: HashSet<String> = current_observed
-        .iter()
-        .map(|o| val_str(&o.doc, "commandFingerprint").to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
 
     let pairable = if repo_state.state == "unavailable" {
         &[][..]
@@ -299,17 +306,13 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             rfp == *state_fp || legacy_neg
         } else {
             get_result_recorded_time(&re.doc, &re.path)
-                .is_some_and(|t| (Utc::now() - t).num_hours() <= 24)
+                .is_some_and(|t| (Utc::now() - t).as_hours() <= 24)
                 || legacy_neg
         };
         if !is_current {
             continue;
         }
-        let rcmd = val_str(&re.doc, "commandFingerprint").to_ascii_lowercase();
-        if !rcmd.is_empty()
-            && observed_cmd_fps.contains(&rcmd)
-            && !(legacy_neg || (repo_state.state == "unavailable" && neg))
-        {
+        if main_assign.assigned_paths.contains(&re.path) {
             continue;
         }
         runs.push(RunEntry {
@@ -363,16 +366,21 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let result_doc = result_entry.as_ref().map(|e| &e.doc);
     let result_path = result_entry.as_ref().map(|e| e.path.as_str()).unwrap_or("");
     let result_time = result_doc.and_then(|d| get_result_recorded_time(d, result_path));
-    let result_is_current =
-        result_time.is_some_and(|t| (Utc::now() - t).num_minutes() < evidence_minutes);
-    let result_is_current_evidence = result_run_matches && result_is_current;
+    let result_is_current = result_time
+        .is_some_and(|t| t <= Utc::now() && (Utc::now() - t).as_mins() < evidence_minutes);
     let overall = result_doc
         .map(|d| val_str(d, "overall").to_ascii_lowercase())
         .unwrap_or_default();
+    let result_is_current_evidence = result_run_matches
+        && result_is_current
+        && (overall != "ok" || result_doc.is_some_and(evidence::clean_result));
     let terminate_reason = result_doc
         .map(|d| val_str(d, "terminateReason"))
         .unwrap_or_default();
     let leaked = result_doc.map(non_empty_leaks).unwrap_or_default();
+    let owned_leaks = result_doc
+        .map(evidence::verified_live_leaks)
+        .unwrap_or_default();
     let elapsed_secs = result_doc
         .and_then(|d| d.get("elapsedSeconds").and_then(Value::as_f64))
         .unwrap_or(0.0);
@@ -424,7 +432,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     config_warnings: &warnings,
                     ledger_write_failed: &ledger.write_failed,
                 },
-                &leaked,
+                &owned_leaks,
                 &[
                     "::deep-debug: no current guarded run/result.".to_owned(),
                     "Run \"Numera Hook Maker\" run-tests-guarded; bounded argv, fresh scope proof."
@@ -443,14 +451,16 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         ));
     }
 
-    let cleanup_installed = [
-        Path::new(cwd).join(".claude/hooks/Hook-Maker/Test-Temp-Cleanup"),
-        Path::new(cwd).join(".claude/hooks/Numera Hook Maker/Test-Temp-Cleanup"),
-        Path::new(cwd).join(".codex/hooks/Hook-Maker/Test-Temp-Cleanup"),
-        Path::new(cwd).join(".codex/hooks/Numera Hook Maker/Test-Temp-Cleanup"),
-    ]
-    .iter()
-    .any(|p| p.is_dir());
+    let registered = nhm_protocol::receipts::get_required_stop_gates(&input.to_value());
+    let cleanup_installed = registered.known
+        && registered
+            .gates
+            .iter()
+            .any(|gate| gate == "Test-Temp-Cleanup")
+        && (event_name == "Stop"
+            || read_hook_env_for("Test-Temp-Cleanup")
+                .get("ENABLE_SUBAGENT_STOP")
+                .is_some_and(|value| value == "true"));
     if cleanup_installed && coordination_wait_secs > 0 {
         let deadline = Instant::now() + StdDuration::from_secs(coordination_wait_secs as u64);
         let mut current = false;
@@ -494,7 +504,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 config_warnings: &warnings,
                 ledger_write_failed: &ledger.write_failed,
             },
-            &leaked,
+            &owned_leaks,
             &[
                 format!("STILL ACTIVE owner {active_pid}; UNKNOWN."),
                 "Wait until ALL checks finish. Keep an authorized local run owned and wait silently; no mid-run edits/piecemeal fixes, then batch-fix all failures once. Hosted CI uses a separate jq/gh --jq waiter. No pre-exit result.".to_owned(),
@@ -527,7 +537,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         return receipt.finish(write_finding(
             &env,
             FindingMeta { blocking: true, completed_failure: false, active_pid, config_warnings: &warnings, ledger_write_failed: &ledger.write_failed },
-            &leaked,
+            &owned_leaks,
             &[
                 format!("OWNERLESS/DIED. {multi}{detail}; no result for {what}."),
                 "UNKNOWN AND UNRECOVERABLE; later run!=original pass.".to_owned(),
@@ -554,11 +564,13 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         if !last_progress.is_empty() {
             lines.push(format!("Last progress: {last_progress}"));
         }
-        if !leaked.is_empty() {
+        if !owned_leaks.is_empty() {
             lines.push(format!(
                 "Verify/reap PIDs {} (Get-Process -Id <id>); rerun overall=ok, leakedProcessIds=[].",
-                leaked.join(", ")
+                owned_leaks.join(", ")
             ));
+        } else if !leaked.is_empty() {
+            lines.push("Historical leaked-process ownership is unverified; inspect the pinned receipt before recovery.".to_owned());
         } else {
             let tr = if terminate_reason.is_empty() {
                 "termination"
@@ -577,7 +589,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             "Tag `Test incident: {incident_key}`; untagged != clear."
         ));
         lines.push(format!(
-            "\"Numera Hook Maker\" hook Test-Completion-Check --resolve-incident {incident_key} --recovery-run-id \"<id>\" --project-root \"{cwd}\" --reason \"<>=80B verified repair>\". Prove note+cleanup."
+            "{}. Prove note+cleanup.",
+            ci_evidence::incident_command(&incident_key, cwd)
         ));
         lines.push("Proof: one project guarded run only, not broader test success.".to_owned());
         return receipt.finish(write_finding(
@@ -589,7 +602,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 config_warnings: &warnings,
                 ledger_write_failed: &ledger.write_failed,
             },
-            &leaked,
+            &owned_leaks,
             &lines,
         ));
     }
@@ -622,7 +635,28 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             &mut ledger,
         );
         let _ = ledger.save_with_lock(false, |_| Ok(()));
-        return receipt.finish(write_finding(
+        let mut evidence_paths = vec![result_path.to_owned()];
+        if let Some(observation) = &observed
+            && let Some(entry) = current_observed
+                .iter()
+                .find(|entry| entry.doc == *observation)
+        {
+            evidence_paths.push(entry.path.clone());
+        }
+        let snapshot = ci_evidence::get_failed_receipt_delivery_fingerprint(
+            input,
+            rd,
+            result_path,
+            &evidence_paths,
+        );
+        let mut lines = verdict.lines;
+        if snapshot.is_none() {
+            lines.push(
+                "Completed-failure evidence snapshot unavailable; delivery identity unverified."
+                    .to_owned(),
+            );
+        }
+        let mut output = write_finding(
             &env,
             FindingMeta {
                 blocking: verdict.blocking,
@@ -631,16 +665,20 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 config_warnings: &warnings,
                 ledger_write_failed: &ledger.write_failed,
             },
-            &leaked,
-            &verdict.lines,
-        ));
+            &owned_leaks,
+            &lines,
+        );
+        if let Some(fingerprint) = snapshot {
+            output = output.with_delivery_fingerprint(fingerprint);
+        }
+        return receipt.finish(output);
     }
 
     if let Some(early) = check_unresolved_tail(
         &env,
         &UnresolvedTailCtx {
             active_pid,
-            leaked: &leaked,
+            leaked: &owned_leaks,
             malformed_evidence: &malformed_evidence,
             rep,
             rep_accounted,
@@ -694,83 +732,13 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             overall: &overall,
             result_is_current_evidence,
             active_pid,
-            leaked: &leaked,
+            leaked: &owned_leaks,
             timing_regression_lines: &tail_lines,
             dd_gate_path: &dd_gate_path,
         },
         &mut ledger,
         &mut warnings,
     ))
-}
-
-/// Returns a concise non-blocking `CI coverage: >85%` advisory when coverage
-/// evidence or a workflow threshold is explicitly missing/skipped or `< 85%`.
-pub(crate) fn get_coverage_threshold_advisory(
-    result_doc: Option<&Value>,
-    cwd: &str,
-) -> Option<String> {
-    if let Some(doc) = result_doc {
-        for key in ["coverage", "coveragePercent", "coveragePct", "lineCoverage"] {
-            if let Some(v) = doc.get(key) {
-                if v.is_null() {
-                    return Some(format!(
-                        "CI coverage: >85% required on code repos ({key} missing in test result)."
-                    ));
-                }
-                if let Some(pct) = v.as_f64()
-                    && pct < 85.0
-                {
-                    return Some(format!(
-                        "CI coverage: {pct:.1}% < 85% ({key}); raise real test coverage above 85%."
-                    ));
-                }
-            }
-        }
-        if let Some(status) = doc.get("coverageStatus").and_then(Value::as_str)
-            && matches!(
-                status.trim().to_ascii_lowercase().as_str(),
-                "missing" | "skipped" | "unavailable"
-            )
-        {
-            return Some(format!(
-                "CI coverage: >85% required on code repos (coverageStatus={status})."
-            ));
-        }
-    }
-    let wf_dir = Path::new(cwd).join(".github").join("workflows");
-    let re = regex::Regex::new(
-        r"(?i)(?:--fail-under(?:-lines)?|--cov-fail-under|fail-under|cov-threshold|coverage[_-]threshold)\s*[=:]\s*(\d{1,3}(?:\.\d+)?)",
-    )
-    .ok()?;
-    for entry in std::fs::read_dir(&wf_dir).ok()?.flatten().take(20) {
-        let p = entry.path();
-        if !p.is_file()
-            || !p
-                .extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| x.eq_ignore_ascii_case("yml") || x.eq_ignore_ascii_case("yaml"))
-            || std::fs::metadata(&p).ok().is_none_or(|m| m.len() > 65_536)
-        {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&p) else {
-            continue;
-        };
-        if let Some(pct) = re
-            .captures_iter(&text)
-            .filter_map(|c| c.get(1).and_then(|m| m.as_str().parse::<f64>().ok()))
-            .find(|&n| n < 85.0)
-        {
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default();
-            return Some(format!(
-                "CI coverage: {name} threshold {pct}% < 85% (raise to >85%)."
-            ));
-        }
-    }
-    None
 }
 
 #[cfg(test)]

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chrono::Utc;
 use nhm_core::budget::HookDeadline;
+use nhm_core::clock::Utc;
 use nhm_core::paths::test_is_marker_pruned_directory;
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
@@ -58,13 +58,7 @@ pub(super) struct Utf8Config {
 }
 
 pub(super) fn hookmaker_state_dir() -> Option<PathBuf> {
-    std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::data_local_dir)
-        .map(|b| b.join("HookMaker").join("state"))
+    nhm_core::paths::hookmaker_state_dir(dirs::data_local_dir)
 }
 
 pub(super) fn load_config() -> (Utf8Config, Instant) {
@@ -347,10 +341,12 @@ pub(super) fn save_state(state_path: &Path, baseline: Option<&BaselineDoc>, fing
         "lastBlockFingerprint": fingerprint,
         "updatedUtc": Utc::now().to_rfc3339(),
     });
-    if let Some(parent) = state_path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if nhm_core::paths::check_state_file(state_path).is_ok() {
+        let _ = nhm_core::json_io::write_json_file_atomic(
+            doc,
+            state_path.to_string_lossy().into_owned(),
+        );
     }
-    let _ = fs::write(state_path, doc.to_string().as_bytes());
 }
 
 /// Evaluates `Utf8-Encoding-Check` in `-GitPrePush` mode, returning `(stderr_msg, exit_code)`.

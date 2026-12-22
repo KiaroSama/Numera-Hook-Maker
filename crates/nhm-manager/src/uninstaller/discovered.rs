@@ -9,8 +9,7 @@ use crate::installer::settings::{
 };
 use crate::registry::discovered::validate_discovered_record;
 use crate::registry::storage::{
-    enter_install_lifecycle, record_path, save_install_registry_unlocked,
-    with_install_registry_lock,
+    enter_install_lifecycle, save_install_registry_unlocked, with_install_registry_lock,
 };
 use crate::status::scan::{handler_fingerprint, resolve_hooks_dir};
 use nhm_core::hash::sha256_hex;
@@ -135,6 +134,8 @@ pub fn uninstall_discovered_with_preview(
                 .transpose()?;
             let mut doc = read_or_create_settings_object(settings_path)?;
             let mut pending = client_ev.handler_fingerprints.clone();
+            let expected = pending.clone();
+            let mut excess = false;
             if pending.is_empty() {
                 if !client_ev.parsed_targets.is_empty() {
                     return Err("Registration needs a fresh scan.".into());
@@ -164,6 +165,7 @@ pub fn uninstall_discovered_with_preview(
                                 pending.swap_remove(i);
                                 false
                             } else {
+                                excess |= expected.contains(&fingerprint);
                                 true
                             }
                         });
@@ -172,7 +174,7 @@ pub fn uninstall_discovered_with_preview(
                     before == 0 || !groups.is_empty()
                 });
             }
-            if !pending.is_empty() {
+            if !pending.is_empty() || excess {
                 return Err("Registration changed since discovery. Scan again.".into());
             }
             if let Some(lock) = lock {
@@ -195,8 +197,8 @@ pub fn uninstall_discovered_with_preview(
     if record.scope == "project" && !record.target_project_root.is_empty() {
         let proj = Path::new(&record.target_project_root);
         if !project_has_active_claude_hooks(proj) {
-            let _ = remove_antigravity_bridge_if_unused(proj);
-            let _ = remove_opencode_bridge_if_unused(proj);
+            remove_antigravity_bridge_if_unused(proj)?;
+            remove_opencode_bridge_if_unused(proj)?;
         }
     }
 
@@ -210,8 +212,7 @@ pub fn uninstall_discovered_with_preview(
         {
             return Err("Discovered record changed.".into());
         }
-        let p = record_path(tool_root, record_id)?;
-        if p.is_file() {
+        if let Some(p) = crate::registry::storage::find_record_file(tool_root, record_id)? {
             return fs::remove_file(p).map_err(|e| e.to_string());
         }
 

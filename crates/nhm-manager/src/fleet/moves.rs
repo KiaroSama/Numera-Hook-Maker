@@ -4,7 +4,7 @@ use crate::path_canonical::{
     is_path_alias_of, path_has_reparse_component, resolve_real_directory_path,
 };
 use crate::registry::validate::{get_canonical_client_settings_path, validate_managed_record};
-use crate::relocate::invoke_project_relocation;
+use crate::relocate::relocate_under_lifecycle;
 use crate::relocate_guess::collect_folder_record_ids;
 use std::time::{Duration, Instant};
 use walkdir::WalkDir;
@@ -131,7 +131,9 @@ pub(super) fn relocate(
                 .or_default()
                 .push(rec.clone());
         } else {
-            occupied.insert(rec.target_project_root.to_lowercase());
+            occupied.insert(crate::path_canonical::canonical_path_key(
+                &rec.target_project_root,
+            ));
         }
     }
     let started = Instant::now();
@@ -150,7 +152,7 @@ pub(super) fn relocate(
             };
             new.to_string_lossy().into_owned()
         };
-        if (!alias && occupied.contains(&new.to_lowercase()))
+        if (!alias && occupied.contains(&crate::path_canonical::canonical_path_key(&new)))
             || !(checks::matches_project(&old, &opts.only_project)
                 || checks::matches_project(&new, &opts.only_project))
         {
@@ -164,13 +166,17 @@ pub(super) fn relocate(
                 by_config.entry(cfg).or_default().push(record);
             }
             for (cfg, bindings) in by_config {
-                let outcome = invoke_project_relocation(&old, &new, &bindings, tool, &cfg, alias);
-                if !outcome.failures.is_empty() {
-                    return Err(outcome.failures.join(", "));
+                let outcome = relocate_under_lifecycle(&old, &new, &bindings, tool, &cfg, alias);
+                if !outcome.succeeded() {
+                    return Err(if outcome.failures.is_empty() {
+                        "Incomplete project relocation".into()
+                    } else {
+                        outcome.failures.join(", ")
+                    });
                 }
             }
         }
-        occupied.insert(new.to_lowercase());
+        occupied.insert(crate::path_canonical::canonical_path_key(&new));
         moves.push((old, new));
     }
     Ok(moves)

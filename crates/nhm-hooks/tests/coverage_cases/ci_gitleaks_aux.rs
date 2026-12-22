@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -120,8 +120,8 @@ fn literal_job_steps_and_tiny_workflow_parser_validate_strict_contracts() {
 fn auxiliary_skipped_checks_accepts_valid_codeql_suite_and_rejects_tampering() {
     let dir = TempDir::new().unwrap();
     let now = Utc::now();
-    let done = (now - Duration::seconds(20)).to_rfc3339();
-    let step_done = (now - Duration::seconds(30)).to_rfc3339();
+    let done = (now - Duration::from_secs(20)).to_rfc3339();
+    let step_done = (now - Duration::from_secs(30)).to_rfc3339();
     let url_cfg = format!("https://api.github.com/repos/{REPO}/check-runs/401");
     let url_ana = format!("https://api.github.com/repos/{REPO}/check-runs/402");
     let run = json!({

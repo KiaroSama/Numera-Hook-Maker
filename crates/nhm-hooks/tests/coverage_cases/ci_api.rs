@@ -1,15 +1,16 @@
 use std::collections::HashMap;
 use std::fs;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::{
-    CiRuntimeCtx, CiSettings, DEFAULT_GH_BUDGET_SECONDS, dotnet_to_lower_invariant, is_pos_int,
-    is_sha_hex, is_valid_ci_batch_endpoint, json_id_or_str, json_str, match_github_url_slug,
-    parse_utc_time, read_ci_workload_collection, repo_identity_hash, run_command_bounded,
-    run_command_raw, run_command_raw_text, test_ci_billing_blocked,
+    CiRuntimeCtx, CiSettings, DEFAULT_GH_BUDGET_SECONDS, capture_command,
+    dotnet_to_lower_invariant, is_pos_int, is_sha_hex, is_valid_ci_batch_endpoint, json_id_or_str,
+    json_str, match_github_url_slug, parse_utc_time, read_ci_workload_collection,
+    repo_identity_hash, run_command_bounded, run_command_raw, run_command_raw_text,
+    test_ci_billing_blocked,
 };
 use nhm_protocol::client::HookInput;
 
@@ -250,4 +251,75 @@ fn scalar_and_identity_helpers_preserve_exact_semantics() {
     assert!(!is_sha_hex("A".repeat(40).as_str()));
     assert!(!is_sha_hex("short"));
     assert_eq!(repo_identity_hash("abc").len(), 64);
+}
+
+#[test]
+fn regression_ci165_pipe_drain() {
+    fn fixture(text: &str) -> std::process::Command {
+        let mut cmd = std::process::Command::new(if cfg!(windows) { "pwsh" } else { "sh" });
+        if cfg!(windows) {
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", text]);
+        } else {
+            cmd.args(["-c", text]);
+        }
+        cmd
+    }
+    let script = if cfg!(windows) {
+        "[Console]::Out.Write('x' * 262144); [Console]::Error.Write('y' * 262144)"
+    } else {
+        r#"head -c 262144 /dev/zero | tr '\000' x; head -c 262144 /dev/zero | tr '\000' y >&2"#
+    };
+    let (ok, code, out) = capture_command(&mut fixture(script), 10, 1_048_576);
+    assert!(ok, "capture code={code}");
+    assert_eq!(out.len(), 262144);
+    let (ok, code, text) = capture_command(&mut fixture(script), 10, 32);
+    assert!(!ok);
+    assert_eq!(code, 125);
+    assert!(text.is_empty());
+    let stalled = if cfg!(windows) {
+        "Start-Sleep -Seconds 30"
+    } else {
+        "sleep 30"
+    };
+    let before = std::time::Instant::now();
+    let (ok, code, _) = capture_command(&mut fixture(stalled), 1, 65536);
+    assert!(!ok);
+    assert_eq!(code, 124);
+    assert!(before.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn regression_ci165_billing_proof() {
+    let mut ctx = make_ctx("unused");
+    let endpoint = format!("repos/{REPO}/commits/{SHA}/check-runs?per_page=100&page=1");
+    let failed = json!({"total_count":2,"check_runs":[{"id":10,"conclusion":"failure"},{"id":20,"conclusion":"failure"}]});
+    ctx.api_cache.insert(endpoint.clone(), failed.clone());
+    let first = format!("repos/{REPO}/check-runs/10/annotations?per_page=100&page=1");
+    let second = format!("repos/{REPO}/check-runs/20/annotations?per_page=100&page=1");
+    let billing = json!([{"annotation_level":"failure","message":"spending limit exceeded"}]);
+    ctx.api_cache.insert(first.clone(), billing.clone());
+    ctx.api_cache.insert(second.clone(), json!([]));
+    assert!(!test_ci_billing_blocked(&mut ctx, REPO, SHA));
+    ctx.api_cache.insert(second.clone(),json!([{"annotation_level":"failure","message":"payments have failed"},{"annotation_level":"failure","message":"compile error"}]));
+    assert!(!test_ci_billing_blocked(&mut ctx, REPO, SHA));
+    ctx.api_cache.insert(second, billing);
+    assert!(test_ci_billing_blocked(&mut ctx, REPO, SHA));
+    ctx.api_cache.insert(endpoint,json!({"total_count":2,"check_runs":[{"id":10,"conclusion":"failure"},{"id":10,"conclusion":"failure"}]}));
+    assert!(!test_ci_billing_blocked(&mut ctx, REPO, SHA));
+}
+
+#[test]
+fn regression_ci165_api_budget() {
+    let mut ctx = make_ctx("unused");
+    let endpoint = format!("repos/{REPO}/commits/{SHA}/check-runs?per_page=100");
+    ctx.api_attempts = 32;
+    let cached = json!({"total_count":0,"check_runs":[]});
+    ctx.api_cache.insert(endpoint.clone(), cached.clone());
+    assert_eq!(ctx.read_gh_api(&endpoint), Some(cached));
+    assert_eq!(ctx.api_attempts, 32);
+    assert!(ctx.read_gh_api(&format!("{endpoint}&page=2")).is_none());
+    assert!(ctx.budget_exhausted);
+    let mut short = CiRuntimeCtx::new(0, "unused", "repo", REPO, &HookInput::default());
+    assert!(short.read_gh_api(&endpoint).is_none());
+    assert_eq!(short.api_attempts, 0);
 }

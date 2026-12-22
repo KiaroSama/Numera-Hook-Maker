@@ -193,3 +193,51 @@ fn merge_discovered_covers_add_update_reject_and_managed_dedup() {
         "m1"
     );
 }
+
+#[test]
+fn regression_discovery_index() {
+    let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = tmp.path().to_str().unwrap();
+    let discovery = base_discovered(root);
+    let make = |id: usize, settings_path: String| {
+        let mut managed = InstallRecord {
+            id: id.to_string(),
+            friendly_name: discovery.friendly_name.clone(),
+            ..InstallRecord::default()
+        };
+        managed.clients.insert(
+            "claude".into(),
+            Some(ClientSubrecord {
+                installed: true,
+                settings_path,
+                runtime_script: discovery.clients[0].parsed_targets[0].clone(),
+                ..Default::default()
+            }),
+        );
+        RegistryRecord::Managed(managed)
+    };
+    for n in [10, 100, 1000] {
+        let mut registry = InstallRegistry::default();
+        for id in 0..n {
+            registry
+                .installs
+                .push(make(id, format!("{root}/peer-{id}.json")));
+        }
+        registry
+            .installs
+            .push(make(n, discovery.clients[0].settings_path.clone()));
+        let index = ManagedEvidenceIndex::new(&registry);
+        for _ in 0..10 {
+            assert_eq!(index.covered(&discovery).unwrap().id, n.to_string());
+            assert_eq!(index.path_keys.borrow().len(), n + 2);
+        }
+        registry
+            .installs
+            .push(make(n + 1, discovery.clients[0].settings_path.clone()));
+        assert!(
+            ManagedEvidenceIndex::new(&registry)
+                .covered(&discovery)
+                .is_none()
+        );
+    }
+}

@@ -3,8 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
-use nhm_core::hash::short_hash;
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::paths::normalize_path;
 use nhm_hooks::test_completion_check;
 use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
@@ -14,6 +13,7 @@ use tempfile::tempdir;
 fn run_isolated(test_name: &str, env_var: &str, root: &Path) {
     let out = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
+        .current_dir(root)
         .env(env_var, root)
         .env("NHM_CLIENT", "claude")
         .env("CLAUDE_PROJECT_DIR", root)
@@ -74,13 +74,13 @@ fn init_repo(dir: &Path) {
 }
 
 fn project_key_for(cwd: &str) -> String {
-    short_hash(&normalize_path(cwd).to_lowercase())
+    nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(cwd))
 }
 
 #[test]
 fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_ok() {
     const CHILD: &str = "NHM_W2_TCC_EXEC_ROOT";
-    if let Some(root) = env::var_os(CHILD) {
+    if let Some(root) = child_root::resolve(CHILD) {
         let root_path = Path::new(&root);
         let state_dir = root_path.join("HookMaker").join("state");
         fs::create_dir_all(&state_dir).unwrap();
@@ -175,7 +175,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
                 "pid": self_pid,
                 "runId": "run-live",
                 "startedUtc": created.to_rfc3339(),
-                "ownerCreationDate": created.to_rfc3339(),
+                "ownerProcessStartUtc": created.to_rfc3339(),
                 "commandFingerprint": "cargo test"
             }),
         );
@@ -193,12 +193,13 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
 
         // Dead owner marker reports OWNERLESS/DIED and records pending note.
         let dead_path = state_dir.join(format!("TestRunGuard-active-{key}-dead.json"));
-        let old = (Utc::now() - Duration::minutes(10)).to_rfc3339();
+        let old = (Utc::now() - Duration::from_mins(10)).to_rfc3339();
         write_json(
             &dead_path,
             &json!({
                 "pid": 99999999,
                 "runId": "run-dead",
+                "ownerProcessStartUtc": old,
                 "startedUtc": old,
                 "commandFingerprint": "cargo test"
             }),
@@ -227,7 +228,8 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
             }),
         );
         let inc_out = test_completion_check::execute(&stop, Some(ClientId::Claude));
-        assert_eq!(inc_out.kind, HookResultKind::Block);
+        // A historical PID alone cannot establish a live leak.
+        assert_eq!(inc_out.kind, HookResultKind::Advisory);
         assert!(
             inc_out.message.contains("4242") || inc_out.message.contains("timeout"),
             "unexpected incident output: {}",
@@ -243,6 +245,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
             &json!({
                 "runId": "ok-1",
                 "overall": "ok",
+                "exitCode":0,"startedUtc":Utc::now().to_rfc3339(),"endedUtc":Utc::now().to_rfc3339(),"terminated":false,
                 "elapsedSeconds": 10.0,
                 "leakedProcessIds": [],
                 "projectFingerprint": key,
@@ -273,6 +276,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
             &json!({
                 "runId": "ok-coord",
                 "overall": "ok",
+                "exitCode":0,"startedUtc":Utc::now().to_rfc3339(),"endedUtc":Utc::now().to_rfc3339(),"terminated":false,
                 "elapsedSeconds": 1.0,
                 "leakedProcessIds": [],
                 "projectFingerprint": key,
@@ -291,7 +295,7 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
                 "version": 1,
                 "projectKey": key,
                 "projectRoot": cwd,
-                "pendingNotes": {},
+                "pendingNotes": [],
                 "resolvedIncidents": [],
                 "expiredMarkers": [],
                 "historicalDispositions": [
@@ -322,3 +326,6 @@ fn test_completion_execute_covers_config_warnings_active_abandoned_incident_and_
         root.path(),
     );
 }
+
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

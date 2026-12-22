@@ -1,10 +1,8 @@
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration as StdDuration, SystemTime};
-use std::{env, fs};
 
-use chrono::{Duration, Utc};
-use nhm_core::hash::short_hash;
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::paths::normalize_path;
 use nhm_core::process_tree::{ProcessSnapshotEntry, get_process_snapshot};
 use nhm_core::tokens::tokenize_command;
@@ -30,16 +28,12 @@ fn write_file(root: &Path, rel: &str, body: impl AsRef<[u8]>) -> PathBuf {
     path
 }
 
+#[path = "../../nhm-core/tests/support/isolated.rs"]
+mod isolated;
+
 fn spawn_isolated(test_name: &str, sentinel: &str, sandbox: &Path, extra_env: &[(&str, &str)]) {
-    let mut cmd = Command::new(env::current_exe().unwrap());
-    cmd.args(["--exact", test_name, "--nocapture"])
-        .env(sentinel, sandbox)
-        .env("HOME", sandbox.join("home"))
-        .env("USERPROFILE", sandbox.join("home"))
-        .env("LOCALAPPDATA", sandbox.join("localdata"))
-        .env("APPDATA", sandbox.join("appdata"))
-        .env("XDG_DATA_HOME", sandbox.join("xdgdata"))
-        .env("HOOKMAKER_STATE_DIR", sandbox.join("hmstate"))
+    let mut cmd = isolated::command(test_name, sentinel, sandbox);
+    cmd.env("HOOKMAKER_STATE_DIR", sandbox.join("hmstate"))
         .env("HOOKMAKER_ROOT", sandbox.join("hmroot"))
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -49,24 +43,15 @@ fn spawn_isolated(test_name: &str, sentinel: &str, sandbox: &Path, extra_env: &[
         .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env_remove("CLAUDE_PROJECT_DIR")
         .env_remove("ALLOW_AGENT_DESKTOP_HEADED");
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "{test_name} failed:\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    isolated::run(cmd, extra_env);
 }
 
 fn project_key(root: &str) -> String {
-    short_hash(&normalize_path(root).to_lowercase())
+    nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(root))
 }
 
 fn state_dir_for(sandbox: &Path) -> PathBuf {
-    sandbox.join("localdata").join("HookMaker").join("state")
+    sandbox.join("hmstate")
 }
 
 fn mk_proj(sandbox: &Path, name: &str) -> (String, String) {
@@ -161,7 +146,7 @@ fn run_pre_consented(
 #[test]
 fn mod_execute_pre_tool_use_normal_and_input_variants() {
     const CHILD: &str = "NHM_W2_TRG_PRE";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let sandbox = Path::new(&sb);
         let (root, _) = mk_proj(sandbox, "proj_plain");
         let empty_ev = execute(&HookInput::default(), None);
@@ -365,7 +350,7 @@ fn mod_execute_pre_tool_use_normal_and_input_variants() {
 #[test]
 fn mod_execute_advisory_config_note_and_env_cwd_fallback() {
     const CHILD: &str = "NHM_W2_TRG_ADV";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let sandbox = Path::new(&sb);
         let (root, _) = mk_proj(sandbox, "proj_adv");
         write_file(
@@ -455,7 +440,7 @@ fn mod_execute_advisory_config_note_and_env_cwd_fallback() {
 #[test]
 fn mod_execute_repo_unavailable_normal_and_advisory() {
     const CHILD: &str = "NHM_W2_TRG_GITUNAV";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let sandbox = Path::new(&sb);
         let (root, _) = mk_proj(sandbox, "proj_unav");
         let deny = run_pre_consented(
@@ -500,7 +485,7 @@ fn mod_execute_repo_unavailable_normal_and_advisory() {
 #[test]
 fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
     const CHILD: &str = "NHM_W2_TRG_POST";
-    if let Some(sb) = env::var_os(CHILD) {
+    if let Some(sb) = child_root::resolve(CHILD) {
         let sandbox = Path::new(&sb);
         let sd = state_dir_for(sandbox);
         fs::create_dir_all(&sd).unwrap();
@@ -521,6 +506,7 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
 
         // Live active owner deferral + dedup.
         let (r3, pk3) = mk_proj(sandbox, "p3");
+        let fp3 = nhm_hooks::test_run_guard::get_state_fingerprint_for(&r3);
         let snap = get_process_snapshot(5).expect("snapshot available");
         let me = snap
             .iter()
@@ -529,7 +515,7 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
         let my_start = me.creation_date.expect("creation_date present");
         let active_doc = json!({
             "ownerPid": me.process_id, "ownerProcessStartUtc": my_start.to_rfc3339(),
-            "runId": "runact1", "projectFingerprint": pk3, "commandFingerprint": cmd_fp,
+            "runId": "runact1", "projectFingerprint": fp3, "commandFingerprint": cmd_fp,
         });
         fs::write(
             get_per_run_state_path(&sd, "active", &pk3, "runact1"),
@@ -537,7 +523,7 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
         )
         .unwrap();
         let obs3 = get_per_run_state_path(&sd, "observed", &pk3, "runact1");
-        write_observed_record(&obs3, &r3, true, "runact1", true, &cmd_fp, &pk3);
+        write_observed_record(&obs3, &r3, true, "runact1", true, &cmd_fp, &fp3);
         let out3 = run_post(&r3, "pytest -q");
         assert!(out3.kind == HookResultKind::Advisory && out3.message.contains("STILL EXECUTING"));
         assert_eq!(run_post(&r3, "pytest -q").kind, HookResultKind::Silent);
@@ -548,7 +534,7 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
         write_observed_record(&obs4, &r4, true, "robs", true, &cmd_fp, &pk4);
         let mismatch = json!({
             "runId": "rother", "commandFingerprint": cmd_fp, "projectFingerprint": pk4,
-            "startedUtc": now.to_rfc3339(), "endedUtc": (now + Duration::seconds(1)).to_rfc3339(),
+            "startedUtc": now.to_rfc3339(), "endedUtc": (now + Duration::from_secs(1)).to_rfc3339(),
             "overall": "passed", "exitCode": 0,
         });
         fs::write(
@@ -562,15 +548,25 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
         let out4 = run_post(&r4, &g4);
         assert!(
             out4.kind == HookResultKind::Advisory
-                && out4.message.contains("differs; outcome UNPROVEN")
+                && out4.message.contains("guarded receipt absent")
         );
 
         // Stale receipt (>60m old) via File::set_modified.
         let (r5, pk5) = mk_proj(sandbox, "p5");
         let res5 = get_per_run_state_path(&sd, "result", &pk5, "rstale");
+        let fp5 = nhm_hooks::test_run_guard::get_state_fingerprint_for(&r5);
+        write_observed_record(
+            &get_per_run_state_path(&sd, "observed", &pk5, "rstale"),
+            &r5,
+            true,
+            "rstale",
+            true,
+            &cmd_fp,
+            &fp5,
+        );
         fs::write(
             &res5,
-            json!({"runId": "rstale", "overall": "passed", "exitCode": 0}).to_string(),
+            json!({"runId": "rstale", "commandFingerprint":cmd_fp,"projectFingerprint":fp5,"overall":"passed","exitCode":0,"startedUtc":(now + Duration::from_secs(1)).to_rfc3339(),"endedUtc":(now + Duration::from_secs(2)).to_rfc3339()}).to_string(),
         )
         .unwrap();
         let old_time = SystemTime::now() - StdDuration::from_secs(75 * 60);
@@ -585,10 +581,21 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
 
         // Terminated with empty fields + leaked array variants + dedup.
         let (r6, pk6) = mk_proj(sandbox, "p6");
+        let fp6 = nhm_hooks::test_run_guard::get_state_fingerprint_for(&r6);
+        write_observed_record(
+            &get_per_run_state_path(&sd, "observed", &pk6, "rterm"),
+            &r6,
+            true,
+            "rterm",
+            true,
+            &cmd_fp,
+            &fp6,
+        );
         let term = json!({
             "runId": "rterm", "overall": "terminated", "elapsedSeconds": 12,
+            "commandFingerprint":cmd_fp,"projectFingerprint":fp6,
             "leakedProcessIds": [null, "", "1234", 5678], "peakMemoryMB": 64.0, "peakTreeSize": 3,
-            "startedUtc": now.to_rfc3339(), "endedUtc": now.to_rfc3339(),
+            "startedUtc": (now + Duration::from_secs(1)).to_rfc3339(), "endedUtc": (now + Duration::from_secs(2)).to_rfc3339(),
         });
         fs::write(
             get_per_run_state_path(&sd, "result", &pk6, "rterm"),
@@ -628,7 +635,9 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
             json!({"runId": "rpass", "overall": "passed", "exitCode": 0}).to_string(),
         )
         .unwrap();
-        assert_eq!(run_post(&r8, "pytest -q").kind, HookResultKind::Silent);
+        let missing = run_post(&r8, "pytest -q");
+        assert_eq!(missing.kind, HookResultKind::Advisory);
+        assert!(missing.message.contains("guarded receipt absent"));
         return;
     }
     let dir = tempdir().unwrap();
@@ -640,160 +649,8 @@ fn post_tool_use_covers_correlation_deferral_stale_and_outcomes() {
     );
 }
 
-#[test]
-fn guards_unit_branches_are_thoroughly_exercised() {
-    let now = Utc::now();
-    let snap = vec![
-        ProcessSnapshotEntry {
-            process_id: 500,
-            parent_process_id: 1,
-            creation_date: Some(now),
-            name: "p".into(),
-            executable_path: String::new(),
-            command_line: String::new(),
-        },
-        ProcessSnapshotEntry {
-            process_id: 501,
-            parent_process_id: 1,
-            creation_date: None,
-            name: "p2".into(),
-            executable_path: String::new(),
-            command_line: String::new(),
-        },
-    ];
-    let ts = now.to_rfc3339();
-    assert!(test_active_marker_owner_live(
-        &json!({"pid": "500", "ownerProcessStartUtc": ts}),
-        &snap
-    ));
-    for dead in [
-        json!({"ownerPid": 0, "ownerProcessStartUtc": ts}),
-        json!({"ownerPid": "bad", "ownerProcessStartUtc": ts}),
-        json!({"ownerPid": 500}),
-        json!({"ownerPid": 999, "ownerProcessStartUtc": ts}),
-        json!({"ownerPid": 501, "ownerProcessStartUtc": ts}),
-        json!({"ownerPid": 500, "ownerProcessStartUtc": (now - Duration::seconds(5)).to_rfc3339()}),
-    ] {
-        assert!(!test_active_marker_owner_live(&dead, &snap), "{dead}");
-    }
-    #[cfg(not(windows))]
-    if let Some(live) = get_process_snapshot(5)
-        && let Some(me) = live.iter().find(|e| e.process_id == std::process::id())
-        && let Some(start) = me.creation_date
-    {
-        let bad_exe = json!({"ownerPid": me.process_id, "ownerProcessStartUtc": start.to_rfc3339(), "ownerExecutablePath": "/definitely/not/me"});
-        assert!(!test_active_marker_owner_live(&bad_exe, &live));
-    }
+#[path = "coverage_cases/guard_branches.rs"]
+mod guard_branches;
 
-    let entries = vec![StateEntry {
-        doc: json!({"ownerPid": 500, "ownerProcessStartUtc": ts, "runId": "R1", "projectFingerprint": "PF", "commandFingerprint": "CF"}),
-        path: "a.json".into(),
-        age_minutes: 0.1,
-        mtime_utc: Some(now),
-    }];
-    assert!(get_deferring_active_run(&entries, "r1", "", "", None, &snap).is_some());
-    assert!(
-        get_deferring_active_run(&entries, "", "", "", Some(&json!({"runId": "R1"})), &snap)
-            .is_some()
-    );
-    assert!(get_deferring_active_run(&entries, "", "cf", "pf", None, &snap).is_some());
-    assert!(get_deferring_active_run(&entries, "", "", "pf", None, &snap).is_none());
-    assert!(get_deferring_active_run(&entries, "r1", "", "", None, &[]).is_none());
-
-    assert_eq!(get_bound_execution_session_id(&json!({})), "");
-    assert_eq!(
-        get_bound_execution_session_id(&json!({"session_id": "s1"})),
-        ""
-    );
-    assert_eq!(
-        get_bound_execution_session_id(
-            &json!({"session_id": "s1", "tool_input": {"session_id": "", "sessionId": "exec-2", "client_session_id": "s1"}})
-        ),
-        "exec-2"
-    );
-    assert_eq!(
-        get_bound_execution_session_id(
-            &json!({"session_id": "s1", "tool_input": {"session_id": 99}})
-        ),
-        "99"
-    );
-
-    assert!(test_token_in("\"--headed\"", &["--headed"]) && !test_token_in("quiet", &["--headed"]));
-    assert!(get_visible_invocation_finding(&[]).is_none());
-    for silent in [
-        "Start-Process pytest -Wait",
-        "Start-Process pytest -NoNewWindow",
-        "Start-Process pytest -WindowStyle Hidden",
-    ] {
-        assert!(
-            get_visible_invocation_finding(&tokenize_command(silent)).is_none(),
-            "{silent}"
-        );
-    }
-    let sp = get_visible_invocation_finding(&tokenize_command(
-        "Start-Process -FilePath pytest -ArgumentList '-q'",
-    ))
-    .unwrap();
-    assert_eq!(sp.inner_tokens.unwrap().len(), 2);
-    for vis in [
-        "node --no-headless test.js",
-        "cmd.exe /k start",
-        "powershell.exe -NoExit",
-    ] {
-        assert!(
-            get_visible_invocation_finding(&tokenize_command(vis)).is_some(),
-            "{vis}"
-        );
-    }
-
-    assert!(
-        test_runner_image_token("other,Runner.Worker.exe") && test_runner_image_token("runner?*")
-    );
-    assert!(!test_runner_image_token("   "));
-    assert!(
-        test_runner_service_wildcard("actions.runner.foo?")
-            && !test_runner_service_wildcard("actions.runner.exact")
-    );
-    assert_eq!(
-        get_runner_segment_program_index(&tokenize_command(
-            "& sudo -u root -x wsl -d Ubuntu --cd /a -- echo"
-        )),
-        11
-    );
-    assert_eq!(
-        get_runner_segment_program_index(&tokenize_command("wsl -d Ubuntu")),
-        0
-    );
-    assert_eq!(get_runner_segment_program_index(&tokenize_command("&")), -1);
-    assert_eq!(get_runner_repository_slug("/opt/--My Repo--///"), "my-repo");
-    assert!(get_runner_stop_replacement("", false).contains(".ci-runner-win\\*"));
-    assert!(get_runner_stop_replacement(r"C:\a[b]*?'c", false).contains("`["));
-
-    for cmd in [
-        "stop-process -Name Runner*",
-        "get-process Runner* | spps",
-        "pkill -f runner.listener",
-        "killall run.sh",
-        "stop-service actions.runner.*",
-        "get-service actions.runner.* | restart-service",
-        "sc stop actions.runner.*",
-        "net stop actions.runner.*",
-        "systemctl kill actions.runner.*",
-    ] {
-        assert!(
-            get_runner_stop_finding(&tokenize_command(cmd), "/opt/demo").is_some_and(|f| f.deny),
-            "{cmd}"
-        );
-    }
-    assert!(
-        get_runner_stop_finding(
-            &tokenize_command("pkill -f /srv/ci/runners/demo/run.sh"),
-            "/opt/demo"
-        )
-        .is_none()
-    );
-    assert!(
-        get_runner_stop_finding(&tokenize_command("wsl --terminate Ubuntu"), "/opt/demo")
-            .is_some_and(|f| !f.deny)
-    );
-}
+#[path = "../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

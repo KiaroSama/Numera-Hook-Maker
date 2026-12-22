@@ -68,7 +68,7 @@ use uuid::Uuid;
 use crate::common::{message_output, read_hook_env_for, silent_output};
 
 use post_tool_use::handle_post_tool_use;
-use state_io::{GuardConfig, guard_state_dir, load_guard_config};
+use state_io::{GuardConfig, guard_state_dir, load_guard_config, write_observed_record_with_state};
 
 pub(crate) const HOOK_NAME: &str = "Test-Run-Guard";
 
@@ -104,7 +104,9 @@ fn deny_output(
     out
 }
 
-fn extract_raw_command_and_tokens(input: &HookInput) -> Option<(RawCommandInput, Vec<String>)> {
+pub(crate) fn extract_raw_command_and_tokens(
+    input: &HookInput,
+) -> Option<(RawCommandInput, Vec<String>)> {
     let tool_input = input.tool_input.as_ref()?;
     let raw_val = field(Some(tool_input), "command").or_else(|| field(Some(tool_input), "cmd"))?;
     match raw_val {
@@ -178,7 +180,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     let cfg = load_guard_config(&raw_env);
 
     let state_dir = guard_state_dir();
-    let project_key = short_hash(&normalize_path(&project_root).to_lowercase());
+    let project_key =
+        nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(&project_root));
     let report_state_path = state_dir.join(format!("TestRunGuard-report-{project_key}.txt"));
     let config_state_path = state_dir.join(format!("TestRunGuard-config-{project_key}.txt"));
 
@@ -355,14 +358,14 @@ fn handle_pre_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
                 .to_string_lossy()
                 .into_owned();
             let cmd_fp = get_command_fingerprint(&cmd.file_path, &cmd.arguments);
-            write_observed_record(
+            write_observed_record_with_state(
                 &observed_path,
                 project_root,
                 false,
                 &run_id,
                 true,
-                &cmd_fp,
-                state_fp,
+                (&cmd_fp, state_fp),
+                &repo_state,
             );
         }
     } else if verdict.kind == CommandVerdictKind::Guarded {
@@ -389,14 +392,14 @@ fn handle_pre_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
             Uuid::new_v4().simple().to_string()
         };
         let observed_path = get_per_run_state_path(state_dir, "observed", project_key, &obs_run_id);
-        write_observed_record(
+        write_observed_record_with_state(
             &observed_path,
             project_root,
             true,
             &obs_run_id,
             run_id_controlled,
-            &identity.command_fingerprint,
-            &identity.project_fingerprint,
+            (&identity.command_fingerprint, &identity.project_fingerprint),
+            &repo_state,
         );
     }
 

@@ -1,6 +1,6 @@
 use std::fs;
 
-use chrono::Utc;
+use nhm_core::clock::Utc;
 use serde_json::json;
 use tempfile::TempDir;
 

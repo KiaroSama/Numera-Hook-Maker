@@ -1,6 +1,6 @@
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -37,7 +37,7 @@ jobs:
 "#;
 
 fn past_rfc3339(secs: i64) -> String {
-    (Utc::now() - Duration::seconds(secs)).to_rfc3339()
+    (Utc::now() - Duration::from_secs(secs)).to_rfc3339()
 }
 
 fn authed_ctx(dir: &TempDir, cwd: &str) -> CiRuntimeCtx {
@@ -75,6 +75,7 @@ fn make_run(id: i64, wf_id: i64, path: &str, event: &str, status: &str, concl: &
     json!({
         "id": id,
         "workflow_id": wf_id,
+        "check_suite_id": id + 1000,
         "run_attempt": 1,
         "head_sha": SHA,
         "head_branch": "main",
@@ -192,7 +193,7 @@ fn run_snapshot_proves_public_literal_workflow_and_checks_visibility() {
     let step_done = past_rfc3339(70);
 
     let wf_lines: Vec<&str> = LITERAL_WF.lines().collect();
-    let setup_ctx = |vis: &str, is_private: bool| {
+    let setup_ctx = |vis: &str, is_private: bool, scan: bool| {
         let mut ctx = authed_ctx(&dir, &cwd);
         cache_git(
             &mut ctx,
@@ -205,7 +206,11 @@ fn run_snapshot_proves_public_literal_workflow_and_checks_visibility() {
                 "--",
                 ".github/workflows",
             ],
-            &[WF_PATH],
+            if scan {
+                &[WF_PATH, GL_PATH]
+            } else {
+                &[WF_PATH]
+            },
         );
         let spec = format!("{SHA}:{WF_PATH}");
         cache_git(&mut ctx, &cwd, &["show", &spec], &wf_lines);
@@ -241,23 +246,53 @@ fn run_snapshot_proves_public_literal_workflow_and_checks_visibility() {
             &repo_ep,
             json!({"full_name": REPO, "private": is_private, "visibility": vis}),
         );
+        if scan {
+            let scan_wf = "name: Gitleaks\non: [push]\njobs:\n  scan:\n    name: Gitleaks secret scan\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Scan\n        run: echo ok\n";
+            let spec = format!("{SHA}:{GL_PATH}");
+            cache_git(
+                &mut ctx,
+                &cwd,
+                &["show", &spec],
+                &scan_wf.lines().collect::<Vec<_>>(),
+            );
+            ctx.api_cache.get_mut(&runs_ep).unwrap()["total_count"] = json!(2);
+            ctx.api_cache.get_mut(&runs_ep).unwrap()["workflow_runs"]
+                .as_array_mut()
+                .unwrap()
+                .push(make_run(102, 20, GL_PATH, "push", "completed", "success"));
+            cache_api(
+                &mut ctx,
+                &format!("repos/{REPO}/actions/runs/102/attempts/1/jobs?per_page=100"),
+                json!({"total_count":1,"jobs":[make_job(502, 102, "Gitleaks secret scan", 702, json!(["ubuntu-24.04"]), json!([make_step(1,"Scan","success",&step_done)]),&done)]}),
+            );
+            ctx.api_cache.get_mut(&checks_ep).unwrap()["total_count"] = json!(2);
+            ctx.api_cache.get_mut(&checks_ep).unwrap()["check_runs"]
+                .as_array_mut()
+                .unwrap()
+                .push(make_check(702, "Gitleaks secret scan", 15368, &done));
+        }
         ctx
     };
+    let mut no_scan = setup_ctx("public", false, false);
+    let missing_scan =
+        get_ci_run_snapshot(&mut no_scan, REPO, SHA, &cwd, "main", "main", &policy).unwrap();
+    assert!(!missing_scan.all_success);
+    assert!(missing_scan.workload_reason.contains("Gitleaks"));
 
-    let mut pub_ctx = setup_ctx("public", false);
+    let mut pub_ctx = setup_ctx("public", false, true);
     let snap = get_ci_run_snapshot(&mut pub_ctx, REPO, SHA, &cwd, "main", "main", &policy).unwrap();
     assert!(snap.all_success);
     assert!(!snap.private_dual_proof);
     assert!(snap.provenance.is_some());
     assert!(snap.checks_complete && snap.commit_checks_safe);
 
-    let mut priv_ctx = setup_ctx("private", true);
+    let mut priv_ctx = setup_ctx("private", true, true);
     let priv_snap =
         get_ci_run_snapshot(&mut priv_ctx, REPO, SHA, &cwd, "main", "main", &policy).unwrap();
     assert!(!priv_snap.all_success);
     assert!(priv_snap.workload_reason.contains("Sengi Linux"));
 
-    let mut unk_ctx = setup_ctx("internal", true);
+    let mut unk_ctx = setup_ctx("internal", true, true);
     let unk_snap =
         get_ci_run_snapshot(&mut unk_ctx, REPO, SHA, &cwd, "main", "main", &policy).unwrap();
     assert!(!unk_snap.all_success);
@@ -309,7 +344,7 @@ fn run_snapshot_classifies_pending_approval_gitleaks_infra_and_billing() {
     cache_api(
         &mut ctx,
         &bill_ep,
-        json!({"total_count": 1, "check_runs": [{"id": 888, "conclusion": "failure"}]}),
+        json!({"total_count": 1, "check_runs": [{"id": 888, "head_sha": SHA, "check_suite":{"id":1013}, "output":{"annotations_count":1}, "conclusion": "failure"}]}),
     );
     cache_api(
         &mut ctx,
@@ -334,19 +369,20 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
     let cwd = dir.path().to_string_lossy().into_owned();
     let policy_path = dir.path().join("_ci-policy.json");
     let tree_line = format!("100644 blob {BLOB}\t{WF_PATH}");
+    let gl_line = format!("100644 blob {BLOB}\t{GL_PATH}");
     let policy = json!({
         "schema": 1,
         "repository": REPO,
         "rationale": "Reviewed workflow with skipped release leg",
-        "sources": [{"path": WF_PATH, "blob": BLOB}],
-        "treeFingerprint": repo_identity_hash(&tree_line),
+        "sources": [{"path": WF_PATH, "blob": BLOB},{"path": GL_PATH, "blob": BLOB}],
+        "treeFingerprint": repo_identity_hash(&format!("{tree_line}\n{gl_line}")),
         "workflows": [{
             "path": WF_PATH, "id": "17", "event": "push", "branch": "main",
             "jobs": [
                 {"name": "Tests", "steps": ["Run tests"]},
                 {"name": "Release", "disposition": "skipped", "rationale": "Non-tag", "steps": []}
             ]
-        }]
+        }, {"path": GL_PATH,"id":"18","event":"push","branch":"main","jobs":[{"name":"Gitleaks secret scan","steps":["Scan"]}]}]
     });
     fs::write(&policy_path, policy.to_string()).unwrap();
 
@@ -358,7 +394,12 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
     let repo_ep = format!("repos/{REPO}");
 
     let mut ctx = authed_ctx(&dir, &cwd);
-    cache_git(&mut ctx, &cwd, &["ls-tree", "-r", SHA], &[&tree_line]);
+    cache_git(
+        &mut ctx,
+        &cwd,
+        &["ls-tree", "-r", SHA],
+        &[&tree_line, &gl_line],
+    );
     cache_git(
         &mut ctx,
         &cwd,
@@ -370,14 +411,14 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
             "--",
             ".github/workflows",
         ],
-        &[WF_PATH],
+        &[WF_PATH, GL_PATH],
     );
     cache_api(
         &mut ctx,
         &runs_ep,
-        json!({"total_count": 2, "workflow_runs": [
+        json!({"total_count": 3, "workflow_runs": [
             make_run(201, 17, WF_PATH, "push", "completed", "success"),
-            make_run(202, 17, WF_PATH, "push", "completed", "success")
+            make_run(202, 17, WF_PATH, "push", "completed", "success"), make_run(203, 18, GL_PATH, "push", "completed", "success")
         ]}),
     );
     cache_api(
@@ -398,9 +439,14 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
     );
     cache_api(
         &mut ctx,
+        &format!("repos/{REPO}/actions/runs/203/attempts/1/jobs?per_page=100"),
+        json!({"total_count":1,"jobs":[make_job(605,203,"Gitleaks secret scan",805,json!(["ubuntu-24.04"]),json!([make_step(1,"Scan","success",&done)]),&done)]}),
+    );
+    cache_api(
+        &mut ctx,
         &checks_ep,
-        json!({"total_count": 2, "check_runs": [
-            make_check(803, "Tests", 15368, &done),
+        json!({"total_count": 3, "check_runs": [
+            make_check(803, "Tests", 15368, &done), make_check(805, "Gitleaks secret scan", 15368, &done),
             json!({"id": 804, "name": "Release", "head_sha": SHA, "status": "completed", "conclusion": "skipped", "completed_at": done, "app": {"id": 15368, "slug": "github-actions", "owner": {"login": "github"}}, "url": format!("https://api.github.com/repos/{REPO}/check-runs/804"), "check_suite": {"id": 901}})
         ]}),
     );
@@ -420,7 +466,7 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
     assert!(snap.all_success);
     assert_eq!(
         snap.provenance.unwrap()["runs"].as_array().unwrap().len(),
-        1
+        2
     );
 }
 

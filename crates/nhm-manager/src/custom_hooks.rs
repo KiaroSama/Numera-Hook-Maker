@@ -45,10 +45,15 @@ impl CustomHook {
         std::fs::File::open(path)
             .and_then(|f| f.take(65_537).read_to_end(&mut bytes))
             .map_err(|e| e.to_string())?;
+        Self::parse(slug, &bytes)
+    }
+
+    pub(crate) fn parse(slug: &str, bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > 65_536 {
             return Err("Custom hook descriptor exceeds 64 KiB".into());
         }
-        let value: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let value: Self =
+            serde_json::from_slice(bytes).map_err(|_| "Malformed custom hook JSON or schema")?;
         if value.schema != 1 || value.slug != slug || value.events().is_empty() {
             return Err("Invalid custom hook descriptor".into());
         }
@@ -94,22 +99,35 @@ impl CustomHook {
                 let path = root
                     .join("state/custom-hooks")
                     .join(format!("{}.log", self.slug));
+                let _lock = nhm_core::json_io::acquire_file_lock(&path, 5000)?;
                 if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
                     return Err("Custom hook log must be a regular file".into());
                 }
                 let row = serde_json::json!({
-                    "time": chrono::Utc::now().to_rfc3339(),
+                    "time": nhm_core::clock::Utc::now().to_rfc3339(),
                     "event": event,
                     "tool": input.tool_name,
                     "cwd": input.cwd
                 });
+                let row = format!("{row}\n");
                 let mut file = std::fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(path)
                     .map_err(|e| e.to_string())?;
-                file.write_all(format!("{row}\n").as_bytes())
-                    .map_err(|e| e.to_string())?;
+                if file
+                    .metadata()
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    .saturating_add(row.len() as u64)
+                    > 16 * 1024 * 1024
+                {
+                    return Err(
+                        "Custom hook log reached its 16 MiB limit; existing records preserved"
+                            .into(),
+                    );
+                }
+                file.write_all(row.as_bytes()).map_err(|e| e.to_string())?;
                 silent
             }
             _ => silent,
@@ -120,19 +138,51 @@ impl CustomHook {
 }
 
 pub fn names(root: &Path) -> Vec<String> {
-    let mut names: Vec<_> = std::fs::read_dir(root.join("state/custom-hooks"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let file = e.file_name();
-            let slug = file.to_str()?.strip_suffix(".json")?;
-            let name = format!("{PREFIX}{slug}");
-            CustomHook::load(root, &name).ok().map(|_| name)
-        })
-        .collect();
+    discover_names(root).0
+}
+
+pub(crate) fn discover_names(root: &Path) -> (Vec<String>, Vec<String>) {
+    let mut names = Vec::new();
+    let mut diagnostics = Vec::new();
+    let entries = match std::fs::read_dir(root.join("state/custom-hooks")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (names, diagnostics),
+        Err(e) => {
+            return (
+                names,
+                vec![format!("Cannot list custom hooks: {}", e.kind())],
+            );
+        }
+    };
+    let mut skipped = 0usize;
+    for entry in entries {
+        let result = match entry {
+            Ok(entry) => {
+                let file = entry.file_name();
+                let Some(slug) = file.to_str().and_then(|f| f.strip_suffix(".json")) else {
+                    continue;
+                };
+                let name = format!("{PREFIX}{slug}");
+                match CustomHook::load(root, &name) {
+                    Ok(_) => {
+                        names.push(name);
+                        continue;
+                    }
+                    Err(e) => format!("Skipped custom hook {:?}: {e}", file),
+                }
+            }
+            Err(e) => format!("Cannot enumerate custom hook: {}", e.kind()),
+        };
+        skipped += 1;
+        if diagnostics.len() < 10 {
+            diagnostics.push(result);
+        }
+    }
+    if skipped > 0 {
+        diagnostics.push(format!("Skipped {skipped} custom hook descriptor(s)."));
+    }
     names.sort();
-    names
+    (names, diagnostics)
 }
 
 #[cfg(test)]

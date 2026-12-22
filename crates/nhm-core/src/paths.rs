@@ -344,3 +344,42 @@ pub fn find_git_project_root(path: &str) -> String {
 pub fn resolve_hook_project_root(path: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::Value::String(find_git_project_root(&path)))
 }
+
+/// Check existing ancestors before creating a state directory. A dangling link
+/// must not be mistaken for a missing child of an ordinary directory.
+pub fn check_state_file(path: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    if path.file_name().is_none()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(Error::new(ErrorKind::InvalidInput, "invalid state path"));
+    }
+    let absolute = std::path::absolute(path)?;
+    for (i, part) in absolute.ancestors().enumerate() {
+        match std::fs::symlink_metadata(part) {
+            Ok(m) if !is_reparse_point(&m) && if i == 0 { m.is_file() } else { m.is_dir() } => {}
+            Ok(_) => {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "unexpected state file or directory type",
+                ));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Shared hook state directory: explicit local app data, then the platform data directory.
+pub fn hookmaker_state_dir(data_local_dir: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let base = std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(data_local_dir)?;
+    Some(base.join("HookMaker").join("state"))
+}

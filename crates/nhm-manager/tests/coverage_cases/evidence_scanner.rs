@@ -53,7 +53,7 @@ let c = Command::new(\"git\");
   - run: cargo test
 ";
     let (ops, truncated) = scan_evidence_operations(sample, "workflow", deadline);
-    assert!(!truncated);
+    assert_eq!(truncated, None);
     let kinds: Vec<&str> = ops.iter().map(|o| o.kind.as_str()).collect();
     for expected in [
         "file-read",
@@ -74,13 +74,16 @@ let c = Command::new(\"git\");
     let (empty_ops, hit_limit) =
         scan_evidence_operations("readFile('a')", "reader-reference", expired);
     assert!(empty_ops.is_empty());
-    assert!(hit_limit);
+    assert_eq!(hit_limit, Some(ScanStop::Deadline));
 
     // Exceeding MAX_OPS_PER_FILE sets truncated
-    let many = "readFile('a')\n".repeat(MAX_OPS_PER_FILE + 10);
+    let exact = "readFile('a')\n".repeat(MAX_OPS_PER_FILE);
+    let (_, stop) = scan_evidence_operations(&exact, "reader-reference", deadline);
+    assert_eq!(stop, None);
+    let many = "readFile('a')\n".repeat(MAX_OPS_PER_FILE + 1);
     let (capped, hit_cap) = scan_evidence_operations(&many, "reader-reference", deadline);
     assert_eq!(capped.len(), MAX_OPS_PER_FILE);
-    assert!(hit_cap);
+    assert_eq!(hit_cap, Some(ScanStop::OperationLimit));
 }
 
 #[test]

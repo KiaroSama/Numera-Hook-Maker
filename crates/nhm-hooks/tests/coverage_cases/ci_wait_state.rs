@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -54,7 +54,7 @@ fn wait_owner_claim_heartbeat_close_and_owner_lost_transitions() {
         schema: 1,
         sha: SHA.to_owned(),
         first_utc: Utc::now().to_rfc3339(),
-        deadline_utc: (Utc::now() + Duration::minutes(30)).to_rfc3339(),
+        deadline_utc: (Utc::now() + Duration::from_mins(30)).to_rfc3339(),
         outcome: "pending".to_owned(),
         owner_pid: 0,
         owner_started_utc: String::new(),
@@ -138,9 +138,9 @@ fn wait_owner_claim_heartbeat_close_and_owner_lost_transitions() {
 
     // Stale heartbeat transitions pending receipt to owner-lost
     let stale_path = dir.path().join("stale.json");
-    let first = Utc::now() - Duration::minutes(5);
-    let due = first + Duration::minutes(30);
-    let old_hb = (Utc::now() - Duration::minutes(3)).to_rfc3339();
+    let first = Utc::now() - Duration::from_mins(5);
+    let due = first + Duration::from_mins(30);
+    let old_hb = (Utc::now() - Duration::from_mins(3)).to_rfc3339();
     fs::write(
         &stale_path,
         json!({
@@ -244,8 +244,8 @@ fn atomic_state_terminal_resolution_and_pending_watch_block_work_together() {
         client: Some(ClientId::Claude),
     };
     let watch = build_pending_watch_block(&input, &mut c, &pending_target);
-    assert_eq!(watch.kind, HookResultKind::Block);
-    assert!(watch.reason.contains("--wait-for-ci"));
+    assert_eq!(watch.kind, HookResultKind::Advisory);
+    assert!(watch.message.contains("--wait-for-ci"));
 
     let repeat = build_pending_watch_block(&input, &mut c, &pending_target);
     assert_eq!(repeat.kind, HookResultKind::Silent);
@@ -282,4 +282,37 @@ fn atomic_state_terminal_resolution_and_pending_watch_block_work_together() {
     // Matching terminal outcome -> Silent
     let dup = try_resolve_wait_terminal(&mut c, &wt_fail, "Stop", Some(ClientId::Claude)).unwrap();
     assert_eq!(dup.kind, HookResultKind::Silent);
+}
+
+#[test]
+fn regression_ci165_wait_terminal_claim() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("deadline.json");
+    let first = Utc::now() - Duration::from_mins(30);
+    let original = WaitReceipt {
+        schema: 1,
+        sha: SHA.to_owned(),
+        first_utc: first.to_rfc3339(),
+        deadline_utc: (first + Duration::from_mins(30)).to_rfc3339(),
+        outcome: "pending".to_owned(),
+        owner_pid: 0,
+        owner_started_utc: String::new(),
+        heartbeat_utc: String::new(),
+        continued: false,
+        reporter: String::new(),
+    };
+    fs::write(&path, serde_json::to_string(&original).unwrap()).unwrap();
+    let terminal = update_ci_wait_receipt(
+        &path,
+        SHA,
+        WaitAction::Heartbeat {
+            owner_pid: 1,
+            owner_started: first,
+        },
+    );
+    assert!(terminal.ok && terminal.admitted);
+    assert_eq!(terminal.receipt.unwrap().outcome, "deadline");
+    let retry = update_ci_wait_receipt(&path, SHA, WaitAction::Observe);
+    assert!(retry.ok && !retry.admitted);
+    assert_eq!(retry.receipt.unwrap().outcome, "deadline");
 }

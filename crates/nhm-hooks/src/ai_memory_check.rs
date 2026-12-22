@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::get_latest_work_time_utc;
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput};
@@ -64,10 +64,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
     if let Some(ref sp) = state_path
         && sp.is_file()
         && let Ok(raw) = fs::read_to_string(sp)
-        && let Ok(last) = DateTime::parse_from_rfc3339(raw.trim())
+        && let Ok(last) = Utc::parse_from_rfc3339(raw.trim())
     {
-        let elapsed_ms = (Utc::now() - last.with_timezone(&Utc)).num_milliseconds();
-        if elapsed_ms < cooldown_minutes.saturating_mul(60_000) {
+        let elapsed_ms = (Utc::now() - last).as_millis();
+        if elapsed_ms < i128::from(cooldown_minutes.saturating_mul(60_000)) {
             return receipt.finish(silent_output(event_name, client));
         }
     }
@@ -86,8 +86,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         let Ok(modified) = meta.modified() else {
             return receipt.finish(silent_output(event_name, client));
         };
-        let memory_time: DateTime<Utc> = modified.into();
-        if work_time > memory_time + Duration::minutes(2) {
+        let memory_time: Utc = modified.into();
+        if work_time > memory_time + Duration::from_mins(2) {
             ".ai/memory.md is older than the latest project changes"
         } else {
             ""
@@ -102,12 +102,14 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         && let Some(ref sp) = state_path
         && fs::create_dir_all(dir).is_ok()
     {
-        let _ = fs::write(sp, Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true));
+        let _ = fs::write(sp, Utc::now().utc_nanos());
     }
 
     let existing_files = list_other_ai_markdown_files(&ai_dir);
-    let files_clause = if existing_files.is_empty() {
+    let files_clause = if existing_files.is_empty() && memory_path.is_file() {
         "Only memory.md exists; specialized file ONLY for reusable task knowledge.".to_owned()
+    } else if existing_files.is_empty() {
+        "No Markdown files currently in .ai/.".to_owned()
     } else {
         format!(
             "Other files currently in .ai/: {}.",

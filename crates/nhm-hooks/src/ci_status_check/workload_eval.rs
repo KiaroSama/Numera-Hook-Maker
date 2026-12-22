@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use nhm_core::clock::Utc;
 use serde_json::Value;
 
 use super::api::{
@@ -60,7 +60,7 @@ pub struct CommitCheckState {
     pub gitleaks_defects: Vec<String>,
     pub circle_proven: bool,
     pub circle_state: CircleState,
-    pub oldest: Option<DateTime<Utc>>,
+    pub oldest: Option<Utc>,
     pub workload_reason: String,
     pub checks_complete: bool,
     pub commit_checks_safe: bool,

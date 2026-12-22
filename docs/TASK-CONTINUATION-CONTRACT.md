@@ -14,7 +14,7 @@ Detectors may pass `FindingFingerprint` to `Write-StopBlockResult`. This must id
 
 For Stop/SubagentStop, advisory/context output uses a user-visible `systemMessage`, not Claude model-visible `additionalContext`. Other events retain their existing context/permission contracts. A blocked or unknown task remains explicitly blocked/unknown when persistence or the correction allowance prevents further automatic correction. It is not converted into a clean completion.
 
-The tests use actual Windows PowerShell 5.1 and PowerShell 7. Concurrent regression workers share a deterministic readiness barrier, have bounded ownership and do not spawn grandchildren. Full hook fixtures copy the real production shared-runtime artifact plan, rather than an artificial runtime missing its required helpers.
+Historical Windows PowerShell 5.1 and PowerShell 7 tests preceded the native Rust rewrite. Concurrent regression workers share a deterministic readiness barrier, have bounded ownership and do not spawn grandchildren. Full hook fixtures copy the real production shared-runtime artifact plan, rather than an artificial runtime missing its required helpers.
 
 ## Exactly-once final handoff: the client boundary
 
@@ -26,7 +26,7 @@ A release claiming that full display-level guarantee must demonstrate a supporte
 
 ## Verification
 
-`task-finalization-regressions.yml` runs `scripts/regression/Test-TaskIdentityIsolation.ps1` and `Test-StopConcurrency.ps1` on both Windows hosts. The ordinary CI suite remains required. The dedicated artifact records the exact tested Git revision and individual outcomes; it is not a substitute for the complete CI or a live installed-client trace.
+Current Rust coverage includes `task_boundary_continuation_token_stop_phase_and_capacity_limits` in `crates/nhm-protocol/tests/coverage_cases/task_identity.rs` and `receipt_attempts_preserve_terminal_verdicts_and_aggregate_parallel_work` plus `start_complete_and_wait_receipts_round_trip_and_detect_config_changes` in `crates/nhm-protocol/tests/coverage_cases/receipts.rs`. The hosted `.github/workflows/ci.yml` matrix runs the workspace tests on Windows and Linux. These exercise the state and receipt contracts. A live installed-client trace remains necessary to establish actual display delivery.
 
 Read the source and installed manifests together before rollout. Preserve user `.env`, foreign hooks and custom bindings. Do not bypass trust/protected-branch requirements. A missing modern runtime helper is an integrity problem, not authorization to silently fall back to unbounded legacy behavior.
 

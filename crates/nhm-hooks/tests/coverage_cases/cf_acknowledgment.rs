@@ -1,6 +1,6 @@
 use std::fs;
 
-use chrono::{Duration, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::sha256_hex;
 use nhm_core::paths::normalize_path;
 use serde_json::json;
@@ -97,7 +97,7 @@ fn evidence_document_and_acknowledgment_verification_round_trip() {
             .contains("CloudflareDeploy-cooldown-")
     );
 
-    let now = (Utc::now() - Duration::seconds(5)).to_rfc3339();
+    let now = (Utc::now() - Duration::from_secs(5)).to_rfc3339();
     let deployed = json!({
         "schema": 1,
         "projectRoot": normalize_path(&root),
@@ -127,7 +127,7 @@ fn evidence_document_and_acknowledgment_verification_round_trip() {
         &no_ship, &root, "codex", SHA64
     ));
 
-    let future = (Utc::now() + Duration::minutes(5)).to_rfc3339();
+    let future = (Utc::now() + Duration::from_mins(5)).to_rfc3339();
     for (k, v) in [
         ("schema", json!(2)),
         ("client", json!("codex")),

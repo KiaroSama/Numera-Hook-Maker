@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use nhm_core::clock::{Duration, Utc};
 use nhm_core::json_io::acquire_file_lock;
 use nhm_protocol::evidence::test_additional_summary_label;
 use nhm_protocol::receipts::{
@@ -30,7 +30,7 @@ pub use super::generation_schema::{
 
 const LOCK_TIMEOUT_MS: u64 = 2_000;
 
-static PROCESS_START_UTC: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
+static PROCESS_START_UTC: LazyLock<Utc> = LazyLock::new(Utc::now);
 static RE_BIDI: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"[\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}\u{feff}]").ok()
 });
@@ -268,7 +268,7 @@ pub fn publish_generation_summary(
     let missing_owned = missing.to_vec();
     let res = invoke_generation_update(hook_input, |doc, identity| {
         let idx = ensure_generation_entry(doc, identity, "")?;
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
+        let now = Utc::now().utc_nanos();
         let Some(entry) = doc
             .get_mut("generations")
             .and_then(Value::as_array_mut)
@@ -414,6 +414,7 @@ pub fn test_generation_summary_text(text: &str) -> bool {
     let mut fence_char: Option<char> = None;
     let mut fence_len = 0usize;
     let mut html_depth = 0usize;
+    let mut html_comment = false;
 
     for raw in text.lines() {
         let cleaned = match RE_BIDI.as_ref() {
@@ -421,6 +422,27 @@ pub fn test_generation_summary_text(text: &str) -> bool {
             None => std::borrow::Cow::Borrowed(raw),
         };
         let line = cleaned.as_ref();
+        if fence_char.is_none() && (html_comment || line.contains("<!--")) {
+            let mut rest = line;
+            loop {
+                if html_comment {
+                    let Some((_, tail)) = rest.split_once("-->") else {
+                        break;
+                    };
+                    html_comment = false;
+                    rest = tail;
+                } else {
+                    let Some((_, tail)) = rest.split_once("<!--") else {
+                        break;
+                    };
+                    html_comment = true;
+                    rest = tail;
+                }
+            }
+            done_language = None;
+            blank_before = false;
+            continue;
+        }
         if line.trim().is_empty() {
             blank_before = true;
             needs_blank_after = false;
@@ -437,7 +459,8 @@ pub fn test_generation_summary_text(text: &str) -> bool {
             done_language = None;
             continue;
         }
-        if let Some(re) = RE_FENCE.as_ref()
+        if html_depth == 0
+            && let Some(re) = RE_FENCE.as_ref()
             && let Some(caps) = re.captures(line)
         {
             let marker = caps.get(1).map_or("", |m| m.as_str());
@@ -522,7 +545,7 @@ pub fn test_generation_summary_text(text: &str) -> bool {
 }
 
 /// Port of `Observe-GenerationSummary`.
-pub fn observe_generation_summary(hook_input: &Value, since_override: Option<DateTime<Utc>>) {
+pub fn observe_generation_summary(hook_input: &Value, since_override: Option<Utc>) {
     let closing = get_closing_assistant_text(hook_input, MAX_GENERATION_BYTES as i64);
     if !closing.known || !test_generation_summary_text(&closing.text) {
         return;
@@ -536,7 +559,7 @@ pub fn observe_generation_summary(hook_input: &Value, since_override: Option<Dat
         );
         return;
     }
-    let since = since_override.unwrap_or_else(|| *PROCESS_START_UTC - Duration::seconds(3));
+    let since = since_override.unwrap_or_else(|| *PROCESS_START_UTC - Duration::from_secs(3));
     let verdicts: BTreeMap<String, String> = if required.gates.is_empty() {
         BTreeMap::new()
     } else {
@@ -562,7 +585,7 @@ pub fn observe_generation_summary(hook_input: &Value, since_override: Option<Dat
             publish_generation_summary(hook_input, false, &["receipt-identity-unknown".to_owned()]);
         return;
     };
-    let since_iso = since.to_rfc3339_opts(SecondsFormat::Nanos, true);
+    let since_iso = since.utc_nanos();
     let evidence = format!(
         "receipts:{}",
         get_stop_receipt_digest(&format!(
@@ -610,7 +633,7 @@ fn set_generation_receipt_snapshot(
             })
             .unwrap_or_default();
         let mut missing = Vec::new();
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
+        let now = Utc::now().utc_nanos();
         for gate in &gates_owned {
             let verdict = verdicts_owned.get(gate).map(String::as_str).unwrap_or("");
             let passed = verdict == "pass";

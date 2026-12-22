@@ -82,6 +82,7 @@ fn schema2_policy() -> (CiRuntimeCtx, Value) {
         "sourceBranches": ["main"],
         "destinationBranches": ["main"],
         "documents": ["README.md"],
+        "candidates": [],
         "inventory": {"sha256": inv_fp, "count": 1}
     });
     (c, policy)
@@ -283,4 +284,42 @@ fn check_closure_doc_validates_schema3_document_contracts_against_git_show() {
         "README.md",
         &missing_contracts
     ));
+}
+
+#[test]
+fn regression_ci165_review_candidates() {
+    let (mut ctx, mut policy) = schema2_policy();
+    let files = vec!["README.md".to_owned()];
+    let reader = json!({"path":"src/lib.rs","blob":BLOB_SHA,"bytes":12,"operations":["reader"]});
+    policy["candidates"] = json!([reader.clone()]);
+    let assess = |ctx: &mut CiRuntimeCtx, policy: &Value, candidates: &[Value]| {
+        test_ci_reviewed_closure(
+            ctx,
+            &ClosureCheck {
+                project_root: ".",
+                repo_slug: REPO,
+                sha: CUR_SHA,
+                policy,
+                files: &files,
+                candidates,
+                branch: "main",
+                ancestor: ANC_SHA,
+            },
+        )
+    };
+    assert!(assess(&mut ctx, &policy, std::slice::from_ref(&reader)));
+    assert!(!assess(&mut ctx, &policy, &[]));
+    let mut changed = reader.clone();
+    changed["blob"] = json!("a".repeat(40));
+    assert!(!assess(&mut ctx, &policy, &[changed]));
+    assert!(!assess(
+        &mut ctx,
+        &policy,
+        &[
+            reader.clone(),
+            json!({"path":"extra.rs","blob":BLOB_SHA,"bytes":12,"operations":["reader"]})
+        ]
+    ));
+    policy["schema"] = json!(9);
+    assert!(!assess(&mut ctx, &policy, &[reader]));
 }

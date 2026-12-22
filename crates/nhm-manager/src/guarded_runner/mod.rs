@@ -4,6 +4,8 @@ mod program;
 pub mod runner;
 pub mod state;
 pub mod timing;
+#[cfg(windows)]
+mod windows_job;
 
 pub use runner::{GuardedRunReport, GuardedRunRequest, run_tests_guarded};
 pub use state::{
