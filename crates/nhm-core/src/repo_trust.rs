@@ -45,12 +45,6 @@ pub fn get_repository_identity_hash(text: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Computes the 10-char lowercase hex SHA-256 prefix matching `Get-ShortHash`.
-pub(crate) fn short_hash(text: &str) -> String {
-    let full = get_repository_identity_hash(text);
-    full.chars().take(10).collect()
-}
-
 /// Returns the current OS user identity without spawning subprocesses.
 ///
 /// On Windows, returns the current process token user SID string (`S-1-5-...`),

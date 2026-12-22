@@ -19,7 +19,7 @@ use walkdir::WalkDir;
 
 use crate::repo_trust::{
     RepositoryApprovalIdentity, get_repository_approval_identity, get_repository_identity_hash,
-    get_repository_physical_root, is_reparse_or_symlink, normalize_lexical_path, short_hash,
+    get_repository_physical_root, is_reparse_or_symlink, normalize_lexical_path,
     test_repository_root_approval,
 };
 
@@ -235,7 +235,7 @@ pub fn get_latest_work_time_utc(project_root: &str) -> Option<Utc> {
 pub fn get_repository_state_evidence(project_root: &str) -> RepositoryStateEvidence {
     let norm_root = normalize_lexical_path(project_root)
         .unwrap_or_else(|_| project_root.trim_end_matches(['\\', '/']).to_string());
-    let key = short_hash(&norm_root.to_lowercase());
+    let key = crate::guarded_identity::normalized_project_key(&norm_root);
     let mut answer = RepositoryStateEvidence {
         project_key: key.clone(),
         repository_state_fingerprint: String::new(),

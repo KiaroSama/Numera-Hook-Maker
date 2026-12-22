@@ -85,6 +85,21 @@ fn git_meta_respects_ceiling_directories() {
     let ev = get_repository_state_evidence(&child.to_string_lossy());
     assert_eq!(ev.state, "nonrepository");
     assert_eq!(ev.diagnosis, "nonrepository");
+    let expected = if cfg!(windows) {
+        nhm_core::hash::short_hash(&path.to_lowercase())
+    } else {
+        format!("v2-{}", nhm_core::hash::short_hash(path))
+    };
+    assert_eq!(ev.binding_fingerprint, expected);
+    assert_eq!(ev.project_key, expected);
+    #[cfg(unix)]
+    {
+        let sibling = root.join("mid").join("Child");
+        fs::create_dir_all(&sibling).unwrap();
+        let other = get_repository_state_evidence(sibling.to_str().unwrap());
+        assert_eq!(other.state, "nonrepository");
+        assert_ne!(ev.binding_fingerprint, other.binding_fingerprint);
+    }
     setup_repo(&child);
     let nested = child.join("nested");
     fs::create_dir(&nested).unwrap();

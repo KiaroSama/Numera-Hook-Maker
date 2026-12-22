@@ -1,9 +1,18 @@
 //! Shared guarded test writer/reader identity and filename contract.
 
-use crate::hash::sha256_hex;
+use crate::hash::{sha256_hex, short_hash};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Use the same key for local markers and the fallback binding outside Git.
+pub fn normalized_project_key(root: &str) -> String {
+    if cfg!(windows) || root.is_empty() {
+        short_hash(&root.to_lowercase())
+    } else {
+        format!("v2-{}", short_hash(root))
+    }
+}
 
 pub fn state_dir(data_local_dir: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
     std::env::var_os("HOOKMAKER_STATE_DIR")

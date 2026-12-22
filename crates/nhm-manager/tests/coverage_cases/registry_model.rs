@@ -71,7 +71,15 @@ fn timestamp_normalization_and_record_defaults_behave_predictably() {
 fn upsert_managed_merges_untouched_clients_native_git_and_caps_history() {
     let id1 = derive_install_record_id("Secrets-Check", "/Tmp/Proj", "p1");
     let id2 = derive_install_record_id("secrets-check", "/tmp/proj", "p1");
-    assert_eq!(id1, id2);
+    assert_eq!(
+        id1,
+        derive_install_record_id("secrets-check", "/Tmp/Proj", "p1")
+    );
+    assert_eq!(id1 == id2, cfg!(windows));
+    assert_eq!(
+        legacy_install_record_id("Secrets-Check", "/Tmp/Proj", "p1"),
+        id2
+    );
 
     let mut reg = InstallRegistry::default();
     let mut first = InstallRecord {

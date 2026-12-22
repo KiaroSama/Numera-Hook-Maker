@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use nhm_core::clock::{Duration, Utc};
+use nhm_core::guarded_identity::normalized_project_key;
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::{acquire_file_lock, field};
 use regex::Regex;
@@ -97,7 +98,7 @@ pub fn get_stop_project_key(project_root: &str) -> String {
         let full = std::path::absolute(project_root)
             .map(|path| lexical_clean_path(&path))
             .unwrap_or_else(|_| PathBuf::from(project_root));
-        return format!("v2-{}", short_hash(&full.to_string_lossy()));
+        return normalized_project_key(&full.to_string_lossy());
     }
     let replaced = project_root.replace('/', "\\");
     let mut norm = replaced.clone();
@@ -121,7 +122,7 @@ pub fn get_stop_project_key(project_root: &str) -> String {
 /// Project key for local hook markers, preserving their Windows filenames.
 pub fn get_local_project_key(project_root: &str) -> String {
     if cfg!(windows) {
-        short_hash(&project_root.to_lowercase())
+        normalized_project_key(project_root)
     } else {
         get_stop_project_key(project_root)
     }
