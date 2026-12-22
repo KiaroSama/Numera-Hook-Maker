@@ -5,11 +5,108 @@ import json
 import os
 import pathlib
 import subprocess
+import time
 import urllib.parse
 
 
 def gh(*args):
-    return subprocess.check_output(["gh", *args], text=True)
+    result = subprocess.run(
+        ["gh", *args],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(
+            result.returncode,
+            result.args,
+            output=result.stdout,
+            stderr=result.stderr,
+        )
+    return result.stdout
+
+
+def _is_not_found_error(exc):
+    detail = f"{exc.stderr or ''}\n{exc.output or ''}".lower()
+    return (
+        "release not found" in detail or "http 404" in detail or "not found" in detail
+    )
+
+
+def create_draft_release(repo, tag):
+    release = json.loads(
+        gh(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/releases",
+            "-f",
+            f"tag_name={tag}",
+            "-f",
+            f"name={tag}",
+            "-F",
+            "draft=true",
+            "-F",
+            "prerelease=false",
+            "-F",
+            "generate_release_notes=true",
+        )
+    )
+    if (
+        not isinstance(release, dict)
+        or not isinstance(release.get("id"), int)
+        or release.get("tag_name") != tag
+        or release.get("draft") is not True
+    ):
+        raise ValueError("Expected a new draft release")
+    return release
+
+
+def get_release_by_id(repo, release_id, retry_delays=(1, 2, 4)):
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            return json.loads(gh("api", f"repos/{repo}/releases/{release_id}"))
+        except subprocess.CalledProcessError as exc:
+            if _is_not_found_error(exc) and attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                continue
+            raise
+    raise ValueError("Unable to retrieve release by id")
+
+
+def upload_missing_assets(
+    repo, tag, release, directory, expected, missing, retry_delays=(1, 2, 4, 8)
+):
+    remaining = set(missing)
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            gh(
+                "release",
+                "upload",
+                tag,
+                *(str(directory / name) for name in sorted(remaining)),
+                "--repo",
+                repo,
+            )
+            return
+        except subprocess.CalledProcessError as exc:
+            if _is_not_found_error(exc) and attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                current = get_release_by_id(repo, release["id"])
+                if (
+                    not isinstance(current, dict)
+                    or current.get("id") != release["id"]
+                    or current.get("tag_name") != tag
+                    or current.get("draft") is not True
+                ):
+                    raise ValueError(
+                        "Release identity changed while uploading"
+                    ) from exc
+                remaining = check_remote_inventory(repo, current, expected)
+                if not remaining:
+                    return
+                continue
+            raise
 
 
 def expected_assets(directory, version):
@@ -78,21 +175,16 @@ def check_remote_inventory(repo, release, expected):
 def publish(repo, tag, revision, directory, expected):
     verify_tag(repo, tag, revision)
     release = get_release(repo, tag)
+    created_now = False
     if release is None:
-        gh(
-            "release",
-            "create",
-            tag,
-            "--repo",
-            repo,
-            "--verify-tag",
-            "--generate-notes",
-            "--draft",
-        )
-        release = get_release(repo, tag)
-        if release is None or not release["draft"]:
-            raise ValueError("Expected a new draft release")
-    missing = check_remote_inventory(repo, release, expected)
+        release = create_draft_release(repo, tag)
+        created_now = True
+    if created_now:
+        if release.get("assets"):
+            raise ValueError("Expected empty asset list on new draft release")
+        missing = set(expected)
+    else:
+        missing = check_remote_inventory(repo, release, expected)
     if not release["draft"]:
         if missing:
             raise ValueError(
@@ -101,16 +193,14 @@ def publish(repo, tag, revision, directory, expected):
         print("Published release already has the complete verified asset set")
         return
     if missing:
-        gh(
-            "release",
-            "upload",
-            tag,
-            *(str(directory / name) for name in sorted(missing)),
-            "--repo",
-            repo,
-        )
-    current = get_release(repo, tag)
-    if current is None or current["id"] != release["id"] or not current["draft"]:
+        upload_missing_assets(repo, tag, release, directory, expected, missing)
+    current = get_release_by_id(repo, release["id"])
+    if (
+        not isinstance(current, dict)
+        or current.get("id") != release["id"]
+        or current.get("tag_name") != tag
+        or not current.get("draft")
+    ):
         raise ValueError("Release identity changed while uploading")
     if check_remote_inventory(repo, current, expected):
         raise ValueError("Draft asset upload is incomplete; release remains a draft")

@@ -395,18 +395,32 @@ class PublicationTests(unittest.TestCase):
 
     def test_draft_interruption_rerun_and_published_immutability(self):
         expected = {f"asset-{number}": f"sha256:{number}" for number in range(16)}
-        draft = {"id": 1, "draft": True, "tag_name": "v2.4.0"}
+        draft = {"id": 1, "draft": True, "tag_name": "v2.4.0", "assets": []}
         public = draft | {"draft": False}
-        for releases, missing, upload_count, promote_count, fails in (
-            ([None, draft, draft], [set(expected), set()], 1, 1, False),
-            ([draft, draft], [{"asset-15"}, {"asset-15"}], 1, 0, True),
-            ([draft, draft], [{"asset-15"}, set()], 1, 1, False),
-            ([public], [set()], 0, 0, False),
-            ([public], [{"asset-15"}], 0, 0, True),
+        for (
+            existing,
+            created_count,
+            after_upload,
+            missing,
+            upload_count,
+            promote_count,
+            fails,
+        ) in (
+            (None, 1, draft, [set()], 1, 1, False),
+            (draft, 0, draft, [{"asset-15"}, {"asset-15"}], 1, 0, True),
+            (draft, 0, draft, [{"asset-15"}, set()], 1, 1, False),
+            (public, 0, None, [set()], 0, 0, False),
+            (public, 0, None, [{"asset-15"}], 0, 0, True),
         ):
             with (
                 patch.object(publish_release, "verify_tag"),
-                patch.object(publish_release, "get_release", side_effect=releases),
+                patch.object(publish_release, "get_release", return_value=existing),
+                patch.object(
+                    publish_release, "create_draft_release", return_value=draft
+                ) as create_draft,
+                patch.object(
+                    publish_release, "get_release_by_id", return_value=after_upload
+                ),
                 patch.object(
                     publish_release, "check_remote_inventory", side_effect=missing
                 ),
@@ -418,6 +432,7 @@ class PublicationTests(unittest.TestCase):
                         publish_release.publish(*args)
                 else:
                     publish_release.publish(*args)
+                self.assertEqual(create_draft.call_count, created_count)
                 calls = [call.args for call in gh.call_args_list]
                 self.assertEqual(
                     sum(call[:2] == ("release", "upload") for call in calls),
@@ -428,6 +443,108 @@ class PublicationTests(unittest.TestCase):
                     promote_count,
                 )
                 self.assertTrue(all("--clobber" not in call for call in calls))
+
+    def test_create_draft_release_via_rest_api(self):
+        draft = {"id": 42, "tag_name": "v2.4.0", "draft": True, "assets": []}
+        with patch.object(publish_release, "gh", return_value=json.dumps(draft)) as gh:
+            result = publish_release.create_draft_release("owner/repo", "v2.4.0")
+        self.assertEqual(result, draft)
+        gh.assert_called_once_with(
+            "api",
+            "--method",
+            "POST",
+            "repos/owner/repo/releases",
+            "-f",
+            "tag_name=v2.4.0",
+            "-f",
+            "name=v2.4.0",
+            "-F",
+            "draft=true",
+            "-F",
+            "prerelease=false",
+            "-F",
+            "generate_release_notes=true",
+        )
+        for bad in (
+            {"id": 42, "tag_name": "v2.4.0", "draft": False},
+            {"id": 42, "tag_name": "v2.3.9", "draft": True},
+            {"tag_name": "v2.4.0", "draft": True},
+        ):
+            with patch.object(publish_release, "gh", return_value=json.dumps(bad)):
+                with self.assertRaises(ValueError):
+                    publish_release.create_draft_release("owner/repo", "v2.4.0")
+
+    def test_upload_missing_assets_retries_transient_not_found(self):
+        draft = {"id": 42, "tag_name": "v2.4.0", "draft": True}
+        expected = {"asset-0": "sha256:0", "asset-1": "sha256:1"}
+        not_found = subprocess.CalledProcessError(
+            1, ["gh", "release", "upload"], stderr="release not found"
+        )
+        with (
+            patch.object(publish_release, "gh", side_effect=[not_found, ""]) as gh,
+            patch.object(publish_release, "get_release_by_id", return_value=draft),
+            patch.object(
+                publish_release, "check_remote_inventory", return_value={"asset-1"}
+            ),
+            patch.object(publish_release.time, "sleep") as sleep,
+        ):
+            publish_release.upload_missing_assets(
+                "owner/repo",
+                "v2.4.0",
+                draft,
+                ROOT / "dist",
+                expected,
+                set(expected),
+            )
+        sleep.assert_called_once_with(1)
+        self.assertEqual(gh.call_count, 2)
+        retry_call = gh.call_args_list[1].args
+        self.assertEqual(retry_call[:2], ("release", "upload"))
+        self.assertNotIn("--clobber", retry_call)
+        self.assertTrue(any("asset-1" in part for part in retry_call))
+        self.assertFalse(any("asset-0" in part for part in retry_call))
+
+    def test_upload_missing_assets_does_not_retry_non_404(self):
+        draft = {"id": 42, "tag_name": "v2.4.0", "draft": True}
+        forbidden = subprocess.CalledProcessError(
+            1, ["gh", "release", "upload"], stderr="HTTP 403: Forbidden"
+        )
+        with (
+            patch.object(publish_release, "gh", side_effect=forbidden),
+            patch.object(publish_release.time, "sleep") as sleep,
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish_release.upload_missing_assets(
+                    "owner/repo",
+                    "v2.4.0",
+                    draft,
+                    ROOT / "dist",
+                    {"asset-0": "sha256:0"},
+                    {"asset-0"},
+                )
+        sleep.assert_not_called()
+
+    def test_publish_rejects_identity_change_after_upload(self):
+        expected = {f"asset-{number}": f"sha256:{number}" for number in range(16)}
+        draft = {"id": 1, "draft": True, "tag_name": "v2.4.0", "assets": []}
+        changed = {"id": 2, "draft": True, "tag_name": "v2.4.0", "assets": []}
+        with (
+            patch.object(publish_release, "verify_tag"),
+            patch.object(publish_release, "get_release", return_value=draft),
+            patch.object(publish_release, "get_release_by_id", return_value=changed),
+            patch.object(
+                publish_release, "check_remote_inventory", return_value={"asset-15"}
+            ),
+            patch.object(publish_release, "gh") as gh,
+        ):
+            with self.assertRaises(ValueError):
+                publish_release.publish(
+                    "owner/repo", "v2.4.0", "a" * 40, ROOT / "dist", expected
+                )
+        calls = [call.args for call in gh.call_args_list]
+        self.assertEqual(
+            sum(call[:3] == ("api", "--method", "PATCH") for call in calls), 0
+        )
 
     def test_conflicting_remote_assets(self):
         release = {"id": 1}
