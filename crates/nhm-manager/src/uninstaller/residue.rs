@@ -8,7 +8,14 @@ use nhm_core::{hash::short_hash, paths::normalize_path};
 use std::path::{Path, PathBuf};
 
 fn leaves(name: &str, root: &str) -> Result<Vec<String>, String> {
-    let key = short_hash(&normalize_path(root).to_lowercase());
+    let key = if matches!(
+        name,
+        "Test-Run-Guard" | "Test-Temp-Cleanup" | "Test-Completion-Check"
+    ) {
+        nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(root))
+    } else {
+        short_hash(&normalize_path(root).to_lowercase())
+    };
     let mut names = match name {
         "Ai-Memory-Check" => vec![format!("AiMemoryCheck-{key}.txt")],
         "Ai-Memory-Load" => vec![
@@ -137,6 +144,13 @@ fn leaves(name: &str, root: &str) -> Result<Vec<String>, String> {
         "Dependabot-Check" | "Github-Baseline-Check" | "Ci-Status-Check"
     ) && let Some(repo) = nhm_core::git_meta::get_git_hub_repository(root)
     {
+        if name == "Dependabot-Check" {
+            names.extend(nhm_hooks::dependabot_check::cooldown_filenames(
+                root,
+                &repo.repository,
+            ));
+            return Ok(names);
+        }
         let hash = short_hash(&format!(
             "{}|{}",
             root.to_lowercase(),
@@ -144,7 +158,6 @@ fn leaves(name: &str, root: &str) -> Result<Vec<String>, String> {
         ));
         names.push(match name {
             "Ci-Status-Check" => format!("CiStatusCheck-Auth-{hash}.json"),
-            "Dependabot-Check" => format!("DependabotCheck-{hash}.txt"),
             _ => format!("GithubBaselineCheck-{hash}.txt"),
         });
     }
@@ -203,9 +216,16 @@ pub(super) fn plan(
     {
         return Err("Complete removal requires a managed project installation.".into());
     }
-    let state = nhm_hooks::common::hookmaker_state_dir()
-        .filter(|p| p.is_absolute())
-        .ok_or("Missing local state directory.")?;
+    let state = if matches!(
+        name,
+        "Test-Run-Guard" | "Test-Temp-Cleanup" | "Test-Completion-Check"
+    ) {
+        Some(nhm_core::guarded_identity::state_dir(dirs::data_local_dir))
+    } else {
+        nhm_hooks::common::hookmaker_state_dir()
+    }
+    .filter(|p| p.is_absolute())
+    .ok_or("Missing local state directory.")?;
     let mut names = leaves(name, root)?;
     if !complete {
         names.retain(|name| name.starts_with("TestTempCleanup-result-"));
@@ -275,6 +295,35 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dependabot_removal_selects_both_markers_only_for_the_installed_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("Équipe");
+        let git = repo.join(".git");
+        std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            git.join("config"),
+            "[remote \"origin\"]\n  url = https://github.com/Fixture/Project.git\n",
+        )
+        .unwrap();
+        let root = repo.to_str().unwrap();
+        let selected = leaves("Dependabot-Check", root).unwrap();
+        let hash = short_hash(&format!("{}|fixture/project", root.to_ascii_lowercase()));
+        for suffix in [".txt", ".limited.txt"] {
+            assert!(selected.contains(&format!("DependabotCheck-{hash}{suffix}")));
+        }
+        let other = nhm_hooks::dependabot_check::cooldown_filenames(root, "Fixture/Other");
+        assert!(other.iter().all(|file| !selected.contains(file)));
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|name| name.starts_with("DependabotCheck-"))
+                .count(),
+            2
+        );
+    }
+
     #[test]
     fn catalog_has_exact_scoped_state_contracts() {
         let dir = tempfile::tempdir().unwrap();

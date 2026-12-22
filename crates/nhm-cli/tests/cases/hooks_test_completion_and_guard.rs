@@ -171,9 +171,11 @@ mod recovery_coverage {
             init_git_repo(&env.project);
             fs::write(env.project.join("README.md"), "# Test project\n").unwrap();
             git_commit_all(&env.project, "seed test project");
-            let state = env.local_app_data.join("HookMaker").join("state");
+            let state = env.state_dir.clone();
             fs::create_dir_all(&state).unwrap();
-            let key = short_hash(&normalize_path(env.project.to_str().unwrap()).to_lowercase());
+            let key = nhm_protocol::stop_ledger::get_local_project_key(&normalize_path(
+                env.project.to_str().unwrap(),
+            ));
             let incident = short_hash("suite-id|fail||");
             Self {
                 env,

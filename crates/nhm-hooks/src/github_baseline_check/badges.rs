@@ -732,6 +732,13 @@ mod tests {
         );
 
         // Valid #1 CI -> #2 Coverage -> #3 Gitleaks order.
+        let badge_dir = dir.path().join("assets/badges");
+        fs::create_dir_all(&badge_dir).unwrap();
+        fs::write(
+            badge_dir.join("coverage.svg"),
+            r##"<svg><rect x="1" fill="#16a34a"/><text>90.01%</text></svg>"##,
+        )
+        .unwrap();
         fs::write(
             &readme,
             "# Demo\n<div align=\"center\">\n\n[![CI](https://github.com/o/r/actions/workflows/ci.yml/badge.svg)](https://github.com/o/r/actions/workflows/ci.yml)\n[![Coverage](assets/badges/coverage.svg)](https://github.com/o/r/actions/workflows/coverage.yml)\n[![Gitleaks](https://github.com/o/r/actions/workflows/gitleaks.yml/badge.svg?branch=main&event=push)](https://github.com/o/r/actions/workflows/gitleaks.yml)\n[![Lang](https://img.shields.io/badge/Rust-stable-8b5cf6)](#top)\n[![OS](https://img.shields.io/badge/OS-Win%20%7C%20Linux-0891b2)](#top)\n[![Size](https://img.shields.io/badge/Size-1MB-ca8a04)](#top)\n[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)\n\n</div>\n## Donate\n",

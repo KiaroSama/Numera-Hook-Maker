@@ -64,6 +64,39 @@ fn regression_legacy_migration_rollback() {
     OLD_ID.set(Some(old_id.clone()));
     let mut reinstall = req.clone();
     reinstall.batch_backup_stamp = "migration".into();
+    let mut redirected = registry.clone();
+    let crate::registry::model::RegistryRecord::Managed(row) = &mut redirected.installs[0] else {
+        panic!("managed")
+    };
+    row.clients
+        .get_mut("codex")
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .settings_path = tool.join("other.json").to_string_lossy().into_owned();
+    save_install_registry(&tool, &redirected).unwrap();
+    let displaced = install_hook(&reinstall);
+    assert!(displaced.error.unwrap().contains("scope changed"));
+    assert_eq!(fs::read(&paths[0]).unwrap(), original[0]);
+    let crate::registry::model::RegistryRecord::Managed(row) = &mut redirected.installs[0] else {
+        panic!("managed")
+    };
+    row.schema = 1;
+    save_install_registry(&tool, &redirected).unwrap();
+    let obsolete = install_hook(&reinstall);
+    assert!(obsolete.error.unwrap().contains("needs review"));
+    save_install_registry(&tool, &registry).unwrap();
+    let mut publish_failure = reinstall.clone();
+    publish_failure.batch_backup_stamp = "blocked".into();
+    let blocked_backup = paths[1].with_file_name("hooks.json.bak-blocked");
+    fs::create_dir(&blocked_backup).unwrap();
+    let partial_write = install_hook(&publish_failure);
+    assert_ne!(partial_write.overall, OverallResult::Ok);
+    assert!(partial_write.error.is_some());
+    assert_eq!(fs::read(&paths[0]).unwrap(), original[0]);
+    assert_eq!(fs::read(&paths[1]).unwrap(), original[1]);
+    assert!(get_install_record_by_id(&tool, &old_id).is_some());
+    fs::remove_dir(blocked_backup).unwrap();
     fs::write(&paths[1], r#"{"hooks": {"Stop": 7}}"#).unwrap();
     let malformed = install_hook(&reinstall);
     assert_ne!(malformed.overall, OverallResult::Ok);
@@ -128,9 +161,50 @@ fn regression_legacy_migration_preserves_concurrent_edit() {
     let mut prepared = MigrationRegistration::prepare(&spec).unwrap();
     prepared.publish("test").unwrap();
     fs::write(&settings, "{\"external\":true}\n").unwrap();
-    assert!(prepared.rollback().is_err());
+    let mut conflicting = BTreeMap::from([("claude".into(), prepared)]);
+    let error = rollback_migration(&mut conflicting, "commit interrupted".into());
+    assert!(error.contains("manual recovery"));
     assert_eq!(
         fs::read_to_string(settings).unwrap(),
         "{\"external\":true}\n"
     );
+}
+
+#[test]
+fn migration_prepared_settings_preserve_changes_before_publish_and_remove_own_new_file() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let settings = temp.path().join("new.json");
+    let events = vec!["Stop".to_owned()];
+    let spec = SettingsRegistrationSpec {
+        settings_path: &settings,
+        client_id: "claude",
+        friendly_name: "Session-Summary-Check",
+        source_name: "Session-Summary-Check",
+        profile_id: "",
+        config_path: "",
+        record_id: "migration",
+        events: &events,
+        binary_path: "/bin/Numera Hook Maker",
+        timeout: 90,
+        backup_stamp: "test",
+    };
+    let mut prepared = MigrationRegistration::prepare(&spec).unwrap();
+    prepared.rollback().unwrap();
+    fs::write(&settings, "{\"external\":true}").unwrap();
+    assert!(prepared.publish("test").unwrap_err().contains("changed"));
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "{\"external\":true}"
+    );
+    drop(prepared);
+    fs::remove_file(&settings).unwrap();
+    let mut prepared = MigrationRegistration::prepare(&spec).unwrap();
+    prepared.publish("test").unwrap();
+    assert!(settings.is_file());
+    prepared.rollback().unwrap();
+    assert!(!settings.exists());
+    drop(prepared);
+    fs::create_dir(&settings).unwrap();
+    assert!(MigrationRegistration::prepare(&spec).is_err());
+    assert!(settings.is_dir());
 }

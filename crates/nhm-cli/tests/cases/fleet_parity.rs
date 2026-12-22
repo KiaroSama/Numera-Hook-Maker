@@ -26,7 +26,7 @@ fn scoped_update_rechecks_markers_and_preserves_other_projects() {
     let preview = run(&[
         "update-fleet",
         "--only-project",
-        "PROJECT",
+        if cfg!(windows) { "PROJECT" } else { "project" },
         "--compare",
         "--what-if",
         "--json",

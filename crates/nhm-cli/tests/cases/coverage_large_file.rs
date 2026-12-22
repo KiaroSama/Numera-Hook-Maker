@@ -32,6 +32,78 @@ fn source(env: &IsolatedEnv, path: &str, lines: usize) {
 }
 
 #[test]
+fn interrupted_rescan_preserves_previous_sizes_and_disables_growth_blocking() {
+    let env = IsolatedEnv::new();
+    config(&env, "LINE_THRESHOLD=50\n");
+    for i in 0..7 {
+        source(&env, &format!("src-{i}.rs"), 50);
+    }
+    assert_eq!(run(&env, "SessionStart").code, 0);
+    let baseline = fs::read_dir(env.local_app_data.join("HookMaker/state"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("LargeFileCheckBaseline-")
+                && p.extension().is_some_and(|x| x == "json")
+        })
+        .unwrap();
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&fs::read(&baseline).unwrap()).unwrap();
+    let before = read();
+    assert_eq!(before["baseline"]["files"].as_array().unwrap().len(), 7);
+    for i in 0..7 {
+        source(&env, &format!("src-{i}.rs"), 55);
+    }
+    config(&env, "LINE_THRESHOLD=50\nMAX_FILES=1\nEXTENSIONS=,,\n");
+    assert_eq!(run(&env, "SessionStart").code, 0);
+    let after = read();
+    assert_eq!(after["baseline"]["files"], before["baseline"]["files"]);
+    assert_eq!(after["baseline"]["partial"], true);
+    let partial = run(&env, "Stop");
+    assert!(
+        partial.stdout.contains("source-file ceiling 1 reached"),
+        "{}",
+        partial.stdout
+    );
+    assert!(!partial.stdout.contains("at session start"));
+}
+
+#[test]
+fn growth_list_and_timed_out_scan_both_show_limits() {
+    let env = IsolatedEnv::new();
+    config(&env, "LINE_THRESHOLD=50\n");
+    for i in 0..7 {
+        source(&env, &format!("{i}.rs"), 20);
+    }
+    assert_eq!(run(&env, "SessionStart").code, 0);
+    let timed = env.run_with_env(
+        &["hook", "Large-File-Check", "--client", "claude"],
+        &json!({"hook_event_name":"Stop","cwd":env.project,"session_id":"size-fixture"})
+            .to_string(),
+        None,
+        &BTreeMap::from([
+            ("HOOKMAKER_ROOT", env.tool_root.to_str().unwrap()),
+            ("LARGEFILECHECK_TEST_TRIP_TIME_AFTER_FILES", "1"),
+        ]),
+    );
+    assert!(timed.stdout.contains("scan time limit"), "{}", timed.stdout);
+    for i in 0..7 {
+        source(&env, &format!("{i}.rs"), 51);
+    }
+    let blocked = run(&env, "Stop");
+    assert!(
+        blocked.stdout.contains("+2 more, same recovery"),
+        "{}",
+        blocked.stdout
+    );
+    assert_eq!(blocked.stdout.matches("at session start").count(), 5);
+}
+
+#[test]
 fn existing_oversized_sources_are_reported_but_repeat_is_rate_limited() {
     let env = IsolatedEnv::new();
     config(&env, "LINE_THRESHOLD=120\nCOOLDOWN_MINUTES=60\n");

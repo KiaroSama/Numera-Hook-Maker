@@ -399,6 +399,42 @@ fn w6_ci_reviewed_schema2_closure_branch_equiv_skipped_and_schema3() {
         &["Updated plain guide text."],
     );
 
+    cache_git(
+        &mut ctx,
+        &cwd,
+        &[
+            "grep",
+            "--threads=1",
+            "-I",
+            "-l",
+            "-i",
+            "-F",
+            "-e",
+            DOC,
+            "-e",
+            "guide.md",
+            SHA,
+            "--",
+        ],
+        &[],
+    );
+    cache_git(
+        &mut ctx,
+        &cwd,
+        &[
+            "grep",
+            "--threads=1",
+            "-I",
+            "-l",
+            "-i",
+            "-E",
+            "-e",
+            r"readFile|read_text|read_bytes|ReadAllText|Get-Content|open[[:space:]]*\(|fopen|ifstream|File\.read|File\.Read|rglob[[:space:]]*\(|glob[[:space:]]*\(|include_str!|include_bytes!|read_dir|walkdir|os\.walk|readdir|ls-files|ls-tree|doctest|remark-extract|mdx|markdown-loader|md-loader|long_description|readme[[:space:]]*=|sphinx|mkdocs|docusaurus|mdbook|markdown|docs[/\\]|['\x22]docs['\x22]",
+            SHA,
+            "--",
+        ],
+        &[],
+    );
     let s2 = json!({
         "schema": 2, "repository": REPO, "rationale": "Docs closure reviewed",
         "sources": [{"path": WF, "blob": WF_BLOB}, {"path": DOC, "blob": DOC_BLOB}],

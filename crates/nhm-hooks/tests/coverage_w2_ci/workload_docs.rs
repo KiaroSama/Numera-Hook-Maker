@@ -128,13 +128,20 @@ fn docs_carryover_full_happy_and_negative_branches_cross_platform() {
                 "--",
                 ".github/workflows",
             ],
-            &[".github/workflows/ci.yml"],
+            &[".github/workflows/ci.yml", ".github/workflows/gitleaks.yml"],
         );
         cache_git(
             &mut c,
             cwd,
             &["show", &format!("{PARENT}:.github/workflows/ci.yml")],
             &wf_text.lines().collect::<Vec<_>>(),
+        );
+        let scan_text = "name: Gitleaks\non: [push]\njobs:\n  scan:\n    name: Gitleaks secret scan\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Scan\n        run: gitleaks detect";
+        cache_git(
+            &mut c,
+            cwd,
+            &["show", &format!("{PARENT}:.github/workflows/gitleaks.yml")],
+            &scan_text.lines().collect::<Vec<_>>(),
         );
         cache_api(
             &mut c,
@@ -169,9 +176,13 @@ fn docs_carryover_full_happy_and_negative_branches_cross_platform() {
         cache_api(
             &mut c,
             &format!("repos/{REPO}/actions/runs?head_sha={PARENT}&per_page=50"),
-            json!({"total_count": 1, "workflow_runs": [{
+            json!({"total_count": 2, "workflow_runs": [{
                 "id": 90, "workflow_id": 10, "run_attempt": 1, "name": "CI",
                 "path": ".github/workflows/ci.yml", "event": "workflow_dispatch",
+                "head_branch": "main", "head_sha": PARENT, "status": "completed", "conclusion": "success",
+                "head_repository": {"full_name": REPO}, "repository": {"full_name": REPO}
+            },{
+                "id": 190, "workflow_id": 20, "run_attempt": 1, "name": "Gitleaks", "path": ".github/workflows/gitleaks.yml", "event": "push",
                 "head_branch": "main", "head_sha": PARENT, "status": "completed", "conclusion": "success",
                 "head_repository": {"full_name": REPO}, "repository": {"full_name": REPO}
             }]}),
@@ -190,9 +201,21 @@ fn docs_carryover_full_happy_and_negative_branches_cross_platform() {
         );
         cache_api(
             &mut c,
+            &format!("repos/{REPO}/actions/runs/190/attempts/1/jobs?per_page=100"),
+            json!({"total_count": 1, "jobs": [{
+                "id": 191, "run_id": 190, "run_attempt": 1, "head_sha": PARENT,
+                "name": "Gitleaks secret scan", "status": "completed", "conclusion": "success", "labels":["ubuntu-24.04"],
+                "check_run_url": format!("https://api.github.com/repos/{REPO}/check-runs/192"), "completed_at": done_at,
+                "steps":[{"number":1,"name":"Scan","status":"completed","conclusion":"success","completed_at":done_at}]
+            }]}),
+        );
+        cache_api(
+            &mut c,
             &format!("repos/{REPO}/commits/{PARENT}/check-runs?filter=latest&per_page=100"),
-            json!({"total_count": 1, "check_runs": [{
+            json!({"total_count": 2, "check_runs": [{
                 "id": 92, "name": "Build", "head_sha": PARENT, "status": "completed", "conclusion": "success", "completed_at": done_at
+            },{
+                "id":192,"name":"Gitleaks secret scan","head_sha":PARENT,"status":"completed","conclusion":"success","completed_at":done_at
             }]}),
         );
         cache_api(
@@ -212,6 +235,123 @@ fn docs_carryover_full_happy_and_negative_branches_cross_platform() {
     assert_eq!(base, PARENT);
     assert_eq!(files, vec!["README.md".to_owned()]);
     assert_eq!(tree_hash.len(), 64);
+
+    // An unreadable or failed intervening snapshot cannot fall through to an older green.
+    // A separately proven empty snapshot can continue the immutable ancestor walk.
+    let middle = "4444444444444444444444444444444444444444";
+    let seed_middle = |ctx: &mut nhm_hooks::ci_status_check::api::CiRuntimeCtx, runs| {
+        cache_git(
+            ctx,
+            cwd,
+            &["rev-list", "--first-parent", "--max-count=9", SHA],
+            &[SHA, middle, PARENT],
+        );
+        cache_git(
+            ctx,
+            cwd,
+            &["rev-list", "--parents", "-n", "1", SHA],
+            &[&format!("{SHA} {middle}")],
+        );
+        cache_git(
+            ctx,
+            cwd,
+            &["rev-list", "--parents", "-n", "1", middle],
+            &[&format!("{middle} {PARENT}")],
+        );
+        cache_git(
+            ctx,
+            cwd,
+            &["diff", "--name-only", "--no-renames", middle, SHA],
+            &["README.md"],
+        );
+        cache_git(
+            ctx,
+            cwd,
+            &["diff", "--name-only", "--no-renames", PARENT, middle],
+            &["README.md"],
+        );
+        cache_git(
+            ctx,
+            cwd,
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                middle,
+                "--",
+                ".github/workflows",
+            ],
+            &[],
+        );
+        cache_api(
+            ctx,
+            &format!("repos/{REPO}/actions/runs?head_sha={middle}&per_page=50"),
+            runs,
+        );
+        cache_api(
+            ctx,
+            &format!("repos/{REPO}/commits/{middle}/check-runs?filter=latest&per_page=100"),
+            json!({"total_count":0,"check_runs":[]}),
+        );
+        cache_api(
+            ctx,
+            &format!("repos/{REPO}/commits/{middle}/status?per_page=100"),
+            json!({"total_count":0,"sha":middle,"statuses":[]}),
+        );
+    };
+    let mut unknown = setup_base_ctx("sess-dc-middle-unknown");
+    seed_middle(&mut unknown, json!(null));
+    assert_eq!(
+        get_docs_only_carryover(
+            &mut unknown,
+            cwd,
+            SHA,
+            "main",
+            REPO,
+            &state_path,
+            &policy_path
+        ),
+        (None, "UNKNOWN intervening ancestor evidence".to_owned())
+    );
+    let mut empty = setup_base_ctx("sess-dc-middle-empty");
+    seed_middle(&mut empty, json!({"total_count":0,"workflow_runs":[]}));
+    assert_eq!(
+        get_docs_only_carryover(
+            &mut empty,
+            cwd,
+            SHA,
+            "main",
+            REPO,
+            &state_path,
+            &policy_path
+        )
+        .0
+        .unwrap()
+        .0,
+        PARENT
+    );
+    let mut cancelled = setup_base_ctx("sess-dc-middle-cancelled");
+    seed_middle(
+        &mut cancelled,
+        json!({"total_count":1,"workflow_runs":[{
+            "id":123,"workflow_id":10,"run_attempt":1,"name":"CI","path":".github/workflows/ci.yml",
+            "event":"workflow_dispatch","head_branch":"main","head_sha":middle,"status":"completed","conclusion":"cancelled",
+            "repository":{"full_name":REPO},"head_repository":{"full_name":REPO}
+        }]}),
+    );
+    assert!(
+        get_docs_only_carryover(
+            &mut cancelled,
+            cwd,
+            SHA,
+            "main",
+            REPO,
+            &state_path,
+            &policy_path
+        )
+        .1
+        .contains("UNKNOWN/non-success")
+    );
 
     // Non-skip commit returns empty reason.
     let mut noskip = setup_base_ctx("sess-dc-noskip");

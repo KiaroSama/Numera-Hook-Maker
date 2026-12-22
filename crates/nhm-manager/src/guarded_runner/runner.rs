@@ -287,6 +287,11 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
             final_exit = Some(124);
             break;
         }
+        // Query the owned job between full process inventories so short overlaps are counted.
+        #[cfg(windows)]
+        if let Some((_, active)) = job_guard.accounting() {
+            result.peak_tree_size = Some(result.peak_tree_size.unwrap_or(0).max(active));
+        }
         if last_inventory.elapsed() >= Duration::from_millis(250) {
             last_inventory = Instant::now();
             update_process_evidence(

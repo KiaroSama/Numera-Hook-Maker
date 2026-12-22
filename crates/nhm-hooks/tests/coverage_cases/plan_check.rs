@@ -231,3 +231,119 @@ fn plan_check_execute_filters_events_scans_test_files_and_deduplicates() {
     assert_eq!(dd.kind, HookResultKind::Advisory);
     assert!(dd.message.contains("::deep-debug:"));
 }
+
+#[test]
+fn configured_scan_bounds_extra_keywords_and_incomplete_evidence() {
+    use std::process::Command;
+    const CHILD: &str = "NHM_PLAN_BOUND_FIXTURE";
+    let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
+        let dir = tempdir().unwrap();
+        let test = "test_plan_check::coverage_plan_check::configured_scan_bounds_extra_keywords_and_incomplete_evidence";
+        for trip in ["0", "1"] {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, dir.path())
+                .env("NHM_PLAN_TRIP_FIXTURE", trip)
+                .env("TESTPLANCHECK_TEST_TRIP_TIME_AFTER_FILES", trip)
+                .env("HOOKMAKER_ROOT", dir.path().join("tool"))
+                .env("LOCALAPPDATA", dir.path().join("local"))
+                .env("HOME", dir.path().join("home"))
+                .env("USERPROFILE", dir.path().join("home"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        return;
+    };
+    let cfg_path = root.join("tool/hooks/Test-Plan-Check/.env");
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    let project = root.join("project");
+    fs::create_dir_all(project.join("more")).unwrap();
+    let cwd = normalize_path(&project.to_string_lossy());
+    let input = HookInput {
+        hook_event_name: Some("UserPromptSubmit".into()),
+        cwd: Some(cwd.clone()),
+        prompt: Some("investigate flarble".into()),
+        ..Default::default()
+    };
+    fs::write(
+        project.join("Test-Root.ps1"),
+        "'x' -match 'WaitForExit()'\nStart-Sleep -Milliseconds 45000\n$p.WaitForExit()\n",
+    )
+    .unwrap();
+    fs::write(project.join("more/test_child.py"), "ssh host sleep(900)\n").unwrap();
+    fs::write(&cfg_path, "TEST_PLAN_EXTRA_KEYWORDS=flarble, %%bad\nTEST_PLAN_ALWAYS_REPORT=invalid\nTEST_PLAN_MAX_FILES=1\nTEST_PLAN_MAX_FINDINGS=1\n").unwrap();
+    let state = root.join("local/HookMaker/state");
+    fs::create_dir_all(&state).unwrap();
+    let pk = runner_project_key(&cwd);
+    fs::write(
+        state.join(format!("TestTiming-{pk}-cmd.json")),
+        json!({"projectKey":pk,"samples":[{"outcome":"ok"},{"outcome":"ok"}]}).to_string(),
+    )
+    .unwrap();
+
+    if std::env::var("NHM_PLAN_TRIP_FIXTURE").as_deref() == Ok("1") {
+        let result = execute(&input, Some(ClientId::Claude));
+        assert!(
+            result.message.contains("scan time limit 5s reached"),
+            "{}",
+            result.message
+        );
+        assert!(!result.message.contains("blind sleep 45s"));
+        return;
+    }
+    let unrelated = HookInput {
+        prompt: Some("unrelated flarbles".into()),
+        ..input.clone()
+    };
+    assert_eq!(
+        execute(&unrelated, Some(ClientId::Claude)).kind,
+        HookResultKind::Silent
+    );
+    let result = execute(&input, Some(ClientId::Claude));
+    assert_eq!(result.kind, HookResultKind::Advisory);
+    for text in [
+        "blind sleep 45s",
+        "candidate-file ceiling 1 reached",
+        "findings ceiling 1 reached",
+        "TEST_PLAN_ALWAYS_REPORT must be 0 or 1",
+        "Local timing baselines: 1 commands",
+    ] {
+        assert!(
+            result.message.contains(text),
+            "missing {text}: {}",
+            result.message
+        );
+    }
+    assert!(!result.message.contains("WaitForExit() unbounded"));
+
+    fs::write(
+        &cfg_path,
+        "TEST_PLAN_EXTRA_KEYWORDS=flarble\nTEST_PLAN_ALWAYS_REPORT=1\n",
+    )
+    .unwrap();
+    fs::write(project.join("more/test_invalid.py"), [0xff, 0xfe]).unwrap();
+    let result = execute(&input, Some(ClientId::Claude));
+    assert!(
+        result
+            .message
+            .contains("files/directories could not be read"),
+        "{}",
+        result.message
+    );
+    assert!(!result.message.contains("blind sleep 900s"));
+
+    fs::write(
+        &cfg_path,
+        "TEST_PLAN_EXTRA_KEYWORDS=flarble\nTEST_PLAN_ALWAYS_REPORT=1\nTEST_PLAN_MAX_FILES=1\n",
+    )
+    .unwrap();
+    fs::write(project.join("Test-Other.ps1"), "# fixture\n").unwrap();
+    let result = execute(&input, Some(ClientId::Claude));
+    assert!(result.message.contains("candidate-file ceiling 1 reached"));
+}

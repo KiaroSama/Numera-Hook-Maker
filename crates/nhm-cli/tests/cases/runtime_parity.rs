@@ -476,8 +476,9 @@ fn ordinary_removal_clears_the_cleanup_signal_but_keeps_history_and_foreign_stat
     let id = project_hook(&env, "Test-Temp-Cleanup");
     let reg = read_install_registry(&env.tool_root);
     let root = &reg.installs[0].as_managed().unwrap().target_project_root;
-    let key = nhm_core::hash::short_hash(&nhm_core::paths::normalize_path(root).to_lowercase());
-    let state = env.local_app_data.join("HookMaker/state");
+    let key =
+        nhm_protocol::stop_ledger::get_local_project_key(&nhm_core::paths::normalize_path(root));
+    let state = env.state_dir.clone();
     fs::create_dir_all(&state).unwrap();
     let marker = state.join(format!("TestTempCleanup-result-{key}.json"));
     let history = state.join(format!("StopBlock-TestTempCleanup-{key}.txt"));

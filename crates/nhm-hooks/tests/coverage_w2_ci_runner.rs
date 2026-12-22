@@ -566,3 +566,6 @@ exit 1
 #[cfg(unix)]
 #[path = "../../nhm-core/tests/support/child_root.rs"]
 mod child_root;
+
+#[path = "coverage_w2_ci/docs_review_fleet.rs"]
+mod docs_review_fleet;

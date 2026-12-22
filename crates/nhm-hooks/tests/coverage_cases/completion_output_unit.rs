@@ -350,3 +350,105 @@ fn classify_historical_success_accounted_observations_and_pruning() {
             .any(|e| e.path.ends_with("oldok.json"))
     );
 }
+
+#[test]
+fn controlled_negative_observation_requires_matching_pin_and_prune_keeps_originals() {
+    use super::super::evidence::get_result_incident_key;
+    use nhm_core::hash::sha256_hex;
+    let dir = tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let mut ledger = CompletionLedger::load(dir.path(), root, "proj", 12);
+    let fingerprint = "current-tree";
+    let now = Utc::now();
+    let old = now - Duration::from_hours(72);
+    let observed_at = (old - Duration::from_secs(1)).to_rfc3339();
+    let result_start = old.to_rfc3339();
+    let result_end = (old + Duration::from_secs(10)).to_rfc3339();
+    let negative = json!({
+        "runId":"negative","overall":"failed","exitCode":1,"terminated":false,
+        "workingDirectory":root,"commandFingerprint":"cmd","projectFingerprint":fingerprint,
+        "startedUtc":result_start,"endedUtc":result_end,"leakedProcessIds":[]
+    });
+    let neg_path = dir.path().join("TestRunGuard-result-proj-negative.json");
+    fs::write(&neg_path, negative.to_string()).unwrap();
+    let negative_entry = StateEntry {
+        doc: negative.clone(),
+        path: neg_path.to_string_lossy().into_owned(),
+        mtime_utc: Some(old),
+    };
+    let obs = json!({"runId":"negative","runIdControlled":true,"commandFingerprint":"cmd","projectFingerprint":fingerprint,"observedUtc":observed_at});
+    let unpaired = RunEntry {
+        observed: Some(obs.clone()),
+        result_entry: None,
+        same_cmd_entry: Some(negative_entry.clone()),
+        has_observed: true,
+        matches: false,
+    };
+    let access = repo(root, "available", fingerprint);
+    assert!(!test_run_negative_accounted(
+        &unpaired,
+        &[],
+        &[],
+        &ledger,
+        &access
+    ));
+    let key = get_result_incident_key(&negative, &negative_entry.path);
+    ledger.add_resolved_incident(&key);
+    ledger.recovery_associations.insert(key, json!({"negativeReceipts":[{"runId":"negative","receiptSha256":sha256_hex(negative.to_string().as_bytes())}]}));
+    assert!(test_run_negative_accounted(
+        &unpaired,
+        &[],
+        &[],
+        &ledger,
+        &access
+    ));
+    let mut wrong = unpaired;
+    wrong.observed.as_mut().unwrap()["runId"] = json!("other");
+    assert!(!test_run_negative_accounted(
+        &wrong,
+        &[],
+        &[],
+        &ledger,
+        &access
+    ));
+
+    let clean = json!({
+        "runId":"clean","overall":"ok","exitCode":0,"terminated":false,
+        "workingDirectory":root,"commandFingerprint":"other-cmd","projectFingerprint":fingerprint,
+        "startedUtc":result_start,"endedUtc":result_end,"leakedProcessIds":[]
+    });
+    let clean_path = dir.path().join("TestRunGuard-result-proj-clean.json");
+    fs::write(&clean_path, clean.to_string()).unwrap();
+    let mut entries = vec![
+        negative_entry,
+        StateEntry {
+            doc: clean,
+            path: clean_path.to_string_lossy().into_owned(),
+            mtime_utc: Some(old),
+        },
+    ];
+    let mut observations = vec![
+        StateEntry {
+            doc: obs,
+            path: "negative-obs.json".into(),
+            mtime_utc: Some(old),
+        },
+        StateEntry {
+            doc: json!({"runId":"clean","runIdControlled":true,"commandFingerprint":"other-cmd","projectFingerprint":fingerprint,"observedUtc":observed_at}),
+            path: "clean-obs.json".into(),
+            mtime_utc: Some(old),
+        },
+    ];
+    prune_in_memory(
+        &mut entries,
+        &mut observations,
+        fingerprint,
+        "proj",
+        &mut ledger,
+    );
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].doc["runId"], "negative");
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].doc["runId"], "negative");
+    assert!(clean_path.is_file() && neg_path.is_file());
+}

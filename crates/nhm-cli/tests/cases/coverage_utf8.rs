@@ -44,6 +44,9 @@ fn reports(env: &IsolatedEnv) -> Vec<Value> {
         .unwrap()
         .filter_map(|entry| {
             let path = entry.unwrap().path();
+            if path.extension()?.to_str()? != "json" {
+                return None;
+            }
             path.file_name()
                 .unwrap()
                 .to_string_lossy()
@@ -186,6 +189,62 @@ fn utf8_baseline_persists_bom_binary_exception_and_oversized_distinctions() {
         ])
     );
     assert_eq!(report["baseline"]["partial"], false);
+}
+
+#[test]
+fn utf8_invalid_policy_and_file_ceiling_are_visible_without_modifying_input() {
+    let env = IsolatedEnv::new();
+    configure(&env, "UTF8_MAX_FILES=1\nUTF8_ADVISORY_ONLY=typo\n");
+    for file in ["first.txt", "next.txt"] {
+        fs::write(env.project.join(file), LEGACY).unwrap();
+    }
+    let start = event(&env, &env.project, "SessionStart", "policy");
+    assert!(
+        start.stdout.contains("file ceiling 1 reached"),
+        "{}",
+        start.stdout
+    );
+    assert!(
+        start.stdout.contains("UTF8_ADVISORY_ONLY"),
+        "{}",
+        start.stdout
+    );
+    assert_eq!(reports(&env)[0]["baseline"]["partial"], true);
+    assert_eq!(fs::read(env.project.join("first.txt")).unwrap(), LEGACY);
+}
+
+#[test]
+fn utf8_git_discloses_unverified_staged_data_even_when_findings_are_truncated() {
+    let env = IsolatedEnv::new();
+    let p = &env.project;
+    init_git_repo(p);
+    fs::write(p.join("base.txt"), "base").unwrap();
+    git_commit_all(p, "base");
+    configure(
+        &env,
+        "UTF8_MAX_FILE_KB=1\nUTF8_MAX_FINDINGS=1\nUTF8_EXCEPTION_FILE=custom.json\n",
+    );
+    event(&env, p, "SessionStart", "staged");
+    for file in ["a.txt", "b.txt"] {
+        fs::write(p.join(file), LEGACY).unwrap();
+    }
+    fs::write(p.join("large.txt"), "z".repeat(1025)).unwrap();
+    git(p, &["add", "--", "large.txt"]);
+    fs::write(p.join("large.txt"), "small").unwrap();
+    let stop = event(&env, p, "Stop", "staged");
+    for expected in [
+        "(+1 more)",
+        "UNVERIFIED",
+        "large.txt staged >UTF8_MAX_FILE_KB",
+        "custom.json",
+    ] {
+        assert!(
+            stop.stdout.contains(expected),
+            "missing {expected} in {}",
+            stop.stdout
+        );
+    }
+    assert_eq!(fs::read_to_string(p.join("large.txt")).unwrap(), "small");
 }
 
 #[test]

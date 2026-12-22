@@ -274,3 +274,175 @@ fn temp_cleanup_helpers_and_lifecycle_sessionstart_review_and_residue_advisory()
     assert_eq!(second_stop.kind, HookResultKind::Advisory);
     assert!(second_stop.message.contains("prior residue still present"));
 }
+
+#[test]
+fn competing_cleanup_baseline_never_overwrites_first_session_evidence() {
+    let dir = tempdir().unwrap();
+    let baseline = dir.path().join("baseline.json");
+    let initial = json!({
+        "schema":1, "projectKey":"pk", "sessionId":"s1", "scanComplete":true,
+        "candidates":[{"relPath":"first.pyc"}]
+    });
+    publish_baseline_atomic(&initial, &baseline).unwrap();
+    let same_scope = json!({
+        "schema":1, "projectKey":"pk", "sessionId":"s1", "scanComplete":false,
+        "candidates":[{"relPath":"second.pyc"}]
+    });
+    publish_baseline_atomic(&same_scope, &baseline).unwrap();
+    let bytes = fs::read(&baseline).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        initial
+    );
+    let mut foreign = same_scope;
+    foreign["sessionId"] = json!("s2");
+    assert!(
+        publish_baseline_atomic(&foreign, &baseline)
+            .unwrap_err()
+            .contains("cannot be verified")
+    );
+    assert_eq!(fs::read(&baseline).unwrap(), bytes);
+}
+
+#[test]
+fn cleanup_preserves_preexisting_artifacts_and_refuses_partial_baseline_or_extra_names() {
+    use nhm_core::clock::Utc;
+    use nhm_protocol::stop_ledger::get_local_project_key;
+    const CHILD: &str = "NHM_TEMP_CLEANUP_BOUND_FIXTURE";
+    let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
+        let dir = tempdir().unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "test_temp_cleanup::coverage_temp_cleanup::cleanup_preserves_preexisting_artifacts_and_refuses_partial_baseline_or_extra_names", "--nocapture"])
+            .env(CHILD, dir.path())
+            .env("HOOKMAKER_ROOT", dir.path().join("tool"))
+            .env("HOOKMAKER_STATE_DIR", dir.path().join("state"))
+            .env("LOCALAPPDATA", dir.path().join("local"))
+            .env("HOME", dir.path().join("home"))
+            .env("USERPROFILE", dir.path().join("home"))
+            .output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    };
+    let cfg = root.join("tool/hooks/Test-Temp-Cleanup/.env");
+    fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    fs::write(&cfg, "MAX_FINDINGS=100\nENABLE_SUBAGENT_STOP=true\n").unwrap();
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    init_git(&project);
+    let cwd = normalize_path(&project.to_string_lossy());
+    let key = get_local_project_key(&cwd);
+    let state = root.join("state");
+    let session = "fixture";
+    let (baseline, _) = resolve_session_paths(&state, &key, session);
+    let result_path = state.join(format!("TestTempCleanup-result-{key}.json"));
+    let input = HookInput {
+        hook_event_name: Some("SessionStart".into()),
+        cwd: Some(cwd.clone()),
+        session_id: Some(session.into()),
+        ..Default::default()
+    };
+    fs::write(project.join("before.pyc"), "preexisting").unwrap();
+    assert_eq!(
+        execute(&input, Some(ClientId::Claude)).kind,
+        HookResultKind::Silent
+    );
+    let original = fs::read(&baseline).unwrap();
+
+    fs::write(project.join("before.pyc"), "modified now with extra text").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(project.join("before.pyc"))
+        .unwrap()
+        .set_times(
+            fs::FileTimes::new().set_modified(std::time::SystemTime::from(
+                Utc::now() + nhm_core::clock::Duration::from_secs(10),
+            )),
+        )
+        .unwrap();
+    fs::write(project.join("new.pyc"), "candidate").unwrap();
+    let stop = HookInput {
+        hook_event_name: Some("SubagentStop".into()),
+        ..input.clone()
+    };
+    let message = execute(&stop, Some(ClientId::Claude));
+    assert_eq!(message.kind, HookResultKind::Advisory);
+    assert!(
+        message
+            .message
+            .lines()
+            .any(|line| line.contains("before.pyc")
+                && line.contains("class=ambiguous")
+                && line.contains("during-session=modified")),
+        "{}",
+        message.message
+    );
+    assert!(
+        message
+            .message
+            .lines()
+            .any(|line| line.contains("tracked.pyc") && line.contains("class=protected"))
+    );
+    assert!(
+        message
+            .message
+            .lines()
+            .any(|line| line.contains("new.pyc") && line.contains("likely-disposable"))
+    );
+
+    fs::write(&cfg, "MAX_FINDINGS=1\nENABLE_SUBAGENT_STOP=true\n").unwrap();
+    let capped = execute(&stop, Some(ClientId::Claude));
+    assert!(
+        capped.message.contains("more (MAX_FINDINGS cap)"),
+        "{}",
+        capped.message
+    );
+
+    let bad_names = (0..201)
+        .map(|n| format!("custom{n}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    fs::write(
+        &cfg,
+        format!("ENABLE_SUBAGENT_STOP=true\nEXTRA_CANDIDATE_NAMES={bad_names};../unknown\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        execute(&stop, Some(ClientId::Claude)).kind,
+        HookResultKind::Silent
+    );
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(&result_path).unwrap()).unwrap();
+    assert_eq!(result["category"], "partial");
+    assert!(
+        result["partialCauses"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("extra-names-unsupported"))
+    );
+
+    fs::write(&cfg, "ENABLE_SUBAGENT_STOP=true\n").unwrap();
+    let mut invalid: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let entries = invalid["candidates"].as_array_mut().unwrap();
+    entries.push(entries[0].clone());
+    fs::write(&baseline, invalid.to_string()).unwrap();
+    assert_eq!(
+        execute(&stop, Some(ClientId::Claude)).kind,
+        HookResultKind::Silent
+    );
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(&result_path).unwrap()).unwrap();
+    assert_eq!(result["category"], "partial");
+    assert!(
+        result["partialCauses"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("classification-incomplete"))
+    );
+    assert!(project.join("before.pyc").exists());
+    assert!(project.join("new.pyc").exists());
+}

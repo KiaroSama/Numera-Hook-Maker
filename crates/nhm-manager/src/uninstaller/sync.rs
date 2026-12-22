@@ -160,3 +160,65 @@ pub(super) fn retire(record: &InstallRecord, complete: bool, preview: bool) -> R
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sync_retirement_rejects_ambiguous_profile_routes_and_unsafe_paths() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = temp.path();
+        let config = root.join("sync.json");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&destination).unwrap();
+        let record = InstallRecord {
+            id: "record".into(),
+            profile: "Main".into(),
+            config_path: config.to_string_lossy().into_owned(),
+            target_project_root: source.to_string_lossy().into_owned(),
+            ..InstallRecord::default()
+        };
+        assert!(retire(&record, false, true).is_ok());
+        assert!(retire(&record, true, true).unwrap_err().contains("Missing"));
+        let route =
+            json!({"id":"route","source":{"root":source},"destination":{"root":destination}});
+        let duplicate_profiles =
+            json!({"profiles":[{"id":"Main","routes":[route]},{"id":"Main","routes":[]}]});
+        fs::write(&config, duplicate_profiles.to_string()).unwrap();
+        assert!(
+            retire(&record, false, true)
+                .unwrap_err()
+                .contains("Duplicate sync profile")
+        );
+        let duplicate_routes = json!({"profiles":[{"id":"Main","routes":[route,route]}]});
+        fs::write(&config, duplicate_routes.to_string()).unwrap();
+        assert!(
+            retire(&record, false, true)
+                .unwrap_err()
+                .contains("Duplicate route")
+        );
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            duplicate_routes.to_string()
+        );
+        let mut escaped = route.clone();
+        escaped["destination"]["directory"] = json!("../outside");
+        let invalid = json!({"profiles":[{"id":"Main","routes":[escaped]}]});
+        fs::write(&config, invalid.to_string()).unwrap();
+        assert!(
+            retire(&record, true, true)
+                .unwrap_err()
+                .contains("contained destination")
+        );
+        let peer = json!({"id":"other","source":{"root":root.join("other")},"destination":{"root":destination}});
+        let exact = json!({"profiles":[{"id":"Main","routes":[route,peer]},{"id":"main","routes":[route]}]});
+        fs::write(&config, exact.to_string()).unwrap();
+        retire(&record, false, false).unwrap();
+        let updated: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+        assert_eq!(updated["profiles"][0]["routes"], json!([peer]));
+        assert_eq!(updated["profiles"][1]["routes"], json!([route]));
+    }
+}

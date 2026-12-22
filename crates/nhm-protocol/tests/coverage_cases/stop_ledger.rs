@@ -19,11 +19,30 @@ fn state_labels_project_keys_budget_and_agent_keys_follow_contract() {
     assert_eq!(StopLedgerReadState::Unsupported.as_str(), "unsupported");
 
     assert_eq!(get_stop_project_key("   "), short_hash(""));
-    assert_eq!(
-        get_stop_project_key("C:/Repo/Sub/"),
-        get_stop_project_key("c:\\repo\\sub")
-    );
-    assert_eq!(get_stop_project_key("C:").len(), 10);
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            get_stop_project_key("C:/Repo/Sub/"),
+            get_stop_project_key("c:\\repo\\sub")
+        );
+        assert_eq!(get_stop_project_key("C:").len(), 10);
+    }
+    #[cfg(not(windows))]
+    {
+        assert_ne!(
+            get_stop_project_key("/Repo/Sub"),
+            get_stop_project_key("/repo/sub")
+        );
+        assert_ne!(
+            get_stop_project_key("/repo/sub"),
+            get_stop_project_key("/repo\\sub")
+        );
+        assert_eq!(
+            get_stop_project_key("/Repo/Sub/"),
+            get_stop_project_key("/Repo/./Sub")
+        );
+        assert!(get_stop_project_key("/Repo/Sub").starts_with("v2-"));
+    }
     assert!(
         get_stop_ledger_path("c:/repo")
             .unwrap()

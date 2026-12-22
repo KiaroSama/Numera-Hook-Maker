@@ -1,7 +1,7 @@
 use std::{env, fs, path::Path, process::Command};
 
 use nhm_hooks::{mcp_usage_check, rules_check, skills_check};
-use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
+use nhm_protocol::client::{ClientId, HookInput, HookResultKind, deliver_hook_result};
 use serde_json::json;
 
 fn write(root: &Path, rel: &str, body: impl AsRef<[u8]>) {
@@ -272,14 +272,20 @@ fn mcp_usage_check_execute_covers_pretool_session_prompts_and_stop_enforcement()
             "tool_input": {}
         }))
         .unwrap();
+        let first_headless = mcp_usage_check::execute(&ad_headless, Some(ClientId::Claude));
+        assert!(first_headless.message.contains("DESKTOP HEADLESS"));
         assert!(
-            mcp_usage_check::execute(&ad_headless, Some(ClientId::Claude))
-                .message
-                .contains("DESKTOP HEADLESS")
+            deliver_hook_result(&first_headless, Some(&ad_headless), |_| Ok(()))
+                .unwrap()
+                .emitted
         );
-        assert_eq!(
-            mcp_usage_check::execute(&ad_headless, Some(ClientId::Claude)).kind,
-            HookResultKind::Silent
+        let repeat_headless = mcp_usage_check::execute(&ad_headless, Some(ClientId::Claude));
+        assert!(
+            !deliver_hook_result(&repeat_headless, Some(&ad_headless), |_| panic!(
+                "duplicate reached sink"
+            ))
+            .unwrap()
+            .emitted
         );
         let ad_headed = HookInput::from_value(json!({
             "cwd": proj,
@@ -318,6 +324,11 @@ fn mcp_usage_check_execute_covers_pretool_session_prompts_and_stop_enforcement()
         let up1 = mcp_usage_check::execute(&up, Some(ClientId::Claude));
         assert!(up1.message.contains("rust-anything"), "{}", up1.message);
         assert!(up1.message.contains("RESEARCH:"), "{}", up1.message);
+        assert!(
+            deliver_hook_result(&up1, Some(&up), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
         assert_eq!(
             mcp_usage_check::execute(&up, Some(ClientId::Claude)).kind,
             HookResultKind::Silent

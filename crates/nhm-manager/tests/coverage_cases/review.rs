@@ -116,18 +116,9 @@ fn init_temp_git_repo(dir: &Path, remote_url: &str) -> String {
     head
 }
 
-fn install_current_ci_record(
-    tool_root: &Path,
-    project_root: &Path,
-    record_id: &str,
-    client: &str,
-    runtime_dir: &Path,
-) -> InstallRecord {
+fn install_current_ci_record(tool_root: &Path, project_root: &Path, client: &str) -> InstallRecord {
     use crate::installer::install::{InstallRequest, install_hook};
-    use crate::registry::model::{InstallRegistry, RegistryRecord};
-    use crate::registry::storage::save_install_registry;
 
-    fs::create_dir_all(runtime_dir).unwrap();
     fs::create_dir_all(tool_root.join("bin")).unwrap();
     #[cfg(windows)]
     fs::write(tool_root.join("bin").join("Numera Hook Maker.exe"), b"").unwrap();
@@ -148,28 +139,7 @@ fn install_current_ci_record(
         skip_registry_write: false,
     });
     assert_ne!(report.overall, crate::results::OverallResult::Failed);
-    let mut rec = report.record.unwrap();
-    rec.id = record_id.to_owned();
-    if let Some(Some(sub)) = rec.clients.get_mut(client) {
-        sub.runtime_script = runtime_dir
-            .join("ci-hook.exe")
-            .to_string_lossy()
-            .into_owned();
-    }
-    fs::write(
-        runtime_dir.join(".hookmaker-runtime.json"),
-        serde_json::to_vec(&json!({
-            "recordId": record_id,
-            "client": client,
-            "friendlyName": "Ci-Status-Check"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut reg = InstallRegistry::default();
-    reg.installs.push(RegistryRecord::Managed(rec.clone()));
-    save_install_registry(tool_root, &reg).unwrap();
-    rec
+    report.record.unwrap()
 }
 
 #[test]
@@ -177,7 +147,29 @@ fn select_review_target_checks_record_staleness_client_and_owner_metadata() {
     use crate::registry::model::{InstallRegistry, RegistryRecord};
     use crate::registry::storage::save_install_registry;
 
-    let temp = tempfile::tempdir().unwrap();
+    const CHILD: &str = "NHM_CI165_REVIEW_ISOLATED";
+    let Some(root) = child_root::resolve(CHILD) else {
+        let root = tempfile::tempdir().unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ci_tools::review::coverage_review_tests::select_review_target_checks_record_staleness_client_and_owner_metadata", "--nocapture"])
+            .current_dir(root.path())
+            .env(CHILD, root.path())
+            .env("HOOKMAKER_STATE_DIR", root.path().join("registry"))
+            .env("LOCALAPPDATA", root.path().join("localdata"))
+            .env("XDG_DATA_HOME", root.path().join("localdata"))
+            .env("HOME", root.path().join("home"))
+            .env("USERPROFILE", root.path().join("home"))
+            .output().unwrap();
+        assert!(
+            out.status.success(),
+            "isolated review failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    };
+
+    let temp = tempfile::tempdir_in(root).unwrap();
     let tool_root = dunce::canonicalize(temp.path().join("tool").as_path()).unwrap_or_else(|_| {
         fs::create_dir_all(temp.path().join("tool")).unwrap();
         dunce::canonicalize(temp.path().join("tool")).unwrap()
@@ -185,7 +177,6 @@ fn select_review_target_checks_record_staleness_client_and_owner_metadata() {
     let proj = temp.path().join("proj");
     fs::create_dir_all(&proj).unwrap();
     let proj = dunce::canonicalize(&proj).unwrap();
-    let runtime_dir = temp.path().join("runtime");
 
     let mut req = request();
     req.tool_root = tool_root.clone();
@@ -195,34 +186,49 @@ fn select_review_target_checks_record_staleness_client_and_owner_metadata() {
     // Missing record
     assert_eq!(select_review_target(&req).unwrap_err(), "record-missing");
 
-    // Valid current record with matching metadata succeeds
-    let mut rec = install_current_ci_record(&tool_root, &proj, "abcdef1234", "codex", &runtime_dir);
+    // The installer publishes a real native registration with its own record identity.
+    let rec = install_current_ci_record(&tool_root, &proj, "codex");
+    req.record_id = rec.id.clone();
     let sel = select_review_target(&req).unwrap();
-    assert_eq!(sel.policy_path, runtime_dir.join("_ci-policy.json"));
-    assert_eq!(sel.directory, runtime_dir);
-    assert_eq!(sel.metadata_bytes_hash.len(), 64);
-
-    // Mismatched metadata field -> identity-changed
-    let meta_path = runtime_dir.join(".hookmaker-runtime.json");
-    let orig_meta = fs::read(&meta_path).unwrap();
-    fs::write(
-        &meta_path,
-        br#"{"recordId":"0000000000","client":"codex","friendlyName":"Ci-Status-Check"}"#,
-    )
-    .unwrap();
-    assert_eq!(select_review_target(&req).unwrap_err(), "identity-changed");
-
-    // Invalid JSON metadata -> identity-changed
-    fs::write(&meta_path, b"{not json").unwrap();
-    assert_eq!(select_review_target(&req).unwrap_err(), "identity-changed");
-
-    // Missing metadata file -> validation-unverified
-    fs::remove_file(&meta_path).unwrap();
+    let policy_path = native_policy_path(&tool_root, &req.record_id, "codex").unwrap();
+    assert_eq!(sel.policy_path, policy_path);
+    assert_eq!(sel.directory, policy_path.parent().unwrap());
+    let rec = get_install_record_by_id(&tool_root, &req.record_id).unwrap();
     assert_eq!(
-        select_review_target(&req).unwrap_err(),
-        "validation-unverified"
+        sel.record, rec,
+        "registry changed between read-only selections"
     );
-    fs::write(&meta_path, &orig_meta).unwrap();
+    assert_eq!(
+        sel.metadata_bytes_hash,
+        sha256_hex(&serde_json::to_vec(&sel.record).unwrap())
+    );
+    let fresh = select_review_target(&req).unwrap();
+    assert_eq!(
+        fresh.record, sel.record,
+        "fresh review selected different registry evidence"
+    );
+    assert_eq!(
+        fresh.metadata_bytes_hash, sel.metadata_bytes_hash,
+        "stable registry must produce the same binding hash"
+    );
+
+    // A fabricated legacy runtime path cannot authorize a native review.
+    let mut tampered = rec.clone();
+    tampered
+        .clients
+        .get_mut("codex")
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .runtime_script = temp
+        .path()
+        .join("unowned/runtime.exe")
+        .to_string_lossy()
+        .into_owned();
+    let mut reg = InstallRegistry::default();
+    reg.installs.push(RegistryRecord::Managed(tampered));
+    save_install_registry(&tool_root, &reg).unwrap();
+    assert_eq!(select_review_target(&req).unwrap_err(), "identity-changed");
 
     // Non-Ci-Status-Check friendly_name -> identity-changed
     let mut wrong_hook = rec.clone();
@@ -250,11 +256,8 @@ fn select_review_target_checks_record_staleness_client_and_owner_metadata() {
     assert_eq!(select_review_target(&req).unwrap_err(), "payload-stale");
     fs::write(&settings_file, &settings_backup).unwrap();
 
-    // Missing client entry -> client-missing
-    rec.clients.remove("codex");
-    let mut reg = InstallRegistry::default();
-    reg.installs.push(RegistryRecord::Managed(rec));
-    save_install_registry(&tool_root, &reg).unwrap();
+    // The current Codex record cannot authorize another client's review.
+    req.client = "claude".to_owned();
     assert_eq!(select_review_target(&req).unwrap_err(), "client-missing");
 }
 
@@ -407,18 +410,17 @@ fn run_ci_workload_review_refuses_unavailable_repo_and_forbidden_policy_fields()
     let temp = tempfile::tempdir().unwrap();
     let tool_root = temp.path().join("tool");
     let proj = temp.path().join("proj");
-    let runtime_dir = temp.path().join("runtime");
     fs::create_dir_all(&tool_root).unwrap();
     fs::create_dir_all(&proj).unwrap();
     let tool_root = dunce::canonicalize(&tool_root).unwrap();
     let proj = dunce::canonicalize(&proj).unwrap();
 
-    let _rec = install_current_ci_record(&tool_root, &proj, "abcdef1234", "codex", &runtime_dir);
+    let rec = install_current_ci_record(&tool_root, &proj, "codex");
     let policy_path = temp.path().join("policy.json");
 
     let mut req = request();
     req.tool_root = tool_root.clone();
-    req.record_id = "abcdef1234".to_owned();
+    req.record_id = rec.id.clone();
     req.client = "codex".to_owned();
     req.policy_path = policy_path.clone();
 
@@ -526,3 +528,6 @@ fn native_review_uses_client_specific_paths_without_shared_binary_metadata() {
     assert!(native_policy_path(&req.tool_root, "../outside", "claude").is_none());
     assert!(native_policy_path(&req.tool_root, &req.record_id, "../other").is_none());
 }
+
+#[path = "../../../nhm-core/tests/support/child_root.rs"]
+mod child_root;

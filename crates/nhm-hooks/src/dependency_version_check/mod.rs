@@ -1,6 +1,9 @@
 //! Port of `hooks/Dependency-Version-Check/` (`Dependency-Version-Check.ps1` + `_pythonscope.ps1`).
 
+mod action_refs;
 mod python_scope;
+
+use action_refs::{ACTION_USES, action_release_major};
 
 pub use python_scope::{get_normalized_python_name, get_requirement_name};
 
@@ -32,30 +35,6 @@ use python_scope::{
 
 const HOOK_NAME: &str = "Dependency-Version-Check";
 const DECISION_LINE: &str = "Dependency decisions: <name>=update|keep|defer (<reason>) (or \"Dependency decisions: none - <reason>\")";
-
-static ACTION_USES: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
-    Regex::new(r#"(?im)^[ \t]*-?[ \t]*uses[ \t]*:[ \t]*["']?([^\s"'#@]+)@([^\s"'#]+)["']?[ \t]*(?:#[^\r\n]*)?$"#).ok()
-});
-
-fn action_release_major(reference: &str) -> Option<u32> {
-    if reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let digits = reference
-        .strip_prefix('v')
-        .or_else(|| reference.strip_prefix('V'))
-        .unwrap_or(reference);
-    let parts: Vec<_> = digits.split('.').collect();
-    if parts.is_empty()
-        || parts.len() > 3
-        || parts
-            .iter()
-            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    parts[0].parse().ok()
-}
 
 /// Executes `Dependency-Version-Check` for the supplied hook input and resolved client.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
@@ -777,7 +756,15 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         if let Some(parent) = sp.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let body = format!("{fingerprint}\n{}\n{report}", Utc::now().to_rfc3339());
+        let stored_report = if report.is_empty() {
+            python_scope::COMPLETE_EMPTY_REPORT
+        } else {
+            &report
+        };
+        let body = format!(
+            "{fingerprint}\n{}\n{stored_report}",
+            Utc::now().to_rfc3339()
+        );
         let _ = fs::write(sp, body);
     }
     if report_lines.is_empty() {

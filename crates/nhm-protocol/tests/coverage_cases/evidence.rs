@@ -325,7 +325,7 @@ fn structural_refresh_finding_and_gate_fingerprint_work_end_to_end() {
     if let Some(sdir) = hookmaker_state_dir() {
         cleanup.0.push(sdir.join(format!(
             "{gate_name}-gate-{}.txt",
-            short_hash(&cwd.to_lowercase())
+            crate::stop_ledger::get_local_project_key(cwd)
         )));
     }
     assert!(test_new_gate_fingerprint(&gate_name, cwd, "fp-1"));

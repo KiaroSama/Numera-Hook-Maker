@@ -110,6 +110,12 @@ fn relocate_flow_accepts_single_guess_on_enter_and_batches_registry() {
     let mut old_rec = inst.record.unwrap();
     old_rec.target_project_root = old_proj.to_string_lossy().into_owned();
 
+    old_rec.id = nhm_manager::registry::model::derive_install_record_id(
+        &old_rec.friendly_name,
+        &old_rec.target_project_root,
+        &old_rec.profile,
+    );
+
     // Put matching runtime metadata so Tier 1 proves NewName == OldName.
     let meta_dir = new_proj.join(".claude/hooks/Numera-Hook-Maker/Rules-Check");
     fs::create_dir_all(&meta_dir).unwrap();

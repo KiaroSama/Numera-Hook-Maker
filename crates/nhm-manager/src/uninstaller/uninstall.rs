@@ -379,6 +379,7 @@ fn edit_client(
     let name = &record.friendly_name;
     let source = &record.internal_name;
     let profile = &record.profile;
+    let registered = nhm_core::tokens::tokenize_command(&sub.command);
     for (ev, event) in hooks.iter() {
         for group in event.as_array().ok_or("Invalid event groups.")? {
             for handler in group
@@ -386,6 +387,21 @@ fn edit_client(
                 .and_then(Value::as_array)
                 .ok_or("Invalid handler group.")?
             {
+                // Reject ambiguous native registrations before pruning any verified siblings.
+                for field in ["command", "commandWindows", "command_windows"] {
+                    let Some(command) = handler.get(field).and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if registered.len() >= 3
+                        && registered[1] == "hook"
+                        && nhm_core::tokens::tokenize_command(command).starts_with(&registered[..3])
+                        && nhm_protocol::receipts::parse_native_hook_command(command).is_err()
+                    {
+                        return Err(format!(
+                            "Registration for {name} has changed. Review {client} settings."
+                        ));
+                    }
+                }
                 if handler_belongs_to_install(handler, name, source, profile)
                     && (!sub.events.contains(ev)
                         || (client == "codex"

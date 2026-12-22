@@ -118,19 +118,14 @@ fn wait_for_active(fixture: &Fixture, run_id: &str) -> Value {
 #[test]
 fn cli_default_state_is_visible_to_completion_reader_and_export_preserves_canonical_receipt() {
     let fixture = Fixture::new();
-    let (executable, args): (&str, &[&str]) = if cfg!(windows) {
-        (
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Start-Sleep -Seconds 2; Write-Output 'fixture-done'",
-            ],
-        )
-    } else {
-        ("sh", &["-c", "sleep 2; printf 'fixture-done\\n'"])
-    };
+    let exe = std::env::current_exe().unwrap();
+    let executable = exe.to_str().unwrap();
+    let args = &[
+        "--exact",
+        "fixture_print_progress",
+        "--ignored",
+        "--nocapture",
+    ];
     let run = "live-run:1";
     let child = fixture.start(run, executable, args, "10", None);
     let marker = wait_for_active(&fixture, run);
@@ -195,29 +190,21 @@ fn cli_default_state_is_visible_to_completion_reader_and_export_preserves_canoni
 #[test]
 fn inherited_pipe_holder_is_bounded_and_terminal_evidence_retained() {
     let fixture = Fixture::new();
-    let (executable, args): (&str, &[&str]) = if cfg!(windows) {
-        (
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 8' -NoNewWindow; Start-Sleep -Milliseconds 500; Write-Output 'parent-exit'",
-            ],
-        )
-    } else {
-        (
-            "sh",
-            &["-c", "sleep 8 & sleep 0.5; printf 'parent-exit\\n'"],
-        )
-    };
+    let exe = std::env::current_exe().unwrap();
+    let executable = exe.to_str().unwrap();
+    let args = &[
+        "--exact",
+        "fixture_inherit_pipe",
+        "--ignored",
+        "--nocapture",
+    ];
     let start = Instant::now();
     let output = fixture
-        .start("inherited-pipe", executable, args, "2", None)
+        .start("inherited-pipe", executable, args, "4", None)
         .wait_with_output()
         .unwrap();
     assert!(
-        start.elapsed() < Duration::from_secs(7),
+        start.elapsed() < Duration::from_secs(9),
         "pipe outlived deadline: {:?}",
         start.elapsed()
     );
@@ -308,4 +295,42 @@ fn rejected_windows_memory_configuration_never_runs_the_unassigned_child() {
     assert!(!fixture.project.join("must-not-start.txt").exists());
     assert!(fixture.entries("result").is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("memory cap is out of range"));
+}
+
+// Native child fixtures keep shell startup and command parsing out of deadline tests.
+#[test]
+#[ignore = "launched only by the guarded receipt test"]
+fn fixture_print_progress() {
+    thread::sleep(Duration::from_secs(2));
+    println!("\nfixture-done");
+    std::process::exit(0);
+}
+
+#[test]
+#[ignore = "launched only as the inherited-pipe descendant"]
+fn fixture_pipe_waiter() {
+    fs::write("pipe-ready", []).unwrap();
+    thread::sleep(Duration::from_secs(12));
+}
+
+#[test]
+#[ignore = "launched only by the inherited pipe test"]
+fn fixture_inherit_pipe() {
+    let executable = std::env::current_exe().unwrap();
+    let mut waiter = Command::new(executable)
+        .args(["--exact", "fixture_pipe_waiter", "--ignored", "--nocapture"])
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !Path::new("pipe-ready").is_file() {
+        if start.elapsed() > Duration::from_secs(3) {
+            waiter.kill().unwrap();
+            waiter.wait().unwrap();
+            panic!("pipe holder did not start");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(1600));
+    println!("\nparent-exit");
+    std::process::exit(0);
 }

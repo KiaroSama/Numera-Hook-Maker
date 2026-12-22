@@ -82,8 +82,8 @@ Use `--json` for counts and the proposed relocations. A requested `--log-path`
 writes an audit log even during preview.
 
 - `--only-project <folder-or-root>` limits the operation to matching project records.
-  Names match case-insensitively and can select multiple projects. Use an absolute
-  path to distinguish identically named projects.
+  Windows ignores letter case. Linux requires an exact case match. A folder name
+  can select multiple projects. Use an absolute path to select just one.
 - Repeat `--marker file[:literal]` to require a file beside the runtime and optionally
   a case-sensitive substring. For native hooks this is the binary directory.
 - `--compare` reports registration drift and checks runtime bytes or the hashes

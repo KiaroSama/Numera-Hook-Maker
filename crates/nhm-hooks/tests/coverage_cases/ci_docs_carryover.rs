@@ -306,3 +306,149 @@ fn docs_carryover_and_semantic_consumer_checks_fail_closed() {
     );
     assert!(res.is_none() && reason.contains("UNKNOWN"));
 }
+
+#[test]
+fn regression_automatic_reader_inspection_blocks_unreviewed_semantics_and_bounds() {
+    use super::{DOCS_READER_PATTERN, collect_reviewed_reader_candidates};
+    let dir = TempDir::new().unwrap();
+    let docs = vec!["README.md".to_owned()];
+    let seed = |literal: &[&str], readers: &[&str], tree: &[&str]| {
+        let mut ctx = make_ctx(&dir);
+        cache_git(
+            &mut ctx,
+            &["ls-tree", "-r", "--name-only", SHA],
+            &["README.md", "src/lib.rs", "Cargo.lock"],
+        );
+        cache_git(
+            &mut ctx,
+            &[
+                "grep",
+                "--threads=1",
+                "-I",
+                "-l",
+                "-i",
+                "-F",
+                "-e",
+                "README.md",
+                "-e",
+                "README.md",
+                SHA,
+                "--",
+            ],
+            literal,
+        );
+        cache_git(
+            &mut ctx,
+            &[
+                "grep",
+                "--threads=1",
+                "-I",
+                "-l",
+                "-i",
+                "-E",
+                "-e",
+                DOCS_READER_PATTERN,
+                SHA,
+                "--",
+            ],
+            readers,
+        );
+        cache_git(&mut ctx, &["ls-tree", "-r", "-l", SHA], tree);
+        ctx
+    };
+    let spec = format!("{SHA}:src/lib.rs");
+    for (literal, reader, body, expected) in [
+        (
+            true,
+            true,
+            "let t=include_str!(\"README.md\");",
+            "Semantic doc build:",
+        ),
+        (
+            false,
+            true,
+            "let t=read_text(\"other\");",
+            "UNKNOWN reader:",
+        ),
+        (true, false, "const DOC=\"README.md\";", "Semantic doc ref:"),
+        (true, false, "prettier --check README.md", ""),
+        (
+            true,
+            false,
+            "prettier --plugin foo README.md",
+            "Semantic doc ref:",
+        ),
+    ] {
+        let literal_set = if literal { vec![spec.as_str()] } else { vec![] };
+        let reader_set = if reader { vec![spec.as_str()] } else { vec![] };
+        let mut ctx = seed(&literal_set, &reader_set, &[]);
+        cache_git(&mut ctx, &["show", &spec], &[body]);
+        let reason = test_docs_have_semantic_consumers(&mut ctx, "repo", SHA, &docs);
+        if expected.is_empty() {
+            assert!(reason.is_none(), "{reason:?}");
+        } else {
+            assert!(
+                reason.is_some_and(|value| value.contains(expected)),
+                "{body}"
+            );
+        }
+    }
+    let doc = format!("{SHA}:notes.md");
+    let lock = format!("{SHA}:Cargo.lock");
+    let mut harmless = seed(&[&doc], &[&lock], &[]);
+    cache_git(
+        &mut harmless,
+        &["show", &doc],
+        &["A plain README.md reference."],
+    );
+    cache_git(
+        &mut harmless,
+        &["show", &lock],
+        &[
+            "version = 4",
+            "[[package]]",
+            "name = \"demo\"",
+            "version = \"1.0.0\"",
+        ],
+    );
+    assert!(test_docs_have_semantic_consumers(&mut harmless, "repo", SHA, &docs).is_none());
+    let many: Vec<_> = (0..257).map(|i| format!("{SHA}:src/{i}.rs")).collect();
+    let members: Vec<_> = many.iter().map(String::as_str).collect();
+    let mut cap = seed(&members, &[], &[]);
+    assert!(
+        test_docs_have_semantic_consumers(&mut cap, "repo", SHA, &docs)
+            .unwrap()
+            .contains(">100")
+    );
+    let mut huge = seed(&[&spec], &[], &[]);
+    cache_git(&mut huge, &["show", &spec], &[&"x".repeat(1_048_577)]);
+    assert!(
+        test_docs_have_semantic_consumers(&mut huge, "repo", SHA, &docs)
+            .unwrap()
+            .contains(">1MiB")
+    );
+
+    let mut unknown = seed(&["invalid-prefix"], &[], &[]);
+    assert!(collect_reviewed_reader_candidates(&mut unknown, "repo", SHA, &docs).is_none());
+    let mut bad_reader = seed(&[], &["invalid-prefix"], &[]);
+    assert!(collect_reviewed_reader_candidates(&mut bad_reader, "repo", SHA, &docs).is_none());
+    for tree in [
+        vec!["invalid"],
+        vec!["120000 blob b 5\tsrc/lib.rs"],
+        vec!["100644 blob b 5\tsrc/lib.rs", "100644 blob b 5\tsrc/lib.rs"],
+        vec!["100644 blob b 16777217\tsrc/lib.rs"],
+        vec!["100644 blob b 5\tother.rs"],
+    ] {
+        let mut ctx = seed(&[&spec], &[], &tree);
+        assert!(
+            collect_reviewed_reader_candidates(&mut ctx, "repo", SHA, &docs).is_none(),
+            "{tree:?}"
+        );
+    }
+    let tree: Vec<_> = (0..257)
+        .map(|i| format!("100644 blob b 5\tsrc/{i}.rs"))
+        .collect();
+    let tree: Vec<_> = tree.iter().map(String::as_str).collect();
+    let mut cap = seed(&members, &[], &tree);
+    assert!(collect_reviewed_reader_candidates(&mut cap, "repo", SHA, &docs).is_none());
+}

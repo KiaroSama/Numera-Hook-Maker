@@ -688,4 +688,75 @@ mod deadline_tests {
         assert!(timed.stderr.contains("timeout"));
         assert!(start.elapsed() < Duration::from_secs(4));
     }
+
+    #[test]
+    fn bridge_rejects_invalid_commands_and_bounds_duplex_output() {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let invalid = run_single_handler(
+            "\"/bin/Numera Hook Maker\" hook Secrets-Check --client claude --unexpected value",
+            "",
+            tmp.path(),
+            1,
+        );
+        assert_eq!(invalid.exit_code, 2);
+        assert!(invalid.stderr.contains("Invalid native registration"));
+        assert!(
+            run_single_handler("   ", "", tmp.path(), 1)
+                .stderr
+                .contains("Empty handler")
+        );
+        let (clean, large) = if cfg!(windows) {
+            (
+                "cmd.exe /d /c exit 0",
+                "powershell.exe -NoProfile -Command \"[Console]::Out.Write(('x'*1200000));[Console]::Error.Write(('y'*1200000))\"",
+            )
+        } else {
+            (
+                "/bin/sh -c 'exit 0'",
+                "/bin/sh -c 'head -c 1200000 /dev/zero; head -c 1200000 /dev/zero >&2'",
+            )
+        };
+        let output = run_single_handler(large, "", tmp.path(), 10);
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
+        assert_eq!(output.stdout.len(), 1024 * 1024);
+        assert_eq!(output.stderr.len(), 1024 * 1024);
+        let rejected = run_single_handler(clean, &"x".repeat(1024 * 1024), tmp.path(), 5);
+        assert_eq!(rejected.exit_code, 2);
+        assert!(rejected.stderr.contains("deliver handler input"));
+    }
+
+    #[test]
+    fn bridge_preserves_unrelated_generated_document_keys_and_rejects_missing_binary() {
+        let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = tmp.path();
+        let binary = root.join(if cfg!(windows) {
+            "Numera Hook Maker.exe"
+        } else {
+            "Numera Hook Maker"
+        });
+        fs::write(&binary, "synthetic path").unwrap();
+        let binary = binary.to_string_lossy();
+        write_antigravity_bridge(root, &binary).unwrap();
+        let path = root.join(".agents/hooks.json");
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        doc["user-hook"] = json!({"user":true});
+        fs::write(&path, doc.to_string()).unwrap();
+        assert!(bridges_current(root, &binary, true, false));
+        fs::remove_file(Path::new(binary.as_ref())).unwrap();
+        assert!(!bridges_current(root, &binary, true, false));
+        assert!(remove_antigravity_bridge_if_unused(root).unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            json!({"user-hook":{"user":true}})
+        );
+        assert!(!remove_antigravity_bridge_if_unused(root).unwrap());
+        assert_eq!(
+            try_execute_upstream_bridge_event("antigravity", "  ").unwrap(),
+            "{}"
+        );
+        assert!(try_execute_upstream_bridge_event("antigravity", "[]").is_err());
+        assert!(
+            try_execute_upstream_bridge_event("antigravity", r#"{"cwd":"a","CWD":"b"}"#).is_err()
+        );
+    }
 }

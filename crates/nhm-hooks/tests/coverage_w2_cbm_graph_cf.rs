@@ -11,7 +11,7 @@ use nhm_hooks::cloudflare_deploy::acknowledgment::{
     test_deployment_acknowledgment, test_deployment_evidence_document,
 };
 use nhm_hooks::{cbm_read_check, cbm_update_check, cloudflare_deploy, graph_update_check};
-use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
+use nhm_protocol::client::{ClientId, HookInput, HookResultKind, deliver_hook_result};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -276,6 +276,11 @@ fn cbm_read_and_update_checks_cover_absent_indexed_block_stale_and_cooldown() {
         let b1 = cbm_update_check::execute(&stop_blk, Some(ClientId::Claude));
         assert_eq!(b1.kind, HookResultKind::Block);
         assert!(b1.message.contains("CBM UPDATE CHECK"));
+        assert!(
+            deliver_hook_result(&b1, Some(&stop_blk), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
         // Same fingerprint stays silent on immediate repeat.
         assert_eq!(
             cbm_update_check::execute(&stop_blk, Some(ClientId::Claude)).kind,
@@ -300,6 +305,11 @@ fn cbm_read_and_update_checks_cover_absent_indexed_block_stale_and_cooldown() {
         let s1 = cbm_update_check::execute(&sub_in, Some(ClientId::Claude));
         assert_eq!(s1.kind, HookResultKind::Context);
         assert!(s1.message.contains("Code newer than index"));
+        assert!(
+            deliver_hook_result(&s1, Some(&sub_in), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
         assert_eq!(
             cbm_update_check::execute(&sub_in, Some(ClientId::Claude)).kind,
             HookResultKind::Silent
@@ -352,7 +362,12 @@ fn graph_update_check_covers_stale_markdown_and_cooldown() {
         assert!(out.message.contains("graph.json stale"));
         assert!(out.message.contains("Covered Markdown changed"));
 
-        // Cooldown silences repeat.
+        // Cooldown silences repeat following successful delivery.
+        assert!(
+            deliver_hook_result(&out, Some(&sub), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
         assert_eq!(
             graph_update_check::execute(&sub, Some(ClientId::Claude)).kind,
             HookResultKind::Silent
@@ -448,6 +463,12 @@ fn cloudflare_deploy_covers_release_ready_ci_and_acknowledgment_lifecycle() {
         // Cooldown file exists and suppresses repeat.
         let cd_path =
             get_deployment_cooldown_path(cwd, "claude", &sha2, &wrangler, &state_dir).unwrap();
+        assert!(!cd_path.exists());
+        assert!(
+            deliver_hook_result(&out, Some(&stop), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
         assert!(cd_path.is_file());
         assert_eq!(
             cloudflare_deploy::execute(&stop, Some(ClientId::Claude)).kind,

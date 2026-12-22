@@ -129,7 +129,8 @@ fn status_scan_finds_projects_under_ordinary_build_dist_and_target_folders() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     let result: serde_json::Value =
         serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
-    assert_eq!(result["overall"], "ok");
+    assert_eq!(result["overall"], "partial");
+    assert_eq!(result["coverage"]["complete"], false);
     assert_eq!(result["counts"]["settingsFiles"], 3);
     assert_eq!(result["counts"]["logicalHooks"], 3);
     assert_eq!(result["coverage"]["prunedDirectories"], 1);

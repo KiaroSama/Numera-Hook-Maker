@@ -401,6 +401,26 @@ pub fn build_survivor_advisory_lines(
     cfg: &HashMap<String, String>,
     warnings: &mut Vec<String>,
 ) -> Option<Vec<String>> {
+    build_survivor_advisory_from_snapshot(
+        state_dir,
+        project_key,
+        session_id,
+        cwd,
+        cfg,
+        warnings,
+        load_process_snapshot_cached,
+    )
+}
+
+fn build_survivor_advisory_from_snapshot(
+    state_dir: &Path,
+    project_key: &str,
+    session_id: &str,
+    cwd: &str,
+    cfg: &HashMap<String, String>,
+    warnings: &mut Vec<String>,
+    snapshot: impl FnOnce() -> Option<Vec<ProcessSnapshotEntry>>,
+) -> Option<Vec<String>> {
     if session_id.trim().is_empty() {
         return None;
     }
@@ -418,7 +438,7 @@ pub fn build_survivor_advisory_lines(
         return None;
     }
     let since = convert_to_utc_time(base_doc.get("timestampUtc"))?;
-    let Some(procs) = load_process_snapshot_cached() else {
+    let Some(procs) = snapshot() else {
         if test_survivor_should_report(
             state_dir,
             project_key,

@@ -424,3 +424,125 @@ fn deep_debug_seek_and_survivor_rows_cover_remaining_audit_branches() {
         let _ = found;
     }
 }
+
+#[test]
+fn survivor_advisory_distinguishes_unavailable_empty_capped_and_foreign_inventory() {
+    use super::{SURVIVOR_MAX_ROWS, build_survivor_advisory_from_snapshot};
+    use nhm_core::hash::short_hash;
+
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let cwd = project.to_str().unwrap();
+    let session = "audit-survivors";
+    let project_key = "test-project";
+    let baseline = dir.path().join(format!(
+        "TestTempCleanup-baseline-{project_key}-{}.json",
+        short_hash(session)
+    ));
+    let since = Utc::now() - Duration::from_mins(10);
+    fs::write(
+        &baseline,
+        json!({"sessionId":session,"timestampUtc":since.to_rfc3339()}).to_string(),
+    )
+    .unwrap();
+
+    let cfg = HashMap::from([(
+        "TEST_COMPLETION_SURVIVOR_PATTERNS".to_owned(),
+        "pytest*".to_owned(),
+    )]);
+    let mut warnings = Vec::new();
+    let unavailable = build_survivor_advisory_from_snapshot(
+        dir.path(),
+        project_key,
+        session,
+        cwd,
+        &cfg,
+        &mut warnings,
+        || None,
+    )
+    .unwrap();
+    assert!(unavailable.join("\n").contains("query failed; PARTIAL"));
+    assert!(
+        build_survivor_advisory_from_snapshot(
+            dir.path(),
+            project_key,
+            session,
+            cwd,
+            &cfg,
+            &mut warnings,
+            || None
+        )
+        .is_none()
+    );
+    assert!(
+        build_survivor_advisory_from_snapshot(
+            dir.path(),
+            project_key,
+            session,
+            cwd,
+            &cfg,
+            &mut warnings,
+            || Some(Vec::new())
+        )
+        .is_none()
+    );
+
+    let mut rows: Vec<_> = (0..SURVIVOR_MAX_ROWS + 2)
+        .map(|i| proc_entry(3_000_000_000 + i as u32, 0, "pytest", "", "pytest -q", -3))
+        .collect();
+    rows.push(proc_entry(
+        3_100_000_000,
+        0,
+        "Runner.Listener",
+        dir.path().join("foreign").to_str().unwrap(),
+        "",
+        -3,
+    ));
+    rows.push(proc_entry(
+        3_100_000_001,
+        3_100_000_000,
+        "pytest",
+        "",
+        "foreign test command",
+        -3,
+    ));
+    rows.push(proc_entry(
+        3_100_000_002,
+        0,
+        "pytest",
+        "",
+        "old test command",
+        -1200,
+    ));
+
+    let report = build_survivor_advisory_from_snapshot(
+        dir.path(),
+        project_key,
+        session,
+        cwd,
+        &cfg,
+        &mut warnings,
+        || Some(rows.clone()),
+    )
+    .unwrap()
+    .join("\n");
+    assert!(report.contains("owner UNPROVEN"));
+    assert!(report.contains("kills nothing"));
+    assert!(report.contains("+2 matches omitted"));
+    assert!(report.contains("1 foreign CI runner(s) omitted"));
+    assert!(!report.contains("foreign test command"));
+    assert!(!report.contains("old test command"));
+    assert!(
+        build_survivor_advisory_from_snapshot(
+            dir.path(),
+            project_key,
+            session,
+            cwd,
+            &cfg,
+            &mut warnings,
+            || Some(rows)
+        )
+        .is_none()
+    );
+}

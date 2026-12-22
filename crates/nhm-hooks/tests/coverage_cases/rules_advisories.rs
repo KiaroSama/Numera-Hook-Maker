@@ -184,7 +184,7 @@ fn typescript_first_advice_handles_prompt_stop_missing_session_and_non_workspace
         &tx,
         format!(
             "{}\n",
-            json!({"message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path": target}}]}})
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path": target}}]}})
         ),
     )
     .unwrap();
@@ -240,7 +240,7 @@ fn unread_claimed_rules_and_closing_dedupe_check_source_and_transcript() {
         &tx,
         format!(
             "{}\n",
-            json!({"message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path": rules_src.join("beta.md").to_string_lossy()}}]}})
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path": rules_src.join("beta.md").to_string_lossy()}}]}})
         ),
     )
     .unwrap();

@@ -707,3 +707,6 @@ fn docs_freshness_execute_and_acknowledge_cover_baseline_push_deny_and_stop() {
 
 #[path = "../../nhm-core/tests/support/child_root.rs"]
 mod child_root;
+
+#[path = "coverage_cases/dependency_inventory.rs"]
+mod dependency_inventory;

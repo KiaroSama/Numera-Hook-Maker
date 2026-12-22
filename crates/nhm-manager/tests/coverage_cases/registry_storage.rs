@@ -675,3 +675,76 @@ fn regression_fleet_journal_io() {
     save_install_registry(root, &changed).unwrap();
     assert_eq!(read_install_registry(root).installs, changed.installs);
 }
+
+#[test]
+fn registry_rejects_stale_and_incomplete_legacy_migration_rows() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = temp.path();
+    let mut old = sample_managed("legacy", root);
+    old.origin = "hookMaker".into();
+    assert!(update_install_registry(root, old).ok);
+    let prior = get_install_record_by_id(root, "legacy").unwrap();
+    let mut replacement = prior.clone();
+    replacement.id = "new".into();
+    let mut incomplete = replacement.clone();
+    incomplete.clients.clear();
+    let result = replace_legacy_binding(root, &prior, incomplete);
+    assert!(!result.ok && result.warning.contains("partial"));
+    let mut changed = prior.clone();
+    changed.last_reason = "unreviewed".into();
+    assert!(
+        replace_legacy_binding(root, &changed, replacement.clone())
+            .warning
+            .contains("changed")
+    );
+    let mut missing = prior.clone();
+    missing.id = "missing".into();
+    assert!(
+        replace_legacy_binding(root, &missing, replacement.clone())
+            .warning
+            .contains("disappeared")
+    );
+    assert!(get_install_record_by_id(root, "new").is_none());
+    assert_eq!(get_install_record_by_id(root, "legacy").unwrap(), prior);
+    assert!(replace_legacy_binding(root, &prior, replacement).ok);
+    assert!(get_install_record_by_id(root, "legacy").is_none());
+    assert!(get_install_record_by_id(root, "new").is_some());
+}
+
+#[test]
+fn registry_rejects_duplicate_legacy_identity_and_quarantine_during_transaction() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = temp.path();
+    let path = get_install_registry_path(root);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let record = sample_managed("legacy", root);
+    let mut duplicate = record.clone();
+    duplicate.id = "LEGACY".into();
+    for installs in [
+        json!([record, duplicate]),
+        json!([{"id":"legacy","friendlyName":""}]),
+        json!([{"id":"legacy","friendlyName":"Name","clients":42}]),
+    ] {
+        let text = json!({"version":"1","installs":installs}).to_string();
+        fs::write(&path, &text).unwrap();
+        assert_eq!(
+            read_install_registry_state(root).state,
+            RegistryStateKind::Corrupt
+        );
+        assert!(!update_install_registry(root, sample_managed("new", root)).ok);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    assert!(complete_registry_generation(root).is_err());
+    fs::write(
+        get_install_state_dir(root).join(REGISTRY_TX_NAME),
+        "bad marker",
+    )
+    .unwrap();
+    assert!(
+        move_corrupt_record(root, "legacy")
+            .unwrap_err()
+            .contains("Recover")
+    );
+    assert!(move_corrupt_registry(root).unwrap_err().contains("Recover"));
+    assert!(path.is_file());
+}

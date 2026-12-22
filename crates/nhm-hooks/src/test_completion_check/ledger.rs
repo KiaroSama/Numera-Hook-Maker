@@ -449,6 +449,13 @@ impl CompletionLedger {
     }
 
     pub fn repair_legacy_obligations(&mut self) -> Result<(), String> {
+        self.repair_legacy_obligations_from_snapshot(load_process_snapshot_cached)
+    }
+
+    fn repair_legacy_obligations_from_snapshot(
+        &mut self,
+        snapshot: impl FnOnce() -> Option<Vec<nhm_core::process_tree::ProcessSnapshotEntry>>,
+    ) -> Result<(), String> {
         let mut dummy = Vec::new();
         let results = get_completion_state_entries_for_project(
             &self.state_dir,
@@ -464,7 +471,7 @@ impl CompletionLedger {
             Some(&self.cwd),
             &mut dummy,
         );
-        let snap = load_process_snapshot_cached();
+        let snap = snapshot();
         let keys: Vec<String> = self.pending_notes.keys().cloned().collect();
         for key in keys {
             let entry = self.pending_notes[&key].clone();

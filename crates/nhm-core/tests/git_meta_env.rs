@@ -65,6 +65,8 @@ fn git_meta_respects_ceiling_directories() {
         let child = mid.join("child");
         fs::create_dir_all(&child).expect("child");
         let ceiling = get_repository_physical_root(mid.to_str().expect("mid")).expect("phys mid");
+        #[cfg(windows)]
+        let ceiling = format!("{}/", ceiling.replace('\\', "/"));
         run_isolated(
             "git_meta_respects_ceiling_directories",
             &[
@@ -78,9 +80,20 @@ fn git_meta_respects_ceiling_directories() {
         PathBuf::from(child_root::resolve("NHM_TEST_ROOT").expect("verified fixture directory"));
     setup_repo(&root);
     let child = root.join("mid").join("child");
+    let path = child.to_str().unwrap();
+    assert_eq!(nhm_core::paths::find_git_project_root(path), path);
     let ev = get_repository_state_evidence(&child.to_string_lossy());
     assert_eq!(ev.state, "nonrepository");
     assert_eq!(ev.diagnosis, "nonrepository");
+    setup_repo(&child);
+    let nested = child.join("nested");
+    fs::create_dir(&nested).unwrap();
+    assert_eq!(
+        Path::new(&nhm_core::paths::find_git_project_root(
+            nested.to_str().unwrap()
+        )),
+        dunce::simplified(&child)
+    );
 }
 
 #[test]

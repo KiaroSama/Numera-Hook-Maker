@@ -293,73 +293,114 @@ fn set_verified_incident_recovery_validates_note_and_reason_and_active_markers()
 }
 
 #[test]
-fn recovery_rejects_live_died_active_markers_and_non_actionable_pending_notes() {
+fn recovery_rejects_inconsistent_leaks_unverified_active_owners_and_unactionable_notes() {
+    use super::super::evidence::get_result_incident_key;
     let dir = tempdir().unwrap();
     let state = dir.path().join("state");
     let proj = dir.path().join("proj");
     fs::create_dir_all(&state).unwrap();
-    fs::create_dir_all(proj.join(".ai")).unwrap();
+    fs::create_dir_all(&proj).unwrap();
     init_git_repo(&proj);
     let root = proj.to_string_lossy().into_owned();
     let pk = "pkrec2";
-    let key = short_hash("cmd|terminated|timeout|");
     let long_reason = "Verified root cause, added regression test, cleaned leaked child process, and confirmed clean guarded rerun.";
-
-    fs::write(
-        proj.join(".ai/BUGS.md"),
-        format!("## Bug\nTest incident: {key}\nCause: timeout loop in helper.\nFix: bounded deadline and verified clean run.\nPrevention: added regression test covering deadline.\n"),
-    )
-    .unwrap();
-
     let now = Utc::now();
-    let neg_doc = json!({
-        "runId": "neg2",
-        "commandFingerprint": "cmd",
-        "workingDirectory": root,
-        "overall": "terminated",
-        "terminated": true,
-        "terminateReason": "timeout",
-        "leakedProcessIds": ["not-a-pid"],
+    let neg_path = state.join(format!("TestRunGuard-result-{pk}-neg2.json"));
+    let rec_path = state.join(format!("TestRunGuard-result-{pk}-rec2.json"));
+    let negative = json!({
+        "runId": "neg2", "commandFingerprint": "cmd", "projectFingerprint":"prior",
+        "workingDirectory": root, "overall": "terminated", "terminated": true,
+        "exitCode":124, "terminateReason": "timeout", "leakedProcessIds": [],
         "startedUtc": (now - Duration::from_mins(10)).to_rfc3339(),
-        "endedUtc": (now - Duration::from_mins(5)).to_rfc3339(),
+        "endedUtc": (now - Duration::from_mins(5)).to_rfc3339()
     });
-    fs::write(
-        state.join(format!("TestRunGuard-result-{pk}-neg2.json")),
-        neg_doc.to_string(),
-    )
-    .unwrap();
-    let rec_early = json!({
-        "runId": "rec2",
-        "commandFingerprint": "cmd",
-        "workingDirectory": root,
-        "overall": "ok",
-        "terminated": false,
+    let rec = json!({
+        "runId": "rec2", "commandFingerprint":"cmd", "projectFingerprint":"after",
+        "workingDirectory": root, "overall":"ok", "terminated":false, "exitCode":0,
         "leakedProcessIds": [],
-        "startedUtc": (now - Duration::from_mins(8)).to_rfc3339(),
-        "endedUtc": (now - Duration::from_mins(4)).to_rfc3339(),
+        "startedUtc": (now - Duration::from_mins(4)).to_rfc3339(),
+        "endedUtc": (now - Duration::from_mins(3)).to_rfc3339()
     });
-    fs::write(
-        state.join(format!("TestRunGuard-result-{pk}-rec2.json")),
-        rec_early.to_string(),
-    )
-    .unwrap();
-
+    let key = get_result_incident_key(&negative, neg_path.to_str().unwrap());
+    fs::write(&neg_path, negative.to_string()).unwrap();
+    let mut early = rec.clone();
+    early["startedUtc"] = json!((now - Duration::from_mins(8)).to_rfc3339());
+    fs::write(&rec_path, early.to_string()).unwrap();
     let mut ledger = CompletionLedger::load(&state, &root, pk, 12);
-    assert!(set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).is_err());
+    assert!(
+        set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason)
+            .unwrap_err()
+            .contains("strictly after ALL")
+    );
 
-    // Died/ownerless active marker rejects recovery.
-    let dead_act = state.join(format!("TestRunGuard-active-{pk}-dead.json"));
-    fs::write(
-        &dead_act,
-        json!({"pid": 99999999, "runId": "dead1", "startedUtc": (now - Duration::from_mins(2)).to_rfc3339()}).to_string(),
-    )
-    .unwrap();
-    assert!(set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).is_err());
-    let _ = fs::remove_file(&dead_act);
+    fs::write(&rec_path, rec.to_string()).unwrap();
+    let unknown_act = state.join(format!("TestRunGuard-active-{pk}-unknown.json"));
+    fs::write(&unknown_act, json!({"workingDirectory":root, "ownerPid":99999999, "runId":"unknown", "markerCreatedUtc":now.to_rfc3339()}).to_string()).unwrap();
+    assert!(
+        set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason)
+            .unwrap_err()
+            .contains("unresolved ownership")
+    );
+    fs::remove_file(unknown_act).unwrap();
 
-    // Non-actionable pending note rejects recovery.
+    let current_pid = std::process::id();
+    for (leaks, identity_field, complete, expected) in [
+        (json!(["not-a-pid"]), None, true, "cannot be validated"),
+        (
+            json!([current_pid]),
+            Some(json!([])),
+            true,
+            "identities are inconsistent",
+        ),
+        (
+            json!([current_pid]),
+            None,
+            false,
+            "inventory was incomplete",
+        ),
+        (
+            json!([current_pid]),
+            None,
+            true,
+            "PID present/ownership uncertain",
+        ),
+    ] {
+        let mut doc = negative.clone();
+        doc["leakedProcessIds"] = leaks;
+        doc["leakCheckComplete"] = json!(complete);
+        if let Some(identities) = identity_field {
+            doc["leakedProcessIdentities"] = identities;
+        }
+        fs::write(&neg_path, doc.to_string()).unwrap();
+        let key = get_result_incident_key(&doc, neg_path.to_str().unwrap());
+        let error =
+            set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert!(!ledger.test_incident_resolved(&key));
+    }
+    fs::write(&neg_path, negative.to_string()).unwrap();
     ledger
         .pending_notes
-        .insert(key.clone(), json!({"reason": "", "baseline": 0}));
-    assert!(set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).is_err());
+        .insert(key.clone(), json!({"reason":"","baseline":0}));
+    assert!(
+        set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason)
+            .unwrap_err()
+            .contains("Legacy origin UNKNOWN")
+    );
+    assert!(!ledger.test_incident_resolved(&key));
+    ledger.pending_notes.remove(&key);
+    set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).unwrap();
+    let association = ledger.recovery_associations.get_mut(&key).unwrap();
+    association
+        .as_object_mut()
+        .unwrap()
+        .remove("negativeReceipts");
+    // An already verified legacy single-pin recovery is idempotent.
+    set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason).unwrap();
+    fs::write(&rec_path, format!("{}\n", rec)).unwrap();
+    assert!(
+        set_verified_incident_recovery(&mut ledger, &key, "rec2", long_reason)
+            .unwrap_err()
+            .contains("Different recovery already pinned")
+    );
 }

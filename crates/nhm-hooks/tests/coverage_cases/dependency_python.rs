@@ -142,6 +142,12 @@ fn classifies_update_risk_and_loads_only_complete_cache_headers() {
     assert!(read_cached_state(&file).is_none());
     fs::write(&file, "digest\n2026-01-03T11:00:00Z\n").unwrap();
     assert!(read_cached_state(&file).is_none());
+    fs::write(
+        &file,
+        format!("digest\n2026-01-03T11:00:00Z\n{COMPLETE_EMPTY_REPORT}"),
+    )
+    .unwrap();
+    assert!(read_cached_state(&file).unwrap().report.is_empty());
     fs::write(&file, " digest \n 2026-01-03T11:00:00Z \nfirst\nsecond\n").unwrap();
     let report = read_cached_state(&file).unwrap();
     assert_eq!(report.fingerprint, "digest");

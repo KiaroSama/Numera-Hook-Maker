@@ -326,7 +326,24 @@ pub fn find_git_project_root(path: &str) -> String {
         start_raw
     };
 
+    let ceilings = std::env::var_os("GIT_CEILING_DIRECTORIES")
+        .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
     for ancestor in start.ancestors() {
+        if ancestor != start
+            && ceilings.iter().any(|path| {
+                if cfg!(windows) {
+                    let key = |p: &Path| {
+                        PathBuf::from(dunce::simplified(p).to_string_lossy().to_lowercase())
+                    };
+                    key(path) == key(ancestor)
+                } else {
+                    path == ancestor
+                }
+            })
+        {
+            break;
+        }
         let git_marker = ancestor.join(".git");
         if std::fs::symlink_metadata(&git_marker).is_ok() {
             let simplified = dunce::simplified(ancestor);

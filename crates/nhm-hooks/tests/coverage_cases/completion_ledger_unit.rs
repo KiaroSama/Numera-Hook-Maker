@@ -288,3 +288,106 @@ fn apply_disk_document_handles_legacy_fields_expired_markers_and_caps() {
     assert!(leg_ledger.resolved_incidents.iter().any(|x| x == "leg-res"));
     assert!(leg_ledger.pending_notes.contains_key("leg-pend"));
 }
+
+#[test]
+fn legacy_ownerless_repair_requires_proven_inactive_owner_and_keeps_receipt_pin() {
+    use nhm_core::clock::{Duration, Utc};
+    use nhm_core::process_tree::ProcessSnapshotEntry;
+    let dir = tempdir().unwrap();
+    let state = dir.path().join("state");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let cwd = project.to_string_lossy().into_owned();
+    let pk = "repair-pk";
+    fs::write(state.join(format!("TestCompletionCheck-{pk}.json")), "{}").unwrap();
+    let mut ledger = CompletionLedger::load(&state, &cwd, pk, 12);
+    let timestamp = Utc::now() - Duration::from_mins(5);
+    let marker = |run, pid| {
+        json!({
+            "workingDirectory":cwd, "runId":run, "commandFingerprint":"cmd",
+            "ownerPid":pid, "ownerProcessStartUtc":timestamp.to_rfc3339(),
+            "markerCreatedUtc":timestamp.to_rfc3339()
+        })
+    };
+    let gone = marker("gone", 10001);
+    let live = marker("live", 10002);
+    for (id, doc) in [("gone", &gone), ("live", &live)] {
+        fs::write(
+            state.join(format!("TestRunGuard-active-{pk}-{id}.json")),
+            doc.to_string(),
+        )
+        .unwrap();
+    }
+    let gone_key = get_abandoned_incident_key(&gone);
+    let live_key = get_abandoned_incident_key(&live);
+    for key in [&gone_key, &live_key] {
+        ledger
+            .pending_notes
+            .insert(key.clone(), json!({"reason":"legacy","baseline":17}));
+    }
+    // No inventory cannot establish death.
+    ledger
+        .repair_legacy_obligations_from_snapshot(|| None)
+        .unwrap();
+    assert!(ledger.pending_notes[&gone_key].get("origin").is_none());
+    let inventory = vec![ProcessSnapshotEntry {
+        process_id: 10002,
+        parent_process_id: 0,
+        creation_date: Some(timestamp),
+        name: "fixture".into(),
+        executable_path: String::new(),
+        command_line: String::new(),
+    }];
+    ledger
+        .repair_legacy_obligations_from_snapshot(|| Some(inventory))
+        .unwrap();
+    let repaired = &ledger.pending_notes[&gone_key];
+    assert_eq!(repaired["origin"]["kind"], "ownerless");
+    assert_eq!(repaired["origin"]["runId"], "gone");
+    assert_eq!(repaired["baseline"], 17);
+    assert!(
+        repaired["reason"]
+            .as_str()
+            .unwrap()
+            .contains("owner process 10001 is gone")
+    );
+    assert!(ledger.test_note_obligation_actionable(repaired));
+    assert!(ledger.pending_notes[&live_key].get("origin").is_none());
+    assert!(std::path::Path::new(&ledger.backup_completion_ledger().unwrap()).exists());
+    assert!(
+        state
+            .join(format!("TestRunGuard-active-{pk}-gone.json"))
+            .exists()
+    );
+}
+
+#[test]
+fn legacy_single_recovery_pin_rejects_changed_receipt_and_wrong_run() {
+    use super::super::evidence::get_result_incident_key;
+    let dir = tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let mut ledger = CompletionLedger::load(dir.path(), cwd, "legacy-pin", 12);
+    let doc = json!({"runId":"negative","overall":"failed","commandFingerprint":"cmd","workingDirectory":cwd});
+    let path = dir
+        .path()
+        .join("TestRunGuard-result-legacy-pin-negative.json");
+    fs::write(&path, doc.to_string()).unwrap();
+    let path = path.to_str().unwrap();
+    let key = get_result_incident_key(&doc, path);
+    let fingerprint = nhm_core::hash::sha256_hex(doc.to_string().as_bytes());
+    ledger.add_resolved_incident(&key);
+    ledger.recovery_associations.insert(
+        key.clone(),
+        json!({"negativeRunId":"negative","negativeReceiptSha256":fingerprint}),
+    );
+    assert!(ledger.test_result_incident_resolved(&doc, path));
+
+    ledger.recovery_associations.get_mut(&key).unwrap()["negativeRunId"] = json!("wrong");
+    assert!(!ledger.test_result_incident_resolved(&doc, path));
+    ledger.recovery_associations.get_mut(&key).unwrap()["negativeRunId"] = json!("negative");
+    fs::write(path, "changed").unwrap();
+    assert!(!ledger.test_result_incident_resolved(&doc, path));
+    fs::write(path, format!("{}\n", doc)).unwrap();
+    assert!(!ledger.test_result_incident_resolved(&doc, path));
+}

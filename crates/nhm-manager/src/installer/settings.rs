@@ -788,3 +788,7 @@ mod tests {
         assert!(custom_in_hm.join("Custom-Project-Hook.ps1").is_file());
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/coverage_cases/settings_boundaries.rs"]
+mod boundary_tests;

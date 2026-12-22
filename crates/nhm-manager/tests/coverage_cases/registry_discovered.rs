@@ -195,6 +195,88 @@ fn merge_discovered_covers_add_update_reject_and_managed_dedup() {
 }
 
 #[test]
+fn discovery_matches_unique_legacy_native_command_and_rejects_ambiguous_ownership() {
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = temp.path().to_string_lossy();
+    let mut discovered = base_discovered(&root);
+    let command = format!(
+        "\"{root}/Numera Hook Maker.exe\" hook Secrets-Check --client claude --profile Main"
+    );
+    discovered.clients[0]
+        .extra
+        .insert("recordId".into(), json!(""));
+    discovered.clients[0]
+        .extra
+        .insert("profile".into(), json!("Main"));
+    let mut managed = InstallRecord {
+        id: "legacy".into(),
+        friendly_name: "Secrets-Check".into(),
+        scope: "project".into(),
+        target_project_root: root.to_string(),
+        profile: "Main".into(),
+        ..InstallRecord::default()
+    };
+    managed.clients.insert(
+        "claude".into(),
+        Some(ClientSubrecord {
+            installed: true,
+            settings_path: discovered.clients[0].settings_path.clone(),
+            command,
+            ..ClientSubrecord::default()
+        }),
+    );
+    let mut registry = InstallRegistry {
+        installs: vec![RegistryRecord::Managed(managed.clone())],
+        ..InstallRegistry::default()
+    };
+    assert_eq!(
+        test_discovered_covered_by_managed(&registry, &discovered)
+            .unwrap()
+            .id,
+        "legacy"
+    );
+    discovered.clients[0]
+        .extra
+        .insert("profile".into(), json!("main"));
+    assert!(test_discovered_covered_by_managed(&registry, &discovered).is_none());
+    discovered.clients[0]
+        .extra
+        .insert("profile".into(), json!("Main"));
+    managed.id = "other".into();
+    registry.installs.push(RegistryRecord::Managed(managed));
+    assert!(test_discovered_covered_by_managed(&registry, &discovered).is_none());
+    discovered.managed_by = "external".into();
+    registry.installs.pop();
+    assert!(test_discovered_covered_by_managed(&registry, &discovered).is_none());
+}
+
+#[test]
+fn discovered_validation_rejects_untrusted_paths_and_artifact_hashes() {
+    use crate::registry::model::DiscoveredRuntimeArtifact;
+    let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = temp.path().to_string_lossy();
+    let good = base_discovered(&root);
+    let mut invalid = good.clone();
+    invalid.target_project_root.clear();
+    assert!(!validate_discovered_record(&invalid).ok);
+    invalid = good.clone();
+    invalid.clients[0].settings_path = "bad\0path".into();
+    assert!(!validate_discovered_record(&invalid).ok);
+    invalid = good.clone();
+    invalid.clients[0].parsed_targets = vec!["bad\0target".into()];
+    assert!(!validate_discovered_record(&invalid).ok);
+    invalid = good;
+    invalid.runtime_artifacts.push(DiscoveredRuntimeArtifact {
+        path: String::new(),
+        ..DiscoveredRuntimeArtifact::default()
+    });
+    assert!(!validate_discovered_record(&invalid).ok);
+    invalid.runtime_artifacts[0].path = format!("{root}/owned");
+    invalid.runtime_artifacts[0].hash = "invalid digest".into();
+    assert!(!validate_discovered_record(&invalid).ok);
+}
+
+#[test]
 fn regression_discovery_index() {
     let tmp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let root = tmp.path().to_str().unwrap();

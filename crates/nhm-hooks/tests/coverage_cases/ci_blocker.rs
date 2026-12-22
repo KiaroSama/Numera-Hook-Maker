@@ -138,9 +138,15 @@ fn emit_ci_block_and_block_with_terminal_produce_expected_outcomes() {
         config: &policy,
         ..bctx
     };
+    let explicit_input = HookInput::from_value(json!({
+        "session_id": format!("sess-blk-{}", uuid::Uuid::new_v4().simple()),
+        "cwd": cwd,
+        "hook_event_name": "Stop"
+    }))
+    .unwrap();
     assert_eq!(
         emit_ci_block(
-            &input(),
+            &explicit_input,
             &explicit,
             "failed",
             "explicit",

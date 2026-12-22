@@ -7,6 +7,104 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn installed_policy_cannot_be_rebound_by_input_client_or_cli_override() {
+    let env = IsolatedEnv::new();
+    let project = env.project.to_str().unwrap();
+    let install = env.run(
+        &[
+            "install",
+            "--tool-root",
+            env.tool_root.to_str().unwrap(),
+            "--hook",
+            "Ci-Status-Check",
+            "--target-project",
+            project,
+            "--clients",
+            "claude",
+        ],
+        "",
+        None,
+    );
+    assert_eq!(install.code, 0, "{}", install.stderr);
+    let registry = nhm_manager::registry::storage::read_install_registry(&env.tool_root);
+    let id = registry.installs[0].id();
+    let invoke = |args: &[&str], cwd: &std::path::Path| {
+        let input = json!({"cwd":cwd,"hook_event_name":"SessionStart","nhm_ci_record_id":"forged"});
+        env.run(
+            &[&["hook", "Ci-Status-Check"][..], args].concat(),
+            &input.to_string(),
+            Some(&env.tool_root),
+        )
+    };
+    let binding = ["--record-id", id, "--client", "claude"];
+    let ok = invoke(&binding, &env.project);
+    assert_eq!(ok.code, 0, "{}", ok.stderr);
+    for rejected in [
+        invoke(&binding, &env.home_dir),
+        invoke(&["--record-id", id, "--client", "codex"], &env.project),
+    ] {
+        assert_eq!(rejected.code, 1);
+        assert!(
+            rejected.stderr.contains("binding is invalid"),
+            "{}",
+            rejected.stderr
+        );
+    }
+    for mode in ["--wait-for-ci", "--report-external-blocker"] {
+        let reject = invoke(
+            &[&binding[..], &[mode, "--policy-path", "unsafe.json"]].concat(),
+            &env.project,
+        );
+        assert_eq!(reject.code, 1);
+        assert!(
+            reject.stderr.contains("cannot be overridden"),
+            "{}",
+            reject.stderr
+        );
+        let missing = invoke(
+            &[mode, "--record-id", "missing", "--client", "claude"],
+            &env.project,
+        );
+        assert_eq!(missing.code, 1);
+        assert!(
+            missing.stderr.contains("record missing"),
+            "{}",
+            missing.stderr
+        );
+    }
+}
+
+#[test]
+fn hook_rejects_invalid_clients_and_missing_recovery_evidence() {
+    let env = IsolatedEnv::new();
+    for (flag, value, message) in [
+        ("--client", "unknown", "Unknown hook client"),
+        ("--bridge-client", "codex", "Invalid bridge source client"),
+    ] {
+        let result = env.run(&["hook", "Test-Completion-Check", flag, value], "", None);
+        assert_eq!(result.code, 1);
+        assert!(result.stderr.contains(message), "{}", result.stderr);
+    }
+    for flag in ["--audit-evidence", "--apply-disposition"] {
+        let result = env.run(
+            &[
+                "hook",
+                "Test-Completion-Check",
+                flag,
+                "missing.json",
+                "--project-root",
+                env.project.to_str().unwrap(),
+            ],
+            "",
+            None,
+        );
+        assert_eq!(result.code, 1);
+        assert!(!result.stderr.trim().is_empty());
+        assert!(!env.project.join("missing.json").exists());
+    }
+}
+
+#[test]
 fn v106_windows_runner_path_normalization_uses_forward_slashes() {
     let raw = r"C:\actions-runner\_work\Numera\repo";
     assert_eq!(

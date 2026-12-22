@@ -354,7 +354,15 @@ fn local_build_and_command_analysis_remaining_branches() {
         project_fingerprint: "fp1",
         assignment_prefix: &["MSG=a b".into()],
     });
-    assert!(bin_cmd.contains("MSG='a b'") && bin_cmd.contains("--max-memory-mb 256"));
+    let prefix = if cfg!(windows) {
+        "$env:MSG = 'a b'; "
+    } else {
+        "MSG='a b' "
+    };
+    assert!(
+        bin_cmd.starts_with(prefix) && bin_cmd.contains("--max-memory-mb 256"),
+        "{bin_cmd}"
+    );
     let miss_cmd = new_guarded_invocation(&GuardedInvocationArgs {
         runner: &GuardedRunner::Missing,
         file_path: "pytest",
@@ -369,7 +377,7 @@ fn local_build_and_command_analysis_remaining_branches() {
         project_fingerprint: "",
         assignment_prefix: &[],
     });
-    assert!(miss_cmd.contains("-File \"\"") && !miss_cmd.contains("-RunId"));
+    assert!(miss_cmd.contains("-File ''") && !miss_cmd.contains("-RunId"));
 
     let dir = tempdir().unwrap();
     let big = write_file(dir.path(), "big.ps1", vec![b'a'; 1_048_577]);

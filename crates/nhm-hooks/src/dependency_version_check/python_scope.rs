@@ -303,13 +303,25 @@ pub(super) struct CachedReport {
     pub report: String,
 }
 
+pub(super) const COMPLETE_EMPTY_REPORT: &str = "nhm:complete-empty-inventory:v2";
+
 pub(super) fn read_cached_state(path: &Path) -> Option<CachedReport> {
     let txt = fs::read_to_string(path).ok()?;
     let mut lines = txt.splitn(3, '\n');
+    let fingerprint = lines.next()?.trim();
+    let checked_iso = lines.next()?.trim();
+    let report = lines.next()?.trim();
+    if fingerprint.is_empty() || checked_iso.is_empty() || report.is_empty() {
+        return None;
+    }
     Some(CachedReport {
-        fingerprint: lines.next()?.trim().to_owned(),
-        checked_iso: lines.next()?.trim().to_owned(),
-        report: lines.next()?.trim().to_owned(),
+        fingerprint: fingerprint.to_owned(),
+        checked_iso: checked_iso.to_owned(),
+        report: if report == COMPLETE_EMPTY_REPORT {
+            String::new()
+        } else {
+            report.to_owned()
+        },
     })
 }
 

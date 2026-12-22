@@ -8,7 +8,7 @@ use nhm_hooks::{
     cross_project_sync::{self, acknowledge_review},
     feature_request_check, graph_read_check, graph_update_check,
 };
-use nhm_protocol::client::{ClientId, HookInput, HookResultKind};
+use nhm_protocol::client::{ClientId, HookInput, HookResultKind, deliver_hook_result};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -326,6 +326,11 @@ fn ai_memory_load_check_and_feature_request_work_end_to_end() {
         };
         let fu = feature_request_check::execute(&feat_ups, Some(ClientId::Claude));
         assert_eq!(fu.kind, HookResultKind::Context);
+        assert!(
+            deliver_hook_result(&fu, Some(&feat_ups), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
         assert_eq!(
             feature_request_check::execute(&feat_ups, Some(ClientId::Claude)).kind,
             HookResultKind::Silent
@@ -434,6 +439,21 @@ fn graph_and_cbm_checks_cover_read_update_and_structural_refresh() {
         let gu1 = graph_read_check::execute(&g_ups, Some(ClientId::Claude));
         assert_eq!(gu1.kind, HookResultKind::Context);
         assert!(gu1.message.contains("graph.json absent"));
+        assert!(
+            deliver_hook_result(&gu1, Some(&g_ups), |_| Err(std::io::Error::other(
+                "broken pipe"
+            )))
+            .is_err()
+        );
+        assert_eq!(
+            graph_read_check::execute(&g_ups, Some(ClientId::Claude)).kind,
+            HookResultKind::Context
+        );
+        assert!(
+            deliver_hook_result(&gu1, Some(&g_ups), |_| Ok(()))
+                .unwrap()
+                .emitted
+        );
         assert_eq!(
             graph_read_check::execute(&g_ups, Some(ClientId::Claude)).kind,
             HookResultKind::Silent

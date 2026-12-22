@@ -773,3 +773,7 @@ mod tests {
         assert!(retain_original_bytes(&before, intended, limit).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/coverage_cases/journal_boundaries.rs"]
+mod boundary_tests;

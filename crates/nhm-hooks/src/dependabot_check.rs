@@ -105,6 +105,19 @@ fn check_summary(pr: &Value) -> String {
         .join(", ")
 }
 
+/// Exact per-project markers shared by the writer and complete removal.
+pub fn cooldown_filenames(cwd: &str, repo_slug: &str) -> [String; 2] {
+    let hash = short_hash(&format!(
+        "{}|{}",
+        cwd.to_ascii_lowercase(),
+        repo_slug.to_ascii_lowercase()
+    ));
+    [
+        format!("DependabotCheck-{hash}.txt"),
+        format!("DependabotCheck-{hash}.limited.txt"),
+    ]
+}
+
 fn read_cached_cooldown(path: &Path) -> (String, Utc) {
     let Ok(raw) = fs::read_to_string(path) else {
         return (String::new(), Utc::MIN);
@@ -197,16 +210,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .filter(|&v| (1..=100).contains(&v))
         .unwrap_or(5);
 
-    let state_path = hookmaker_state_dir().map(|d| {
-        d.join(format!(
-            "DependabotCheck-{}.txt",
-            short_hash(&format!(
-                "{}|{}",
-                cwd.to_ascii_lowercase(),
-                repo_slug.to_ascii_lowercase()
-            ))
-        ))
-    });
+    let [state_path, limit_path] = match hookmaker_state_dir() {
+        Some(dir) => cooldown_filenames(cwd, &repo_slug).map(|name| Some(dir.join(name))),
+        None => [None, None],
+    };
     let (last_fp, last_time) = state_path
         .as_deref()
         .map(read_cached_cooldown)
@@ -276,19 +283,23 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 limit_reason = "gh returned no verified Dependabot rows".to_owned();
             }
         } else {
-            limit_reason = "gh could not query complete pull request evidence".to_owned();
+            limit_reason = "gh could not query pull requests with complete evidence".to_owned();
         }
     }
 
     if !limit_reason.is_empty() {
+        let (limited_fp, limited_time) = limit_path
+            .as_deref()
+            .map(read_cached_cooldown)
+            .unwrap_or((String::new(), Utc::MIN));
         let msg = format!(
             "DEPENDABOT CHECK ({repo_slug}): pending Dependabot work UNVERIFIED because {limit_reason}. Report the limit."
         );
         return context_if_new(
             &CooldownGate {
-                state_path: None,
-                last_fp: &last_fp,
-                last_time,
+                state_path: limit_path.as_deref(),
+                last_fp: &limited_fp,
+                last_time: limited_time,
                 cooldown_minutes,
             },
             &format!("limited:{limit_reason}"),
@@ -298,6 +309,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         );
     }
 
+    if let Some(path) = limit_path.as_deref() {
+        let _ = fs::remove_file(path);
+    }
     if prs.is_empty() {
         if !last_fp.is_empty()
             && let Some(ref sp) = state_path

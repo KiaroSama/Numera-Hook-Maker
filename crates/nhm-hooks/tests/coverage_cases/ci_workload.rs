@@ -468,6 +468,76 @@ fn run_snapshot_handles_reviewed_policy_with_skipped_job_and_job_defects() {
         snap.provenance.unwrap()["runs"].as_array().unwrap().len(),
         2
     );
+    // Replay authentic provider-shaped results with independently corrupted fields.
+    // Every incomplete or contradictory job must keep the revision unverified.
+    for (field, value) in [
+        ("run_id", json!(999)),
+        ("run_attempt", json!(9)),
+        ("head_sha", json!("e".repeat(40))),
+        (
+            "check_run_url",
+            json!("https://api.github.com/repos/other/repo/check-runs/803"),
+        ),
+        (
+            "check_run_url",
+            json!(format!(
+                "https://api.github.com/repos/{REPO}/check-runs/bad"
+            )),
+        ),
+        (
+            "check_run_url",
+            json!(format!(
+                "https://api.github.com/repos/{REPO}/check-runs/801"
+            )),
+        ),
+        ("completed_at", json!(null)),
+        (
+            "completed_at",
+            json!((Utc::now() + Duration::from_secs(3600)).to_rfc3339()),
+        ),
+        ("steps", json!(null)),
+        ("steps", json!([])),
+        (
+            "steps",
+            json!([make_step(1, "Unreviewed", "success", &done)]),
+        ),
+        (
+            "steps",
+            json!([make_step(1, "Run tests", "failure", &done)]),
+        ),
+        (
+            "steps",
+            json!([make_step(1, "Run tests", "success", "bad")]),
+        ),
+        (
+            "steps",
+            json!([make_step(
+                1,
+                "Run tests",
+                "success",
+                &(Utc::now() + Duration::from_secs(3600)).to_rfc3339()
+            )]),
+        ),
+        (
+            "steps",
+            json!([
+                make_step(1, "Run tests", "success", &done),
+                make_step(1, "Extra", "success", &done)
+            ]),
+        ),
+    ] {
+        let mut replay = authed_ctx(&dir, &cwd);
+        replay.git_cache = ctx.git_cache.clone();
+        replay.api_cache = ctx.api_cache.clone();
+        replay.api_cache.get_mut(&jobs_ep).unwrap()["jobs"][0][field] = value;
+        let snapshot =
+            get_ci_run_snapshot(&mut replay, REPO, SHA, &cwd, "main", "main", &policy_path)
+                .unwrap();
+        assert!(
+            !snapshot.all_success && snapshot.provenance.is_none(),
+            "invalid {field} promoted to CI green"
+        );
+    }
 }
 
 #[test]

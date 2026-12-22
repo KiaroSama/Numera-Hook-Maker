@@ -51,7 +51,8 @@ pub(super) fn matches_project(project: &str, wanted: &str) -> bool {
     let wanted = Path::new(wanted.trim());
     let matches = |s: &Path| {
         if cfg!(windows) {
-            s.to_string_lossy().to_lowercase() == wanted.to_string_lossy().to_lowercase()
+            Path::new(&s.to_string_lossy().to_lowercase())
+                == Path::new(&wanted.to_string_lossy().to_lowercase())
         } else {
             s == wanted
         }
@@ -278,9 +279,13 @@ mod tests {
         let name = root.to_str().unwrap();
         assert!(matches_project(
             name,
-            folder.path().join("other/../project").to_str().unwrap()
+            folder.path().join("other/../Project").to_str().unwrap()
         ));
-        assert!(matches_project(name, "PROJECT/"));
+        assert!(matches_project(name, "Project/"));
+        assert_eq!(matches_project(name, "PROJECT/"), cfg!(windows));
+        assert!(matches_project(name, &format!("{name}/")));
+        assert!(matches_project("/", "/"));
+        assert!(!matches_project(name, "/"));
         assert!(!matches_project("", "foo"));
         assert!(!matches_project(name, "other/project"));
         let markers = ["version.txt".parse().unwrap()];
