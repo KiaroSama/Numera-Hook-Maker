@@ -67,6 +67,27 @@ fn parse_bounded_i64(
         .unwrap_or(default)
 }
 
+fn write_secrets_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        use std::io::Write;
+        tmp.write_all(bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = tmp
+                .as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        tmp.as_file().sync_all()?;
+    }
+    tmp.persist(path).map(|_| ()).map_err(|e| e.error)
+}
+
 fn test_placeholder_value(value: &str) -> bool {
     if value.trim().is_empty() {
         return true;
@@ -149,21 +170,25 @@ pub fn evaluate_secrets(
     }
 
     let mut discovered: BTreeMap<String, DiscoveredEntry> = BTreeMap::new();
+    let mut duplicate_entries: BTreeMap<String, DiscoveredEntry> = BTreeMap::new();
     for file in &env_files {
         let values = read_env_map(&file.full_name);
         let source_path = file.full_name.to_string_lossy().into_owned();
         for (key, value) in values {
             let classification =
                 get_key_value_classification(&key, &value, &secret_overrides, &public_overrides);
-            discovered.insert(
-                key,
-                DiscoveredEntry {
-                    value,
-                    source: file.name.clone(),
-                    source_path: source_path.clone(),
-                    classification,
-                },
-            );
+            let entry = DiscoveredEntry {
+                value,
+                source: file.name.clone(),
+                source_path: source_path.clone(),
+                classification,
+            };
+            if let Some(prev) = discovered.insert(key.clone(), entry.clone())
+                && prev.value != entry.value
+                && prev.classification == Classification::Secret
+            {
+                duplicate_entries.insert(format!("{key} ({})", prev.source), prev);
+            }
         }
     }
 
@@ -181,7 +206,7 @@ pub fn evaluate_secrets(
             &secret_overrides,
             &public_overrides,
         );
-        if !removed.is_empty() && fs::write(&secrets_path, cleaned.as_bytes()).is_ok() {
+        if !removed.is_empty() && write_secrets_atomic(&secrets_path, cleaned.as_bytes()).is_ok() {
             secrets_content = cleaned;
             removed_public_keys = removed;
         }
@@ -254,7 +279,7 @@ pub fn evaluate_secrets(
             secrets_content.trim_end(),
             entry_lines.join("\n")
         );
-        if fs::write(&secrets_path, new_content.as_bytes()).is_ok() {
+        if write_secrets_atomic(&secrets_path, new_content.as_bytes()).is_ok() {
             secrets_exists = true;
             secrets_content = new_content;
         } else {
@@ -274,13 +299,22 @@ pub fn evaluate_secrets(
     let cwd_hash = short_hash(&dotnet_to_lower_invariant(&cwd));
 
     if in_git_repo {
+        let scan_discovered;
+        let discovered_ref = if duplicate_entries.is_empty() {
+            &discovered
+        } else {
+            let mut merged = discovered.clone();
+            merged.extend(duplicate_entries);
+            scan_discovered = merged;
+            &scan_discovered
+        };
         scan_git_repository(
             &GitScanContext {
                 cwd_path,
                 state_dir: state_dir.as_deref(),
                 secrets_exists,
                 env_files: &env_files,
-                discovered: &discovered,
+                discovered: discovered_ref,
                 min_secret_length,
                 git_pre_push,
                 ref_update_lines,

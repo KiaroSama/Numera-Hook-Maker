@@ -331,13 +331,9 @@ fn canonical_project_key(path: &str) -> String {
         .strip_prefix(r"\\?\")
         .or_else(|| trimmed.strip_prefix("//?/"))
         .unwrap_or(trimmed);
-    let base = if is_windows_drive_path(stripped) {
-        stripped.replace('\\', "/")
-    } else {
-        normalize_lexical_path(stripped)
-            .unwrap_or_else(|_| stripped.to_string())
-            .replace('\\', "/")
-    };
+    let base = normalize_lexical_path(stripped)
+        .unwrap_or_else(|_| stripped.to_string())
+        .replace('\\', "/");
     let mut out = String::with_capacity(base.len());
     for ch in base.chars() {
         if ch == '/' && out.ends_with('/') {
@@ -349,7 +345,11 @@ fn canonical_project_key(path: &str) -> String {
     while out.len() > keep && out.ends_with('/') {
         out.pop();
     }
-    out.to_ascii_lowercase()
+    if cfg!(windows) || is_windows_drive_path(&out) {
+        out.to_ascii_lowercase()
+    } else {
+        out
+    }
 }
 
 fn project_key_matches(candidate: &str, canonical_root: &str) -> bool {

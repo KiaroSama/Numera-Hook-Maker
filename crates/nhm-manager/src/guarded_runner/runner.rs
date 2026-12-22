@@ -197,6 +197,7 @@ pub fn run_tests_guarded(req: &GuardedRunRequest) -> Result<GuardedRunReport, St
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                remove_active_marker(&marker_path);
                 return Err(error);
             }
         };

@@ -71,6 +71,13 @@ fn open_regular(path: &Path) -> io::Result<File> {
         // Linux O_NONBLOCK | O_NOFOLLOW avoids following a replacement link or waiting on a FIFO.
         options.custom_flags(0x800 | 0x20000);
     }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Safe O_NONBLOCK|O_NOFOLLOW open is only supported on Linux.",
+        ));
+    }
     #[cfg(unix)]
     let expected = metadata_identity(&before)?;
     let file = options.open(path)?;

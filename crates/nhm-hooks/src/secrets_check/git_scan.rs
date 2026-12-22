@@ -61,13 +61,15 @@ pub fn invoke_git_grep_with_value(
     if fs::write(&pattern_path, payload.as_bytes()).is_err() {
         return (2, Vec::new());
     }
-    let pat_str = pattern_path.to_string_lossy().into_owned();
-    let mut args = vec!["-C", cwd.to_str().unwrap_or("."), "grep"];
-    args.extend_from_slice(grep_options);
-    args.push("-f");
-    args.push(&pat_str);
-    args.extend_from_slice(trailing);
-    let result = Command::new("git").args(&args).output();
+    let result = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .arg("grep")
+        .args(grep_options)
+        .arg("-f")
+        .arg(&pattern_path)
+        .args(trailing)
+        .output();
     let _ = fs::remove_file(&pattern_path);
     match result {
         Ok(out) => {
@@ -214,6 +216,8 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
                     .map(|s| norm_git_key(&String::from_utf8_lossy(s)))
                     .collect(),
             );
+        } else {
+            critical.push("Secret coverage UNKNOWN: git ls-files failed.".to_owned());
         }
         if let Some((0, out)) = run_git(cwd_path, &["diff", "--cached", "--name-only", "-z"]) {
             staged_set = Some(
@@ -222,6 +226,8 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
                     .map(|s| norm_git_key(&String::from_utf8_lossy(s)))
                     .collect(),
             );
+        } else {
+            critical.push("Secret coverage UNKNOWN: git diff --cached failed.".to_owned());
         }
     }
     if secrets_exists {
@@ -244,7 +250,7 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
         }
     }
     for file in env_files {
-        let rel_key = norm_git_key(&file.name);
+        let rel_key = norm_git_key(&file.name.replace('\\', "/"));
         if tracked_set.as_ref().is_some_and(|s| s.contains(&rel_key)) {
             critical.push(format!("{} secrets TRACKED.", file.name));
         }
@@ -254,9 +260,9 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
     }
 
     let mut exclude_names: HashSet<String> = HashSet::new();
-    exclude_names.insert("secrets.md".to_owned());
+    exclude_names.insert(norm_git_key("secrets.md"));
     for file in env_files {
-        exclude_names.insert(file.name.replace('\\', "/"));
+        exclude_names.insert(norm_git_key(&file.name.replace('\\', "/")));
     }
 
     let mut value_groups: HashMap<String, Vec<String>> = HashMap::new();
@@ -285,6 +291,10 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
             invoke_git_grep_with_value(cwd_path, state_dir, &val, &["-Il", "-F"], &["--"]);
         if wc == 0 {
             match_paths.extend(wlines);
+        } else if wc > 1 {
+            critical.push(format!(
+                "Secret coverage UNKNOWN: worktree leak scan failed for {key_label} (exit {wc})."
+            ));
         }
         let (ic, ilines) = invoke_git_grep_with_value(
             cwd_path,
@@ -295,9 +305,13 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
         );
         if ic == 0 {
             match_paths.extend(ilines);
+        } else if ic > 1 {
+            critical.push(format!(
+                "Secret coverage UNKNOWN: staged leak scan failed for {key_label} (exit {ic})."
+            ));
         }
         for match_file in match_paths {
-            if exclude_names.contains(&match_file.replace('\\', "/")) {
+            if exclude_names.contains(&norm_git_key(&match_file.replace('\\', "/"))) {
                 continue;
             }
             critical.push(format!("Value of {key_label} tracked leak: {match_file}"));

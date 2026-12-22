@@ -65,14 +65,33 @@ fn evaluate_loaded_fleet(
         .filter_map(|r| r.into_managed())
         .collect();
 
-    let mut snapshot = EvaluationSnapshot::default();
-    let evals = managed
-        .into_iter()
-        .map(|rec| {
-            let eval = evaluate_with_snapshot(&rec, tool_root, &mut snapshot);
-            FleetRecordEval { record: rec, eval }
+    let mut by_scope: BTreeMap<String, Vec<(usize, InstallRecord)>> = BTreeMap::new();
+    for (idx, rec) in managed.into_iter().enumerate() {
+        let key = if rec.scope == "global" {
+            "global".to_owned()
+        } else if cfg!(windows) {
+            rec.target_project_root.to_ascii_lowercase()
+        } else {
+            rec.target_project_root.clone()
+        };
+        by_scope.entry(key).or_default().push((idx, rec));
+    }
+    let scope_groups: Vec<Vec<(usize, InstallRecord)>> = by_scope.into_values().collect();
+    let mut indexed_evals: Vec<(usize, FleetRecordEval)> = scope_groups
+        .into_par_iter()
+        .flat_map_iter(|group| {
+            let mut snapshot = EvaluationSnapshot::new(tool_root);
+            group
+                .into_iter()
+                .map(|(idx, rec)| {
+                    let eval = evaluate_with_snapshot(&rec, tool_root, &mut snapshot);
+                    (idx, FleetRecordEval { record: rec, eval })
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
+    indexed_evals.sort_by_key(|(idx, _)| *idx);
+    let evals = indexed_evals.into_iter().map(|(_, item)| item).collect();
     (evals, error)
 }
 
@@ -139,6 +158,8 @@ fn load_selected(
             opts.only_project
         ));
     }
+    let mut sync_cache: BTreeMap<(PathBuf, String), Result<(), String>> = BTreeMap::new();
+    let mut custom_cache: BTreeMap<String, bool> = BTreeMap::new();
     for item in &mut evals {
         let verdict = crate::registry::validate::validate_managed_record(&item.record);
         let entry = crate::catalog::find_catalog_entry(&item.record.friendly_name);
@@ -146,11 +167,22 @@ fn load_selected(
             Some(verdict.reason)
         } else if entry.is_some_and(|e| e.is_sync_engine) {
             let path = repair_config(tool_root, config_path, &item.record);
-            crate::installer::install::validate_sync_binding(&path, &item.record.profile).err()
-        } else if entry.is_none()
-            && crate::custom_hooks::CustomHook::load(tool_root, &item.record.friendly_name).is_err()
-        {
-            Some("Hook source unavailable".to_owned())
+            let cache_key = (path.clone(), item.record.profile.clone());
+            sync_cache
+                .entry(cache_key)
+                .or_insert_with(|| {
+                    crate::installer::install::validate_sync_binding(&path, &item.record.profile)
+                })
+                .clone()
+                .err()
+        } else if entry.is_none() {
+            let exists = *custom_cache
+                .entry(item.record.friendly_name.clone())
+                .or_insert_with(|| {
+                    crate::custom_hooks::CustomHook::load(tool_root, &item.record.friendly_name)
+                        .is_ok()
+                });
+            (!exists).then(|| "Hook source unavailable".to_owned())
         } else {
             None
         };
@@ -236,8 +268,26 @@ pub fn update_with_options(
         .collect();
     apply_updates(tool_root, config_path, evals, &mut summary);
     if opts.compare || summary.updated > 0 {
-        let (mut fresh, error) = load_selected(
-            read_install_registry_state(tool_root),
+        let mut fresh_load = read_install_registry_state(tool_root);
+        let present_ids: HashSet<String> = fresh_load
+            .registry
+            .installs
+            .iter()
+            .filter_map(RegistryRecord::as_managed)
+            .map(|m| m.id.clone())
+            .collect();
+        let missing_repaired = repaired
+            .iter()
+            .filter(|id| !present_ids.contains(*id))
+            .count();
+        if !opts.compare {
+            fresh_load
+                .registry
+                .installs
+                .retain(|r| r.as_managed().is_some_and(|m| repaired.contains(&m.id)));
+        }
+        let (fresh, error) = load_selected(
+            fresh_load,
             &summary.relocations,
             config_path,
             tool_root,
@@ -249,18 +299,11 @@ pub fn update_with_options(
             summary.updated = 0;
             return summary;
         }
-        let mut remaining: HashSet<_> = repaired.iter().map(String::as_str).collect();
-        for item in &fresh {
-            remaining.remove(item.record.id.as_str());
-        }
-        if !remaining.is_empty() {
-            summary.failed += remaining.len();
+        if missing_repaired > 0 {
+            summary.failed += missing_repaired;
             summary
                 .errors
                 .push("A repaired installation is no longer tracked".to_owned());
-        }
-        if !opts.compare {
-            fresh.retain(|item| repaired.contains(&item.record.id));
         }
         summary.updated = fresh
             .iter()
@@ -305,11 +348,15 @@ fn apply_updates(
         if item.eval.state == RecordUpdateState::Skipped {
             continue;
         }
-        if item.record.scope == "project" && Path::new(&item.record.target_project_root).is_dir() {
+        let is_reachable_project =
+            item.record.scope == "project" && Path::new(&item.record.target_project_root).is_dir();
+        let has_bridge_client = item.record.clients.contains_key("claude")
+            || item.record.clients.contains_key("antigravity")
+            || item.record.clients.contains_key("opencode");
+        if is_reachable_project {
             reachable_project_roots.insert(item.record.target_project_root.clone());
-            if item.record.clients.contains_key("claude")
-                || item.record.clients.contains_key("antigravity")
-                || item.record.clients.contains_key("opencode")
+            if has_bridge_client
+                && (item.eval.missing_bridges || !item.eval.clients_to_repair.is_empty())
             {
                 claude_project_roots.insert(item.record.target_project_root.clone());
             }

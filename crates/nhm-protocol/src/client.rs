@@ -171,10 +171,17 @@ impl HookInput {
         val
     }
 
-    /// Reads and parses hook input JSON from stdin. Returns `None` when empty or invalid JSON.
+    /// Reads and parses hook input JSON from stdin with a 16 MiB bound.
+    /// Returns `None` when empty, oversized, or invalid JSON.
     pub fn read_from_stdin() -> Option<Self> {
+        const MAX_STDIN_BYTES: u64 = 16 * 1024 * 1024;
         let mut buf = String::new();
-        if io::stdin().read_to_string(&mut buf).is_err() {
+        if io::stdin()
+            .take(MAX_STDIN_BYTES + 1)
+            .read_to_string(&mut buf)
+            .is_err()
+            || buf.len() as u64 > MAX_STDIN_BYTES
+        {
             return None;
         }
         Self::from_json_str(&buf)

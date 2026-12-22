@@ -188,17 +188,7 @@ fn unix_current_user_identity() -> Result<String, String> {
     if let Ok(meta) = fs::metadata("/proc/self") {
         return Ok(meta.uid().to_string());
     }
-    if let Ok(user) = std::env::var("USER")
-        && !user.trim().is_empty()
-    {
-        return Ok(user);
-    }
-    if let Ok(user) = std::env::var("LOGNAME")
-        && !user.trim().is_empty()
-    {
-        return Ok(user);
-    }
-    Err("Unable to resolve current Unix user identity.".to_string())
+    Err("Unable to resolve current Unix user identity without /proc/self.".to_string())
 }
 
 /// Lexically normalizes `path` without resolving symlinks or junctions.
@@ -435,10 +425,15 @@ pub fn get_repository_approval_identity(root: &str) -> Result<RepositoryApproval
     let git_dir_meta = fs::symlink_metadata(&git_dir)
         .map_err(|e| format!("Unable to read git directory metadata: {e}"))?;
 
+    let (phys_key, git_key) = if cfg!(windows) {
+        (physical.to_lowercase(), git_dir.to_lowercase())
+    } else {
+        (physical.clone(), git_dir.clone())
+    };
     let id_input = format!(
         "{}|{}|{}|{}|{}",
-        physical.to_lowercase(),
-        git_dir.to_lowercase(),
+        phys_key,
+        git_key,
         creation_time_dotnet_ticks(&physical_meta),
         creation_time_dotnet_ticks(&git_dir_meta),
         creation_time_dotnet_ticks(&marker_meta)
@@ -463,7 +458,12 @@ pub fn get_repository_approval_path(root: &str) -> Result<PathBuf, String> {
     if !state_dir.is_absolute() {
         return Err("Repository approval state requires an absolute directory.".into());
     }
-    let hash = get_repository_identity_hash(&root.to_lowercase());
+    let root_key = if cfg!(windows) {
+        root.to_lowercase()
+    } else {
+        root.to_owned()
+    };
+    let hash = get_repository_identity_hash(&root_key);
     let path = state_dir
         .join("repository-approvals")
         .join(format!("{hash}.json"));

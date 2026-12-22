@@ -438,7 +438,7 @@ pub(super) fn get_unread_claimed_rules(
     if source_dir.is_empty() && !home_dir.trim().is_empty() {
         let router = Path::new(home_dir).join(".claude").join("CLAUDE.md");
         if let Ok(txt) = fs::read_to_string(&router)
-            && let Ok(re) = Regex::new(r"(?m)RULES[ \t]*=[ \t]*([A-Za-z]:\\[^`\r\n]+)")
+            && let Ok(re) = Regex::new(r"(?m)RULES[ \t]*=[ \t]*((?:[A-Za-z]:\\|/)[^`\r\n]+)")
             && let Some(caps) = re.captures(&txt)
         {
             source_dir = caps[1].trim().to_owned();

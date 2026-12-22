@@ -567,6 +567,9 @@ pub fn get_advisory_project_files(
 /// Discovers project `.env*` files via `walkdir`, pruning reparse points, `excluded_dirs`,
 /// marker-pruned directories, and non-secret template suffixes (`.example`/`.sample`/`.template`/`.dist`).
 pub fn get_project_env_files(project_root: &Path, excluded_dirs: &[&str]) -> Vec<ProjectEnvFile> {
+    if is_reparse_or_symlink(project_root) {
+        return Vec::new();
+    }
     let root_full = fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let root_raw = root_full.to_string_lossy();
     let root_no_verbatim = if let Some(rest) = root_raw.strip_prefix(r"\\?\UNC\") {
@@ -587,16 +590,20 @@ pub fn get_project_env_files(project_root: &Path, excluded_dirs: &[&str]) -> Vec
         .filter(|d| !d.trim().is_empty())
         .map(|d| d.to_ascii_lowercase())
         .collect();
-    let Ok(template_re) = RegexBuilder::new(r"\.(example|sample|template|dist)$")
-        .case_insensitive(true)
-        .build()
-    else {
+    static TEMPLATE_RE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+        RegexBuilder::new(r"\.(example|sample|template|dist)$")
+            .case_insensitive(true)
+            .build()
+            .ok()
+    });
+    let Some(template_re) = TEMPLATE_RE.as_ref() else {
         return Vec::new();
     };
 
     let mut out = Vec::new();
     let iter = WalkDir::new(&root_clean)
         .follow_links(false)
+        .max_depth(32)
         .into_iter()
         .filter_entry(|entry: &DirEntry| {
             if entry.depth() == 0 {
@@ -616,7 +623,13 @@ pub fn get_project_env_files(project_root: &Path, excluded_dirs: &[&str]) -> Vec
             true
         });
 
+    let started = std::time::Instant::now();
+    let mut visited = 0usize;
     for entry in iter.flatten() {
+        visited += 1;
+        if visited > 50_000 || started.elapsed() > std::time::Duration::from_secs(10) {
+            break;
+        }
         if entry.file_type().is_dir() {
             continue;
         }

@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.5.0] - 2026-12-23
+
+### Performance
+
+- Added a read-only-safe validated snapshot cache (`state/install-registry.cache.json`) with single-pass directory fingerprinting and parallel `rayon` fallback reading, hashing, parsing, and serialization in `nhm-manager`. Read-only previews never create, modify, or delete the cache; writes refresh it atomically and rollbacks/quarantines remove it.
+- Parallelized fleet move-root checks (`fleet/moves.rs`) and per-project evaluation (`fleet.rs`), cached per-run binary/wrapper snapshots (`installer/evaluate.rs`), and limited post-apply verification and bridge syncs to changed projects.
+- Eliminated per-repo `git.exe` spawns during `status` scans via direct `.git/config` inspection, cached global setting keys and `core.hooksPath`, parallelized directory inspection (`status/scan.rs`), and avoided full process-env `HashMap` cloning in `expand_env_vars` when inputs contain no `%`.
+
+### Fixed
+
+- Hardened symlink/reparse, size-bound, and fail-closed checks across `nhm-core` (`verified_file`, `repo_trust`, `git_meta`, `paths`, `mcp_disable`, `json_io`, `cbm_transcript`, `process_tree`), `nhm-protocol` (`scope`, `evidence`, `client`, `bridge/opencode`, `receipts_discovery`), and `nhm-hooks` (`utf8_encoding_check`, `secrets_check`, `writing_voice_check`, `test_run_guard`, `rules_check`, `ignore_rules_check`).
+- Atomic `secrets.md` writes (`0600` on Unix) and git leak scanning of shadowed duplicate `.env` secret entries (`Secrets-Check`).
+- Fixed bridge write reporting (`installer/bridges.rs`) so unchanged Antigravity/OpenCode bridges report `false` instead of counting as synced, escaped `opencode_index` strings via JSON serialization, filtered blank workspace roots, and cleaned up Windows active markers on job attach/resume failure.
+- Checked `Corrupt` registry state before `relocate` and `repair`, guarded Windows lock-contention retries (`fs2::lock_contended_error()`), gated case-insensitive path comparisons on Windows, and fixed `WaitForSingleObject` exited-process checks.
+
 ## [2.4.0] - 2026-12-22
 
 ### Changed

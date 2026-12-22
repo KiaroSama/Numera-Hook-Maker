@@ -7,6 +7,15 @@ lookup checks the record ID against the filename. If the directory does not
 exist, the reader can still use the legacy `state/install-registry.json`.
 Batch updates leave unchanged records in place.
 
+Verified writes also refresh `state/install-registry.cache.json` atomically
+with the sorted `(name, len, mtime_nanos)` fingerprint of every `.json` file
+in `state/install-registry.d/`. Read-only callers (`status`,
+`update-fleet --what-if`, `read_install_registry_state`) use the cache only
+when the fingerprint matches and reject symlink/reparse or oversized cache
+files. When missing or stale, readers fall back to parallel parsing without
+creating, modifying, or deleting the cache. Rollbacks and corrupt-registry
+quarantines remove the cache file.
+
 Before changing a batch, the writer validates the proposed IDs and the
 registry version. It saves `state/install-registry.transaction.json` with the
 old and intended file digests. Only changed or deleted files need their old

@@ -405,7 +405,22 @@ fn get_local_heavy_build_segment(
     } else if (RE_RUST_TOOLCHAIN_BIN
         .as_ref()
         .is_some_and(|re| re.is_match(&prog))
-        && flags.iter().any(|f| f == "+stable"))
+        && (flags.iter().any(|f| {
+            f == "+stable"
+                || (f.starts_with("+stable-")
+                    && f.len() > 8
+                    && f[8..]
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.'))
+        }) || argv.iter().take_while(|a| *a != "--").any(|a| {
+            let low = a.to_ascii_lowercase();
+            low == "+stable"
+                || (low.starts_with("+stable-")
+                    && low.len() > 8
+                    && low[8..]
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.'))
+        })))
         || (prog == "rustup"
             && argv.len() >= 2
             && RE_RUSTUP_INSTALL

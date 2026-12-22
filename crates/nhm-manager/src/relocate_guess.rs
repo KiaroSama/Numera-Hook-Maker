@@ -266,8 +266,12 @@ pub fn guess_relocated_project_roots(
             continue;
         };
         for child in children.flatten() {
+            let Ok(ft) = child.file_type() else {
+                continue;
+            };
             let path = child.path();
-            if !path.is_dir() {
+            if !ft.is_dir() || ft.is_symlink() || nhm_protocol::scope::is_reparse_or_symlink(&path)
+            {
                 continue;
             }
             let leaf = child.file_name().to_string_lossy().to_ascii_lowercase();

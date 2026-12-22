@@ -405,9 +405,14 @@ fn find_git_repo_root(physical: &str) -> Option<String> {
     let mut candidate = Some(PathBuf::from(physical));
     while let Some(cur) = candidate {
         let cur_str = cur.to_string_lossy().into_owned();
-        if !cur_str.eq_ignore_ascii_case(physical)
-            && ceilings.iter().any(|c| c.eq_ignore_ascii_case(&cur_str))
-        {
+        let eq_p = |a: &str, b: &str| {
+            if cfg!(windows) {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        if !eq_p(&cur_str, physical) && ceilings.iter().any(|c| eq_p(c, &cur_str)) {
             break;
         }
         if fs::symlink_metadata(cur.join(".git")).is_ok() {
@@ -694,15 +699,23 @@ fn hash_index_file(path: &Path) -> String {
     if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() > MAX_INDEX_BYTES {
         return "unreadable-index".to_string();
     }
-    let Ok(mut file) = File::open(path) else {
+    let Ok(file) = File::open(path) else {
         return "unreadable-index".to_string();
     };
+    let mut limited = file.take(MAX_INDEX_BYTES.saturating_add(1));
     let mut hasher = Sha256::new();
+    let mut total = 0u64;
     let mut buf = [0u8; 8192];
     loop {
-        match file.read(&mut buf) {
+        match limited.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > MAX_INDEX_BYTES {
+                    return "unreadable-index".to_string();
+                }
+                hasher.update(&buf[..n]);
+            }
             Err(_) => return "unreadable-index".to_string(),
         }
     }
@@ -713,64 +726,49 @@ fn load_root_gitignore_set(root: &Path) -> Option<GlobSet> {
     let content = read_git_text(&root.join(".gitignore"))?;
     let mut builder = GlobSetBuilder::new();
     let mut count = 0usize;
-    for raw in content.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
-            continue;
-        }
-        let cleaned = line.trim_end_matches('/');
-        if cleaned.is_empty() {
-            continue;
-        }
-        let pattern = if let Some(anchored) = cleaned.strip_prefix('/') {
-            anchored.to_string()
-        } else if cleaned.contains('/') {
-            cleaned.to_string()
-        } else {
-            format!("**/{cleaned}")
+    for cleaned in content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+        .map(|l| l.trim_end_matches('/'))
+        .filter(|l| !l.is_empty())
+    {
+        let pat = match cleaned.strip_prefix('/') {
+            Some(a) => a.to_string(),
+            None if cleaned.contains('/') => cleaned.to_string(),
+            None => format!("**/{cleaned}"),
         };
-        if let Ok(glob) = Glob::new(&pattern) {
-            builder.add(glob);
+        if let Ok(g) = Glob::new(&pat) {
+            builder.add(g);
             count += 1;
         }
         if !cleaned.contains('/')
-            && let Ok(direct_glob) = Glob::new(cleaned)
+            && let Ok(dg) = Glob::new(cleaned)
         {
-            builder.add(direct_glob);
+            builder.add(dg);
             count += 1;
         }
     }
-    if count == 0 {
-        None
-    } else {
-        builder.build().ok()
-    }
+    (count > 0).then(|| builder.build().ok()).flatten()
 }
 
 fn should_prune_worktree_entry(rel: &Path, is_dir: bool, ignore_set: Option<&GlobSet>) -> bool {
-    let rel_str = rel.to_string_lossy().replace('\\', "/");
-    if is_dir
-        && matches!(
-            rel_str.as_str(),
-            ".git"
-                | ".ai"
-                | "graphify-out"
-                | "logs"
-                | "target"
-                | "node_modules"
-                | ".venv"
-                | "__pycache__"
-        )
-    {
-        return true;
-    }
-    if rel_str.starts_with(".ai/")
-        || rel_str.starts_with("graphify-out/")
-        || rel_str.starts_with("logs/")
-    {
-        return true;
-    }
-    ignore_set.is_some_and(|gs| gs.is_match(&rel_str))
+    const DIRS: &[&str] = &[
+        ".git",
+        ".ai",
+        "graphify-out",
+        "logs",
+        "target",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+    ];
+    let s = rel.to_string_lossy().replace('\\', "/");
+    (is_dir && DIRS.contains(&s.as_str()))
+        || s.starts_with(".ai/")
+        || s.starts_with("graphify-out/")
+        || s.starts_with("logs/")
+        || ignore_set.is_some_and(|gs| gs.is_match(&s))
 }
 
 fn read_git_text(path: &Path) -> Option<String> {

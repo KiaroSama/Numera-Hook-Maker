@@ -237,7 +237,12 @@ fn get_carryover_path(hook_input: Option<&Value>) -> Option<PathBuf> {
         return None;
     }
     let state_dir = local_state_root()?;
-    let key = short_hash(&normalize_path(&cwd).to_lowercase());
+    let norm = normalize_path(&cwd);
+    let key = if cfg!(windows) {
+        short_hash(&norm.to_lowercase())
+    } else {
+        short_hash(&norm)
+    };
     Some(state_dir.join(format!("Carryover-{key}.txt")))
 }
 

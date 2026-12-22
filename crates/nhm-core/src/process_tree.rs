@@ -611,11 +611,11 @@ pub fn test_process_gone_json(process_id: i64, expected_created: Option<&Value>)
 #[cfg(windows)]
 fn windows_test_process_gone(pid: u32, expected_created: Option<Utc>) -> bool {
     use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_PARAMETER, FILETIME, GetLastError, STILL_ACTIVE,
+        ERROR_INVALID_PARAMETER, FILETIME, GetLastError, STILL_ACTIVE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SYNCHRONIZE,
+        PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
 
     // SAFETY: Opening process by PID with query/synchronize rights only; handle is checked and guarded.
@@ -640,6 +640,11 @@ fn windows_test_process_gone(pid: u32, expected_created: Option<Utc>) -> bool {
         return false;
     }
     let _guard = HandleGuard(handle);
+
+    // SAFETY: `handle` is valid with `PROCESS_SYNCHRONIZE`; timeout 0 is non-blocking.
+    if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+        return true;
+    }
 
     let mut exit_code: u32 = 0;
     // SAFETY: `handle` is valid and `exit_code` is a valid stack pointer.

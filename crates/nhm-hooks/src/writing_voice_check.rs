@@ -175,13 +175,14 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             short_hash(session_id)
         ));
         let seen = fs::read_to_string(&seen_path).unwrap_or_default();
+        let seen = seen.trim();
         if format!(",{seen},").contains(&format!(",{lang},")) {
             return silent_output(event_name, client);
         }
         let next_seen = if seen.is_empty() {
             lang.to_owned()
         } else {
-            format!("{},{lang}", seen.trim())
+            format!("{seen},{lang}")
         };
         if fs::create_dir_all(sdir).is_err() || fs::write(&seen_path, next_seen).is_err() {
             return silent_output(event_name, client);
@@ -470,6 +471,16 @@ fn evaluate_stop_voice(
     )
 }
 
+static VOICE_READ_REGEXES: LazyLock<HashMap<&'static str, Option<Regex>>> = LazyLock::new(|| {
+    let mut map = HashMap::new();
+    for lang_name in ["persian", "russian", "english"] {
+        for spec in voice_specs(lang_name) {
+            map.insert(spec.read_pattern, Regex::new(spec.read_pattern).ok());
+        }
+    }
+    map
+});
+
 fn record_skill_or_read(item: &TranscriptToolEvent, loaded: &mut HashMap<&'static str, bool>) {
     for lang_name in ["persian", "russian", "english"] {
         for spec in voice_specs(lang_name) {
@@ -480,8 +491,11 @@ fn record_skill_or_read(item: &TranscriptToolEvent, loaded: &mut HashMap<&'stati
                 {
                     loaded.insert(spec.key, true);
                 }
-            } else if let Ok(re) = Regex::new(spec.read_pattern)
-                && re.is_match(&item.value)
+            } else if item.kind == TranscriptEventKind::Read
+                && VOICE_READ_REGEXES
+                    .get(spec.read_pattern)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|re| re.is_match(&item.value))
             {
                 loaded.insert(spec.key, true);
             }

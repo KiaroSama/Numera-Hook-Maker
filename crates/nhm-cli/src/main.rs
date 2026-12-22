@@ -20,7 +20,6 @@ use nhm_manager::installer::install::{InstallRequest, install_hook};
 use nhm_manager::installer::repair::repair_selected;
 use nhm_manager::path_canonical::trim_trailing_dir_sep;
 use nhm_manager::registry::model::InstallRecord;
-use nhm_manager::registry::storage::read_install_registry;
 use nhm_manager::relocate::{get_relocation_candidates, invoke_project_relocation};
 use nhm_manager::results::OverallResult;
 use nhm_manager::status::{
@@ -28,7 +27,7 @@ use nhm_manager::status::{
 };
 use nhm_manager::wizard::{WizardOptions, run_wizard};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use uninstall_cli::{UninstallArgs, UninstallDiscoveredArgs};
 
@@ -622,26 +621,27 @@ fn run_relocate_cli(a: &RelocateArgs) -> i32 {
         .unwrap_or_else(|| tr.join("sync-hooks.json"));
 
     if !a.old_root.trim().is_empty() && !a.new_root.trim().is_empty() {
+        let state = nhm_manager::registry::read_install_registry_state(&tr);
+        if state.state == nhm_manager::registry::model::RegistryStateKind::Corrupt {
+            eprintln!("ERROR: Install registry is corrupt: {}", state.warning);
+            return 1;
+        }
         let candidates = get_relocation_candidates(&tr, &cfg);
         let mut matching_records: Vec<InstallRecord> = candidates
             .into_iter()
-            .find(|c| Path::new(&c.old_root) == Path::new(&a.old_root))
+            .find(|c| nhm_manager::path_canonical::paths_equal_platform(&c.old_root, &a.old_root))
             .map(|c| c.records)
             .unwrap_or_default();
         if matching_records.is_empty() {
             let wanted = trim_trailing_dir_sep(a.old_root.trim());
-            let reg = read_install_registry(&tr);
-            matching_records = reg
+            matching_records = state
+                .registry
                 .installs
                 .into_iter()
                 .filter_map(|rec| rec.into_managed())
                 .filter(|rec| {
                     let root = trim_trailing_dir_sep(rec.target_project_root.trim());
-                    if cfg!(windows) {
-                        root.eq_ignore_ascii_case(&wanted)
-                    } else {
-                        root == wanted
-                    }
+                    nhm_manager::path_canonical::paths_equal_platform(&root, &wanted)
                 })
                 .collect();
         }

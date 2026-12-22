@@ -43,21 +43,19 @@ pub fn sync_project_upstream_bridges(
     let oc_active = claude_active || checked_client_hooks(project_root, "opencode")?;
     let mut report = BridgeSyncReport::default();
     if agy_active {
-        write_antigravity_bridge(project_root, binary_path)?;
-        report.antigravity_written = true;
+        report.antigravity_written = write_antigravity_bridge(project_root, binary_path)?;
     } else {
         report.antigravity_removed = remove_antigravity_bridge_if_unused(project_root)?;
     }
     if oc_active {
-        write_opencode_bridge(project_root, binary_path)?;
-        report.opencode_written = true;
+        report.opencode_written = write_opencode_bridge(project_root, binary_path)?;
     } else {
         report.opencode_removed = remove_opencode_bridge_if_unused(project_root)?;
     }
     Ok(report)
 }
 
-pub fn write_antigravity_bridge(project_root: &Path, binary_path: &str) -> Result<(), String> {
+pub fn write_antigravity_bridge(project_root: &Path, binary_path: &str) -> Result<bool, String> {
     let agents_dir = project_root.join(".agents");
     let hooks_path = agents_dir.join("hooks.json");
 
@@ -68,12 +66,12 @@ pub fn write_antigravity_bridge(project_root: &Path, binary_path: &str) -> Resul
     let mut root_map = read_or_create_settings_object(&hooks_path)?;
     let document = antigravity_document(binary_path);
     if root_map.get(BRIDGE_KEY) == Some(&document) {
-        return Ok(());
+        return Ok(false);
     }
     verify_antigravity_entry(root_map.get(BRIDGE_KEY))?;
     root_map.insert(BRIDGE_KEY.to_owned(), document);
     lock.write_json_atomic(Value::Object(root_map))?;
-    Ok(())
+    Ok(true)
 }
 
 fn verify_antigravity_entry(existing: Option<&Value>) -> Result<(), String> {
@@ -144,7 +142,7 @@ pub fn remove_antigravity_bridge_if_unused(project_root: &Path) -> Result<bool, 
     Ok(true)
 }
 
-pub fn write_opencode_bridge(project_root: &Path, binary_path: &str) -> Result<(), String> {
+pub fn write_opencode_bridge(project_root: &Path, binary_path: &str) -> Result<bool, String> {
     let plugin_dir = project_root
         .join(".opencode")
         .join("plugins")
@@ -157,6 +155,7 @@ pub fn write_opencode_bridge(project_root: &Path, binary_path: &str) -> Result<(
     fs::create_dir_all(&plugin_dir).map_err(|e| e.to_string())?;
     verify_opencode_files(&plugin_dir)?;
     let package = serde_json::to_string_pretty(&opencode_package()).map_err(|e| e.to_string())?;
+    let mut wrote = false;
     for (name, contents) in [
         ("package.json", package),
         ("index.js", opencode_index(binary_path)),
@@ -173,8 +172,9 @@ pub fn write_opencode_bridge(project_root: &Path, binary_path: &str) -> Result<(
             .map_err(|e| e.to_string())?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         temp.persist(&path).map_err(|e| e.to_string())?;
+        wrote = true;
     }
-    Ok(())
+    Ok(wrote)
 }
 
 fn opencode_package() -> Value {
@@ -187,15 +187,17 @@ fn opencode_package() -> Value {
 }
 
 fn opencode_index(binary_path: &str) -> String {
-    let escaped_bin = binary_path
-        .replace('\\', "/")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+    let normalized = binary_path.replace('\\', "/");
+    let escaped_bin = serde_json::to_string(&normalized).unwrap_or_else(|_| "\"\"".to_owned());
+    let escaped_inner = escaped_bin
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(&normalized);
     format!(
         r#"import {{ spawnSync }} from "node:child_process";
 import {{ createHash }} from "node:crypto";
 
-const BINARY = "{escaped_bin}";
+const BINARY = "{escaped_inner}";
 
 function runBridge(payload, projectRoot) {{
   try {{
@@ -418,13 +420,20 @@ fn execute_bridge_payload(client_name: &str, parsed: Value) -> String {
     let candidate_cwd = parsed
         .get("cwd")
         .and_then(Value::as_str)
-        .or_else(|| parsed.get("directory").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            parsed
+                .get("directory")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })
         .or_else(|| {
             parsed
                 .get("workspacePaths")
                 .and_then(Value::as_array)
                 .and_then(|a| a.first())
                 .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
         })
         .map(Path::new)
         .map(|p| p.to_path_buf())
@@ -608,11 +617,13 @@ fn run_single_handler(
     };
     #[cfg(unix)]
     {
-        if let Ok(pid) = i32::try_from(child.id()) {
+        if result.is_err()
+            && let Ok(pid) = i32::try_from(child.id())
+        {
             unsafe extern "C" {
                 fn kill(pid: i32, signal: i32) -> i32;
             }
-            // SAFETY: the handler was started in its own process group.
+            // SAFETY: the timed-out handler was started in its own process group and has not yet been reaped.
             unsafe {
                 kill(-pid, 9);
             }

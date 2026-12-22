@@ -1,6 +1,5 @@
 //! Interactive relocated-project detection and multi-select repair (`relocate` flow).
 
-use crate::path_canonical::trim_trailing_dir_sep;
 use crate::registry::storage::read_install_registry;
 use crate::relocate::{
     get_relocation_candidates, guess_relocated_project_roots, invoke_project_relocation,
@@ -34,7 +33,7 @@ pub fn run_fix_relocated_projects<R: BufRead, W: Write>(
         .into_iter()
         .filter_map(|r| r.into_managed())
         .filter(|m| m.scope == "project" && Path::new(&m.target_project_root).is_dir())
-        .map(|m| trim_trailing_dir_sep(&m.target_project_root).to_ascii_lowercase())
+        .map(|m| crate::path_canonical::canonical_path_key(&m.target_project_root))
         .collect();
     let mut selected_indices: Vec<usize> = Vec::new();
     let mut targets: Vec<Option<String>> = Vec::new();

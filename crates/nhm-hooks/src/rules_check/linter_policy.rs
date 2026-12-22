@@ -179,9 +179,10 @@ pub(super) fn get_linter_policy_advice(
                 .and_then(|ti| ti.get("command").or_else(|| ti.get("CommandLine")))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            js_hit = RE_JS_LINTER_MENTION
-                .as_ref()
-                .is_some_and(|re| re.is_match(cmd));
+            js_hit = is_js
+                && RE_JS_LINTER_MENTION
+                    .as_ref()
+                    .is_some_and(|re| re.is_match(cmd));
             py_hit = is_py && RE_PY_ALT_LINTER.as_ref().is_some_and(|re| re.is_match(cmd));
         }
     } else if matches!(event_name, "Stop" | "SubagentStop") {

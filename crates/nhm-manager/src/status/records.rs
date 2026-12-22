@@ -48,11 +48,16 @@ pub fn build_discovered_records(
     );
     let mut reg_groups: BTreeMap<GroupKey, Vec<_>> = BTreeMap::new();
 
+    let mut path_keys: BTreeMap<String, String> = BTreeMap::new();
     for reg in &walk.registrations {
+        let path_key = path_keys
+            .entry(reg.settings_path.clone())
+            .or_insert_with(|| canonical_path_key(&reg.settings_path))
+            .clone();
         let key = (
             reg.client.clone(),
             reg.scope.clone(),
-            canonical_path_key(&reg.settings_path),
+            path_key,
             reg.friendly_name.to_ascii_lowercase(),
             reg.parsed_target.clone(),
             reg.profile.clone(),

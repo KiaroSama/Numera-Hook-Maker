@@ -145,7 +145,7 @@ pub fn get_relocation_candidates(tool_root: &Path, config_path: &Path) -> Vec<Re
             continue;
         }
         let norm = trim_trailing_dir_sep(&m.target_project_root);
-        let key = norm.to_ascii_lowercase();
+        let key = crate::path_canonical::canonical_path_key(&norm);
         display_roots.entry(key.clone()).or_insert(norm);
         by_key.entry(key).or_default().push(m);
     }
@@ -153,7 +153,7 @@ pub fn get_relocation_candidates(tool_root: &Path, config_path: &Path) -> Vec<Re
     let sync_roots = get_sync_config_roots(config_path);
     let mut sync_keys = HashSet::new();
     for r in &sync_roots {
-        let key = r.to_ascii_lowercase();
+        let key = crate::path_canonical::canonical_path_key(r);
         sync_keys.insert(key.clone());
         display_roots.entry(key).or_insert_with(|| r.clone());
     }

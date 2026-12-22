@@ -103,7 +103,11 @@ pub fn translate_opencode_to_claude(
             payload.insert("tool_input".to_owned(), tool_input);
             if is_after {
                 let resp = match oc_json.get("error") {
-                    Some(err) if !err.is_null() && err.as_str() != Some("") => {
+                    Some(err)
+                        if !err.is_null()
+                            && err.as_str() != Some("")
+                            && err.as_bool() != Some(false) =>
+                    {
                         json!({ "error": err, "is_error": true })
                     }
                     _ => json!({}),

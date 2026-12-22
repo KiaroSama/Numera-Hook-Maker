@@ -761,6 +761,18 @@ fn install_hook_inner(
         if let Err(err) = super::companion::update(&req.tool_root, &registry, &record, true, false)
         {
             acc.set("nativeGit", ComponentStatus::Failed, "companionError", &err);
+            record.last_result = acc.overall().as_str().to_owned();
+            record.last_reason = "companionError".to_owned();
+            record.last_error = err;
+            record
+                .last_components
+                .retain(|c| c.component != "nativeGit");
+            record.last_components.push(ComponentOutcomeSummary {
+                component: "nativeGit".to_owned(),
+                status: "failed".to_owned(),
+                reason: "companionError".to_owned(),
+            });
+            let _ = update_install_registry(&req.tool_root, record.clone());
         }
     }
 

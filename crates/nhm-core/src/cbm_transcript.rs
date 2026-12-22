@@ -268,13 +268,13 @@ pub fn parse_claude_transcript(path: &Path, max_bytes: i64) -> TranscriptReadRes
         if n == 0 {
             break;
         }
-        let line_str = String::from_utf8_lossy(&buf);
-        let line_trimmed_cr = line_str.trim_end_matches(['\r', '\n']);
-        consumed = consumed.saturating_add(line_trimmed_cr.chars().count() + 1);
+        consumed = consumed.saturating_add(buf.len());
         if consumed > max_usize {
             partial = true;
             break;
         }
+        let line_str = String::from_utf8_lossy(&buf);
+        let line_trimmed_cr = line_str.trim_end_matches(['\r', '\n']);
         let line = strip_utf8_bom(line_trimmed_cr);
         if line.trim().is_empty() {
             continue;

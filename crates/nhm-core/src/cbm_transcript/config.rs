@@ -124,8 +124,10 @@ fn is_cbm_disabled_in_project(project_root: &str, claude_override: Option<&str>)
     if let Ok(env_files) = std::env::var("CLAUDE_SETTINGS_FILES")
         && !env_files.trim().is_empty()
     {
-        for part in env_files.split(';').filter(|s| !s.trim().is_empty()) {
-            settings_files.push(PathBuf::from(part));
+        for part in std::env::split_paths(&env_files)
+            .filter(|p| !p.as_os_str().is_empty() && !p.to_string_lossy().trim().is_empty())
+        {
+            settings_files.push(part);
         }
     } else {
         if let Some(h) = &home {
@@ -214,7 +216,10 @@ fn extract_cbm_entry_from_json(
     if entry.is_none()
         && scope != ConfigScope::Local
         && let Some(Value::Object(servers)) = map.get("mcpServers")
-        && let Some(found) = servers.get("codebase-memory-mcp")
+        && let Some(found) = servers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("codebase-memory-mcp"))
+            .map(|(_, v)| v)
     {
         entry = Some(found.clone());
     }

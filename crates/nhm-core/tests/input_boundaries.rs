@@ -96,3 +96,43 @@ fn file_lock_releases_the_target_after_guard_drop() {
     drop(lock);
     assert!(acquire_file_lock(&target, 200).is_ok());
 }
+
+#[test]
+fn mcp_disable_normalizes_dotdot_and_handles_cbm_utf8_byte_limit() {
+    let dir = tempdir().expect("tempdir");
+    let claude_json = dir.path().join("claude.json");
+    std::fs::write(
+        &claude_json,
+        r#"{"projects":{"G:\\Work\\Sub\\..\\Demo":{"disabledMcpServers":["foo"]}}}"#,
+    )
+    .unwrap();
+    let empty_json = dir.path().join("empty.json");
+    let empty_text = dir.path().join("empty.cfg");
+    std::fs::write(&empty_json, "{}").unwrap();
+    std::fs::write(&empty_text, "").unwrap();
+    let ej = empty_json.to_string_lossy();
+    let et = empty_text.to_string_lossy();
+    let s_paths = vec![ej.to_string()];
+    let disabled = nhm_core::mcp_disable::get_project_disabled_mcp_servers_with_paths(
+        r"G:\Work\Demo",
+        &nhm_core::mcp_disable::HarnessDisablePaths {
+            user_claude_json: &claude_json.to_string_lossy(),
+            settings_paths: &s_paths,
+            gemini_policies_json: &ej,
+            codex_config_toml: &et,
+            hermes_config_yaml: &et,
+        },
+    );
+    assert_eq!(disabled, vec!["foo".to_owned()]);
+
+    // A-27: Persian UTF-8 bytes exceed byte limit even when char count is smaller.
+    let transcript = dir.path().join("t.jsonl");
+    let line = format!(
+        "{{\"message\":{{\"role\":\"user\",\"content\":\"{}\"}}}}\n",
+        "سلام".repeat(20)
+    );
+    std::fs::write(&transcript, &line).unwrap();
+    let res = nhm_core::cbm_transcript::parse_claude_transcript(&transcript, 100);
+    assert!(res.ok);
+    assert!(res.partial);
+}

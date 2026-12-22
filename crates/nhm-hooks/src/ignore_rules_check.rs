@@ -272,7 +272,14 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
     let mut ignored_negation_paths = HashSet::new();
     let mut negation_probe_ok = false;
     if !negation_paths.is_empty() {
-        let mut args = vec!["check-ignore", "--no-index", "-v", "--"];
+        let mut args = vec![
+            "-c",
+            "core.quotePath=false",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "--",
+        ];
         for p in &negation_paths {
             args.push(p.as_str());
         }
@@ -310,19 +317,25 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
         .collect();
 
     if !missing.is_empty() {
+        let eol = if existing.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         let mut out = String::new();
         let trimmed = existing.trim_end();
         if !trimmed.is_empty() {
             out.push_str(trimmed);
-            out.push_str("\n\n");
+            out.push_str(eol);
+            out.push_str(eol);
         }
         let header = "# Hook Maker: local/private files (auto-managed)";
         if !existing_lines.iter().any(|l| l == header) {
             out.push_str(header);
-            out.push('\n');
+            out.push_str(eol);
         }
-        out.push_str(&missing.join("\n"));
-        out.push('\n');
+        out.push_str(&missing.join(eol));
+        out.push_str(eol);
         fs::write(&ignore_path, out.as_bytes()).map_err(|e| e.to_string())?;
     }
 

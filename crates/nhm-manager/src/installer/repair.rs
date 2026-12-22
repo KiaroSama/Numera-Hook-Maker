@@ -6,8 +6,8 @@ use crate::installer::evaluate::{
 use crate::installer::install::{
     ClientRepairBinding, InstallReport, InstallRequest, install_hook_for_repair,
 };
-use crate::registry::model::InstallRecord;
-use crate::registry::storage::read_install_registry;
+use crate::registry::model::{InstallRecord, RegistryStateKind};
+use crate::registry::storage::read_install_registry_state;
 use std::path::Path;
 
 pub fn repair_hook_by_id(tool_root: &Path, record_id: &str) -> Result<InstallReport, String> {
@@ -21,8 +21,15 @@ pub fn repair_selected(
     client: Option<&str>,
     apply: bool,
 ) -> Result<Option<InstallReport>, String> {
-    let reg = read_install_registry(tool_root);
-    let managed = reg
+    let reg_state = read_install_registry_state(tool_root);
+    if reg_state.state == RegistryStateKind::Corrupt {
+        return Err(format!(
+            "Install registry is corrupt: {}",
+            reg_state.warning
+        ));
+    }
+    let managed = reg_state
+        .registry
         .installs
         .into_iter()
         .filter_map(|r| r.into_managed())

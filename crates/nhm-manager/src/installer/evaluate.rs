@@ -53,9 +53,21 @@ pub fn evaluate_record_update_state(record: &InstallRecord, tool_root: &Path) ->
 
 #[derive(Default)]
 pub(crate) struct EvaluationSnapshot {
+    binary_path: String,
+    project_dirs: BTreeMap<String, bool>,
+    native_wrappers: BTreeMap<String, Option<String>>,
     settings: BTreeMap<String, Result<IndexedSettings, String>>,
     paths: BTreeMap<String, String>,
     bridges: BTreeMap<(String, bool, bool), bool>,
+}
+
+impl EvaluationSnapshot {
+    pub(crate) fn new(tool_root: &Path) -> Self {
+        Self {
+            binary_path: resolve_binary_command_path(Some(tool_root)),
+            ..Self::default()
+        }
+    }
 }
 
 struct IndexedHandler {
@@ -130,8 +142,11 @@ pub(crate) fn evaluate_with_snapshot(
     snapshot: &mut EvaluationSnapshot,
 ) -> RecordEvaluation {
     if record.scope == "project" {
-        let proj = Path::new(&record.target_project_root);
-        if !proj.is_dir() {
+        let proj_exists = *snapshot
+            .project_dirs
+            .entry(record.target_project_root.clone())
+            .or_insert_with(|| Path::new(&record.target_project_root).is_dir());
+        if !proj_exists {
             return RecordEvaluation {
                 state: RecordUpdateState::Unreachable,
                 detail: format!("project root missing: {}", record.target_project_root),
@@ -142,7 +157,12 @@ pub(crate) fn evaluate_with_snapshot(
         }
     }
 
-    let binary_path = resolve_binary_command_path(Some(tool_root));
+    let binary_path = if snapshot.binary_path.is_empty() {
+        snapshot.binary_path = resolve_binary_command_path(Some(tool_root));
+        snapshot.binary_path.clone()
+    } else {
+        snapshot.binary_path.clone()
+    };
     let entry = find_catalog_entry(&record.friendly_name);
     let mut clients_to_repair = Vec::new();
     let mut migrated_events = BTreeMap::new();
@@ -171,9 +191,13 @@ pub(crate) fn evaluate_with_snapshot(
     {
         let wrapper = Path::new(&native.wrapper_path);
         let expected_body = build_stage_wrapper(&binary_path, &native.expected_stages);
-        let matches = fs::read_to_string(wrapper)
-            .ok()
-            .is_some_and(|actual| compare_pre_push_wrapper_body(&expected_body, &actual));
+        let actual_opt = snapshot
+            .native_wrappers
+            .entry(native.wrapper_path.clone())
+            .or_insert_with(|| fs::read_to_string(wrapper).ok());
+        let matches = actual_opt
+            .as_deref()
+            .is_some_and(|actual| compare_pre_push_wrapper_body(&expected_body, actual));
         if !matches || super::native_git::preserved_hook_state(wrapper, native).is_err() {
             reasons.push("nativeGit pre-push drifted or legacy".to_owned());
             if clients_to_repair.is_empty() {

@@ -249,7 +249,13 @@ fn collect_handler_gate(
             let Some(arg_str) = arg.as_str() else {
                 return false;
             };
-            parts.push(arg_str.to_owned());
+            parts.push(
+                if arg_str.contains([' ', '\t']) && !arg_str.starts_with('"') {
+                    format!("\"{}\"", arg_str.replace('"', "\\\""))
+                } else {
+                    arg_str.to_owned()
+                },
+            );
         }
     }
     let combined = parts.join(" ");

@@ -327,6 +327,10 @@ pub fn read_git_blobs_batch(
                     read_err = Some("trailing-output");
                 }
             }
+            if read_err.is_some() {
+                drop(reader);
+                let _ = child.kill();
+            }
             let write_res = writer_handle.join().map_err(|_| "transport")?;
             if let Some(err) = read_err {
                 return Err(err);
@@ -336,6 +340,9 @@ pub fn read_git_blobs_batch(
         })
     })();
 
+    if outcome.is_err() {
+        let _ = child.kill();
+    }
     let status_ok = child.wait().is_ok_and(|s| s.success());
     match outcome {
         Ok(map) if status_ok => {

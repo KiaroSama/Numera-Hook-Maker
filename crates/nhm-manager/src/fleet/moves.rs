@@ -73,7 +73,9 @@ fn unique_destination(old: &Path, records: &[InstallRecord], started: Instant) -
         .into_iter();
     let mut visited = 0;
     while let Some(next) = walk.next() {
-        let entry = next.ok()?;
+        let Ok(entry) = next else {
+            continue;
+        };
         if !entry.file_type().is_dir() || entry.depth() == 0 {
             continue;
         }
@@ -112,8 +114,7 @@ pub(super) fn relocate(
     opts: &FleetOptions,
     apply: bool,
 ) -> Result<Vec<(String, String)>, String> {
-    let mut groups: BTreeMap<String, Vec<InstallRecord>> = BTreeMap::new();
-    let mut occupied = HashSet::new();
+    let mut raw_groups: BTreeMap<String, Vec<InstallRecord>> = BTreeMap::new();
     for rec in load
         .registry
         .installs
@@ -121,19 +122,38 @@ pub(super) fn relocate(
         .filter_map(RegistryRecord::as_managed)
         .filter(|r| r.scope == "project")
     {
-        let old = Path::new(&rec.target_project_root);
-        if old.is_absolute()
-            && validate_managed_record(rec).ok
-            && (matches!(old.try_exists(), Ok(false)) || path_has_reparse_component(old))
-        {
-            groups
-                .entry(rec.target_project_root.clone())
-                .or_default()
-                .push(rec.clone());
+        raw_groups
+            .entry(rec.target_project_root.clone())
+            .or_default()
+            .push(rec.clone());
+    }
+    let root_checks: Vec<(String, Vec<InstallRecord>, bool, String)> = raw_groups
+        .into_par_iter()
+        .map(|(root, recs)| {
+            let old = Path::new(&root);
+            let needs_reloc = old.is_absolute()
+                && (matches!(old.try_exists(), Ok(false)) || path_has_reparse_component(old));
+            let key = if needs_reloc {
+                String::new()
+            } else {
+                crate::path_canonical::canonical_path_key(&root)
+            };
+            (root, recs, needs_reloc, key)
+        })
+        .collect();
+    let mut groups: BTreeMap<String, Vec<InstallRecord>> = BTreeMap::new();
+    let mut occupied = HashSet::new();
+    for (root, recs, needs_reloc, key) in root_checks {
+        if needs_reloc {
+            for rec in recs {
+                if validate_managed_record(&rec).ok {
+                    groups.entry(root.clone()).or_default().push(rec);
+                } else {
+                    occupied.insert(crate::path_canonical::canonical_path_key(&root));
+                }
+            }
         } else {
-            occupied.insert(crate::path_canonical::canonical_path_key(
-                &rec.target_project_root,
-            ));
+            occupied.insert(key);
         }
     }
     let started = Instant::now();

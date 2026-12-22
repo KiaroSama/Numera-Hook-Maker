@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use nhm_core::hash::short_hash;
@@ -332,8 +332,9 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
     let mut events = Vec::new();
     let mut tool_ids: Vec<(usize, String)> = Vec::new();
     let mut failed_tools = HashSet::new();
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file.take(max_bytes.saturating_add(1)));
     let mut raw_bytes = Vec::new();
+    let mut total_bytes = 0u64;
     loop {
         raw_bytes.clear();
         let Ok(n) = reader.read_until(b'\n', &mut raw_bytes) else {
@@ -341,6 +342,10 @@ pub fn get_transcript_tool_evidence(path: &Path, max_bytes: u64) -> TranscriptTo
         };
         if n == 0 {
             break;
+        }
+        total_bytes = total_bytes.saturating_add(n as u64);
+        if total_bytes > max_bytes {
+            return none;
         }
         let Ok(line) = std::str::from_utf8(&raw_bytes) else {
             continue;

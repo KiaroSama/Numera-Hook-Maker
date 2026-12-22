@@ -17,6 +17,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod cache;
 mod journal;
 
 pub const REGISTRY_DIR_NAME: &str = "install-registry.d";
@@ -180,7 +181,8 @@ pub(crate) fn guard_install(tool_root: &Path) -> Result<File, String> {
         match FileExt::try_lock_shared(&file) {
             Ok(()) => return Ok(file),
             Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
+                if (e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.raw_os_error() == fs2::lock_contended_error().raw_os_error())
                     && start.elapsed().as_secs() < 120 =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(50))
@@ -192,9 +194,13 @@ pub(crate) fn guard_install(tool_root: &Path) -> Result<File, String> {
 
 fn lifecycle_file(tool_root: &Path) -> Result<File, String> {
     journal::check_paths(tool_root)?;
-    let dir = trim_trailing_dir_sep(&get_install_state_dir(tool_root).to_string_lossy());
-    let key = short_hash(&dir.to_ascii_lowercase());
     let state_dir = get_install_state_dir(tool_root);
+    let abs = std::path::absolute(&state_dir).map_err(|e| e.to_string())?;
+    let dir = trim_trailing_dir_sep(&abs.to_string_lossy());
+    #[cfg(windows)]
+    let key = short_hash(&dir.to_ascii_lowercase());
+    #[cfg(not(windows))]
+    let key = short_hash(&dir);
     fs::create_dir_all(&state_dir).map_err(|e| e.to_string())?;
     let path = state_dir.join(format!("lifecycle-{key}.lock"));
     journal::existing(&path, false)?;
@@ -226,76 +232,7 @@ fn corrupt_state(warning: String) -> InstallRegistryLoadState {
 }
 
 fn read_directory_registry(tool_root: &Path) -> InstallRegistryLoadState {
-    let dir = get_install_registry_dir(tool_root);
-    let entries =
-        match fs::read_dir(&dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
-            Ok(entries) => entries,
-            Err(e) => return corrupt_state(format!("Cannot read registry directory: {e}")),
-        };
-    let mut names: Vec<_> = entries
-        .into_iter()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-        })
-        .collect();
-    names.sort();
-    if names.len() > journal::MAX_FILES {
-        return corrupt_state("Registry file bound exceeded.".into());
-    }
-    let mut bytes = 0u64;
-    let mut registry = InstallRegistry::default();
-    let mut seen = std::collections::HashSet::new();
-    let mut corrupt_ids = Vec::new();
-    for path in names {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            return corrupt_state("Registry contains a non-UTF8 filename.".to_owned());
-        };
-        if !seen.insert(name.to_ascii_lowercase()) {
-            return corrupt_state(format!("Duplicate registry file identity: {name}"));
-        }
-        let raw = journal::existing(&path, false).and_then(|exists| {
-            if !exists {
-                return Err("Registry file disappeared.".to_owned());
-            }
-            let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            bytes = bytes.saturating_add(size);
-            if bytes > journal::MAX_BYTES {
-                return Err("Registry byte bound exceeded.".into());
-            }
-            fs::read_to_string(&path).map_err(|e| e.to_string())
-        });
-        if name.eq_ignore_ascii_case(REGISTRY_META_NAME) {
-            match raw.and_then(|raw| journal::meta_version(&raw)) {
-                Ok(version) => registry.version = version,
-                Err(e) => return corrupt_state(e),
-            }
-        } else {
-            match raw.and_then(|raw| journal::parse_record(name, &raw)) {
-                Ok(record) => registry.installs.push(record),
-                Err(_) => {
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        corrupt_ids.push(stem.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    InstallRegistryLoadState {
-        state: if corrupt_ids.is_empty() {
-            RegistryStateKind::Ok
-        } else {
-            RegistryStateKind::Corrupt
-        },
-        registry,
-        warning: if corrupt_ids.is_empty() {
-            String::new()
-        } else {
-            format!("{} corrupt record(s) found.", corrupt_ids.len())
-        },
-        corrupt_ids,
-    }
+    cache::read_directory_registry_fast(tool_root)
 }
 
 fn read_legacy_single_file(path: &Path) -> InstallRegistryLoadState {
@@ -685,6 +622,7 @@ pub fn update_install_registry(tool_root: &Path, record: InstallRecord) -> Regis
             write_registry_json_if_changed(&meta_path, meta_value)?;
         }
         write_registry_json_if_changed(&target, val)?;
+        cache::remove_cache(tool_root);
         Ok(RegistryUpdateOutcome {
             ok: true,
             warning: String::new(),
@@ -717,6 +655,7 @@ pub fn move_corrupt_record(tool_root: &Path, id: &str) -> Result<String, String>
         Uuid::new_v4().simple()
     ));
     fs::rename(&path, &dest).map_err(|e| e.to_string())?;
+    cache::remove_cache(tool_root);
     Ok(dest.to_string_lossy().into_owned())
 }
 
@@ -733,6 +672,7 @@ pub fn move_corrupt_registry(tool_root: &Path) -> Result<String, String> {
             Uuid::new_v4().simple()
         ));
         fs::rename(&dir, &dest).map_err(|e| e.to_string())?;
+        cache::remove_cache(tool_root);
         return Ok(dest.to_string_lossy().into_owned());
     }
     let single = get_install_registry_path(tool_root);

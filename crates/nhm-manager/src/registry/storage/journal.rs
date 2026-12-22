@@ -195,37 +195,10 @@ pub(super) fn read_text(path: &Path, limit: u64) -> Result<String, String> {
 }
 
 fn files(dir: &Path) -> Result<Files, String> {
-    let mut files = Files::new();
-    if !existing(dir, true)? {
-        return Ok(files);
-    }
-    let mut seen = BTreeSet::new();
-    let mut size = 0;
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-        {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("Non-UTF8 registry filename.")?;
-        if !valid_name(name) || !seen.insert(name.to_ascii_lowercase()) {
-            return Err(format!(
-                "Invalid or duplicate registry file identity: {name}"
-            ));
-        }
-        if files.len() >= MAX_FILES {
-            return Err("Registry file bound exceeded.".to_owned());
-        }
-        let raw = read_text(&path, MAX_BYTES - size)?;
-        size += raw.len() as u64;
-        files.insert(name.to_owned(), raw);
-    }
-    Ok(files)
+    let out = cache::read_all_files_parallel(dir)?;
+    #[cfg(test)]
+    READS.set(READS.get() + out.len());
+    Ok(out)
 }
 
 pub(super) fn parse_record(name: &str, raw: &str) -> Result<RegistryRecord, String> {
@@ -263,17 +236,7 @@ pub(super) fn validate_record_version(record: &RegistryRecord) -> Result<(), Str
 }
 
 fn load(files: &Files) -> Result<InstallRegistry, String> {
-    let mut registry = InstallRegistry::default();
-    for (name, raw) in files {
-        if name.eq_ignore_ascii_case(REGISTRY_META_NAME) {
-            registry.version = meta_version(raw)?;
-        } else {
-            let record = parse_record(name, raw)?;
-            validate_record_version(&record)?;
-            registry.installs.push(record);
-        }
-    }
-    Ok(registry)
+    cache::load_parallel(files)
 }
 
 fn digest(raw: &str, legacy: bool) -> String {
@@ -288,13 +251,7 @@ fn digest(raw: &str, legacy: bool) -> String {
 }
 
 fn manifest(files: &Files) -> Vec<JournalFileEntry> {
-    files
-        .iter()
-        .map(|(name, raw)| JournalFileEntry {
-            name: name.clone(),
-            sha256: digest(raw, false),
-        })
-        .collect()
+    cache::manifest_parallel(files)
 }
 
 fn verify_manifest(entries: &[JournalFileEntry]) -> Result<BTreeMap<String, String>, String> {
@@ -535,7 +492,8 @@ fn clear_marker(root: &Path, tx: &Transaction) -> Result<(), String> {
 pub(super) fn activate(root: &Path) -> Result<(), String> {
     let tx = read_transaction(root)?;
     let mut live = live_files(root)?;
-    if load(&live)?.version != INSTALL_REGISTRY_SCHEMA_VERSION
+    let loaded = load(&live)?;
+    if loaded.version != INSTALL_REGISTRY_SCHEMA_VERSION
         || !live
             .keys()
             .any(|n| n.eq_ignore_ascii_case(REGISTRY_META_NAME))
@@ -549,7 +507,9 @@ pub(super) fn activate(root: &Path) -> Result<(), String> {
             compare(&live, &journal.expected_records, true)?;
         }
     }
-    clear_marker(root, &tx)
+    clear_marker(root, &tx)?;
+    cache::refresh_cache_from_registry(root, &loaded);
+    Ok(())
 }
 
 fn failed_path(root: &Path) -> PathBuf {
@@ -621,6 +581,7 @@ pub(super) fn restore(root: &Path) -> Result<bool, String> {
         }
     }
     clear_marker(root, &tx)?;
+    cache::remove_cache(root);
     Ok(true)
 }
 
@@ -661,19 +622,7 @@ pub(super) fn save(root: &Path, registry: &InstallRegistry) -> Result<(), String
     if registry.version == 0 || registry.version > INSTALL_REGISTRY_SCHEMA_VERSION {
         return Err("Unsupported registry snapshot version.".to_owned());
     }
-    let mut intended = Files::new();
-    let mut seen = BTreeSet::new();
-    for record in &registry.installs {
-        let id = record.id();
-        if !is_record_id_safe(id) || !seen.insert(id.to_ascii_lowercase()) {
-            return Err(format!("Unsafe or duplicate install-record id: {id}"));
-        }
-        let raw = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
-        let name = format!("{id}.json");
-        parse_record(&name, &raw)?;
-        validate_record_version(record)?;
-        intended.insert(name, raw);
-    }
+    let mut intended = cache::serialize_intended_parallel(&registry.installs)?;
     intended.insert(
         REGISTRY_META_NAME.to_owned(),
         serde_json::to_string_pretty(&json!({"version": INSTALL_REGISTRY_SCHEMA_VERSION}))
@@ -714,6 +663,7 @@ pub(super) fn save(root: &Path, registry: &InstallRegistry) -> Result<(), String
     #[cfg(test)]
     DELTAS.set(changes.len());
     if changes.is_empty() {
+        cache::refresh_cache_from_registry(root, registry);
         return Ok(());
     }
     // Shrinking writes and deletions precede growth so an interrupted live generation

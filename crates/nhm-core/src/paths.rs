@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -11,28 +10,23 @@ static ENV_VAR_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"
 
 /// Expands `%VAR%` environment placeholders, matching Windows `ExpandEnvironmentVariables`.
 fn expand_env_vars(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
     let Some(re) = ENV_VAR_PATTERN.as_ref() else {
         return input.to_string();
     };
-    let env_map: HashMap<String, String> = if cfg!(windows) {
-        std::env::vars()
-            .map(|(k, v)| (k.to_ascii_lowercase(), v))
-            .collect()
-    } else {
-        std::env::vars().collect()
-    };
-
     re.replace_all(input, |caps: &regex::Captures<'_>| {
         let name = &caps[1];
-        let lookup = if cfg!(windows) {
-            env_map.get(&name.to_ascii_lowercase())
-        } else {
-            env_map.get(name)
-        };
-        match lookup {
-            Some(val) => val.clone(),
-            None => caps[0].to_string(),
+        if let Ok(val) = std::env::var(name) {
+            return val;
         }
+        if cfg!(windows)
+            && let Some((_, val)) = std::env::vars().find(|(k, _)| k.eq_ignore_ascii_case(name))
+        {
+            return val;
+        }
+        caps[0].to_string()
     })
     .into_owned()
 }
@@ -253,7 +247,7 @@ pub fn is_path_inside(candidate: &str, parent: &str) -> bool {
     }
 
     let equal = if cfg!(windows) {
-        candidate_path.eq_ignore_ascii_case(&parent_path)
+        candidate_path.to_lowercase() == parent_path.to_lowercase()
     } else {
         candidate_path == parent_path
     };
@@ -333,10 +327,13 @@ pub fn find_git_project_root(path: &str) -> String {
         if ancestor != start
             && ceilings.iter().any(|path| {
                 if cfg!(windows) {
-                    let key = |p: &Path| {
-                        PathBuf::from(dunce::simplified(p).to_string_lossy().to_lowercase())
+                    let norm = |p: &Path| {
+                        trim_directory_path(&normalize_path(
+                            &dunce::simplified(p).to_string_lossy(),
+                        ))
+                        .to_lowercase()
                     };
-                    key(path) == key(ancestor)
+                    norm(path) == norm(ancestor)
                 } else {
                     path == ancestor
                 }

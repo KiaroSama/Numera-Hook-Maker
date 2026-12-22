@@ -263,5 +263,46 @@ fn reply_language_detection_and_persistence_switch_cleanly() {
     assert_eq!(read_reply_language(Some(&en_input)), "english");
 }
 
+#[test]
+fn opencode_bridge_treats_false_error_as_non_blocking_and_strings_as_errors() {
+    use nhm_protocol::bridge::translate_opencode_to_claude;
+    let cwd = std::path::Path::new(".");
+    let benign = translate_opencode_to_claude(
+        &json!({
+            "hook": "tool.execute.after",
+            "tool": "bash",
+            "error": false
+        }),
+        cwd,
+    )
+    .unwrap();
+    assert_eq!(benign.payload["tool_response"], json!({}));
+
+    let err_str = translate_opencode_to_claude(
+        &json!({
+            "hook": "tool.execute.after",
+            "tool": "bash",
+            "error": "boom"
+        }),
+        cwd,
+    )
+    .unwrap();
+    assert_eq!(
+        err_str.payload["tool_response"],
+        json!({ "error": "boom", "is_error": true })
+    );
+
+    let err_true = translate_opencode_to_claude(
+        &json!({
+            "hook": "tool.execute.after",
+            "tool": "bash",
+            "error": true
+        }),
+        cwd,
+    )
+    .unwrap();
+    assert_eq!(err_true.payload["tool_response"]["is_error"], json!(true));
+}
+
 #[path = "../../nhm-core/tests/support/child_root.rs"]
 mod child_root;

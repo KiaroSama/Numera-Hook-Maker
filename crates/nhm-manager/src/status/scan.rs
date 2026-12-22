@@ -5,6 +5,7 @@ use crate::installer::settings::parse_nhm_command;
 use crate::path_canonical::trim_trailing_dir_sep;
 use nhm_core::hash::sha256_hex;
 use nhm_protocol::scope::is_reparse_or_symlink;
+use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -68,6 +69,37 @@ pub struct WalkState {
     pub include_global: bool,
     seen_settings: HashSet<String>,
     seen_git_repos: HashSet<String>,
+    global_setting_keys: Option<HashSet<String>>,
+    global_hooks_path: Option<Option<String>>,
+}
+
+impl WalkState {
+    fn global_keys(&mut self) -> &HashSet<String> {
+        self.global_setting_keys.get_or_insert_with(|| {
+            get_global_settings_candidates()
+                .into_iter()
+                .map(|c| crate::path_canonical::canonical_path_key(&c.path.to_string_lossy()))
+                .collect()
+        })
+    }
+
+    fn global_core_hooks_path(&mut self) -> Option<String> {
+        self.global_hooks_path
+            .get_or_insert_with(query_global_core_hooks_path)
+            .clone()
+    }
+}
+
+fn query_global_core_hooks_path() -> Option<String> {
+    let out = Command::new("git")
+        .args(["config", "--global", "--get", "core.hooksPath"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!raw.is_empty()).then_some(raw)
 }
 
 pub fn get_global_settings_candidates() -> Vec<GlobalSettingsCandidate> {
@@ -107,10 +139,12 @@ pub fn find_upward_context(start: &Path, state: &mut WalkState) {
 }
 
 pub fn invoke_scan_walk(root: &Path, max_depth: usize, state: &mut WalkState) {
+    let global_keys = state.global_keys().clone();
+    let global_hooks_path = state.global_core_hooks_path();
+    let mut dirs_to_inspect: Vec<PathBuf> = Vec::new();
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
-        state.directories_inspected += 1;
-        inspect_project_dir(&dir, state);
+        dirs_to_inspect.push(dir.clone());
 
         if max_depth > 0 && depth >= max_depth {
             continue;
@@ -162,39 +196,100 @@ pub fn invoke_scan_walk(root: &Path, max_depth: usize, state: &mut WalkState) {
             stack.push((path, depth + 1));
         }
     }
+    state.directories_inspected += dirs_to_inspect.len();
+    let include_global = state.include_global;
+    let partial_states: Vec<WalkState> = dirs_to_inspect
+        .into_par_iter()
+        .map(|dir| {
+            let mut local = WalkState {
+                include_global,
+                global_setting_keys: Some(global_keys.clone()),
+                global_hooks_path: Some(global_hooks_path.clone()),
+                ..WalkState::default()
+            };
+            inspect_project_dir(&dir, &mut local);
+            local
+        })
+        .collect();
+    for local in partial_states {
+        state.settings_files_seen += local.settings_files_seen;
+        state.git_repositories_seen += local.git_repositories_seen;
+        state.inaccessible.extend(local.inaccessible);
+        state.skipped_reparse.extend(local.skipped_reparse);
+        state.warnings.extend(local.warnings);
+        state.errors.extend(local.errors);
+        for reg in local.registrations {
+            state
+                .seen_settings
+                .insert(crate::path_canonical::canonical_path_key(
+                    &reg.settings_path,
+                ));
+            state.registrations.push(reg);
+        }
+        for nat in local.natives {
+            state
+                .seen_git_repos
+                .insert(crate::path_canonical::canonical_path_key(
+                    &nat.repository_root,
+                ));
+            state.natives.push(nat);
+        }
+    }
+}
+
+fn inspect_entry_kind(path: &Path) -> Option<(bool, bool, bool)> {
+    // Returns (is_dir, is_file, is_reparse_or_symlink) in a single symlink_metadata syscall.
+    let meta = fs::symlink_metadata(path).ok()?;
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x400) != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = meta.file_type().is_symlink();
+    Some((meta.is_dir(), meta.is_file(), reparse))
 }
 
 fn inspect_project_dir(dir: &Path, state: &mut WalkState) {
     let proj_root = trim_trailing_dir_sep(&dir.to_string_lossy());
     let claude_dir = dir.join(".claude");
-    if claude_dir.exists() && (is_reparse_or_symlink(&claude_dir) || !claude_dir.is_dir()) {
-        state
-            .inaccessible
-            .push(claude_dir.to_string_lossy().into_owned());
-    }
-    if claude_dir.is_dir() && !is_reparse_or_symlink(&claude_dir) {
-        for name in ["settings.local.json", "settings.json"] {
-            let candidate = claude_dir.join(name);
-            if candidate.is_file() && !is_reparse_or_symlink(&candidate) {
-                read_settings_registrations(&candidate, "claude", "project", &proj_root, state);
-            } else if candidate.exists() {
-                state
-                    .inaccessible
-                    .push(candidate.to_string_lossy().into_owned());
+    if let Some((is_dir, _, reparse)) = inspect_entry_kind(&claude_dir) {
+        if reparse || !is_dir {
+            state
+                .inaccessible
+                .push(claude_dir.to_string_lossy().into_owned());
+        } else {
+            for name in ["settings.local.json", "settings.json"] {
+                let candidate = claude_dir.join(name);
+                if let Some((_, is_file, creparse)) = inspect_entry_kind(&candidate) {
+                    if is_file && !creparse {
+                        read_settings_registrations(
+                            &candidate, "claude", "project", &proj_root, state,
+                        );
+                    } else {
+                        state
+                            .inaccessible
+                            .push(candidate.to_string_lossy().into_owned());
+                    }
+                }
             }
         }
     }
     let codex_file = dir.join(".codex").join("hooks.json");
-    if codex_file.is_file() && !is_reparse_or_symlink(&codex_file) {
-        read_settings_registrations(&codex_file, "codex", "project", &proj_root, state);
-    } else if codex_file.exists() {
-        state
-            .inaccessible
-            .push(codex_file.to_string_lossy().into_owned());
+    if let Some((_, is_file, reparse)) = inspect_entry_kind(&codex_file) {
+        if is_file && !reparse {
+            read_settings_registrations(&codex_file, "codex", "project", &proj_root, state);
+        } else {
+            state
+                .inaccessible
+                .push(codex_file.to_string_lossy().into_owned());
+        }
     }
 
     let git_entry = dir.join(".git");
-    if git_entry.exists() && !is_reparse_or_symlink(&git_entry) {
+    if let Some((_, _, reparse)) = inspect_entry_kind(&git_entry)
+        && !reparse
+    {
         inspect_git_hooks(dir, state);
     }
 }
@@ -216,9 +311,7 @@ pub fn read_settings_registrations(
     state: &mut WalkState,
 ) {
     let key = crate::path_canonical::canonical_path_key(&settings_path.to_string_lossy());
-    let is_global = get_global_settings_candidates().iter().any(|candidate| {
-        crate::path_canonical::canonical_path_key(&candidate.path.to_string_lossy()) == key
-    });
+    let is_global = state.global_keys().contains(&key);
     if is_global && !state.include_global {
         return;
     }
@@ -366,7 +459,7 @@ fn inspect_git_hooks(repo_dir: &Path, state: &mut WalkState) {
     }
     state.git_repositories_seen += 1;
 
-    let hooks_dir = resolve_hooks_dir(repo_dir);
+    let hooks_dir = resolve_hooks_dir_cached(repo_dir, state.global_core_hooks_path().as_deref());
     if !hooks_dir.is_dir() || is_reparse_or_symlink(&hooks_dir) {
         return;
     }
@@ -415,6 +508,34 @@ fn inspect_git_hooks(repo_dir: &Path, state: &mut WalkState) {
             hook_size: bytes.len() as i64,
         });
     }
+}
+
+fn resolve_git_dir_fast(repo_dir: &Path) -> Option<PathBuf> {
+    let dot_git = repo_dir.join(".git");
+    let meta = fs::symlink_metadata(&dot_git).ok()?;
+    if meta.is_dir() {
+        return Some(dot_git);
+    }
+    if meta.is_file() {
+        let raw = fs::read_to_string(&dot_git).ok()?;
+        let ptr = raw.lines().next()?.strip_prefix("gitdir:")?.trim();
+        let p = PathBuf::from(ptr);
+        return Some(if p.is_absolute() { p } else { repo_dir.join(p) });
+    }
+    None
+}
+
+fn resolve_hooks_dir_cached(repo_dir: &Path, global_hooks_path: Option<&str>) -> PathBuf {
+    if global_hooks_path.is_none()
+        && let Some(git_dir) = resolve_git_dir_fast(repo_dir)
+        && let Ok(cfg) = fs::read_to_string(git_dir.join("config"))
+    {
+        let low = cfg.to_ascii_lowercase();
+        if !low.contains("hookspath") && !low.contains("[include") {
+            return git_dir.join("hooks");
+        }
+    }
+    resolve_hooks_dir(repo_dir)
 }
 
 pub(crate) fn resolve_hooks_dir(repo_dir: &Path) -> PathBuf {
