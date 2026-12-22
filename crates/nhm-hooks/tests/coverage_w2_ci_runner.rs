@@ -290,17 +290,22 @@ exit 1
 "#;
         let p = bin.join("wsl.exe");
         fs::write(&p, script).unwrap();
-        let mut perms = fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&p, perms).unwrap();
+        make_executable(&p);
     }
 
     fn install_fake_gh_tip(bin: &Path, tip: &str) {
         let p = bin.join("gh");
         fs::write(&p, format!("#!/bin/sh\necho '{tip}'\n")).unwrap();
-        let mut perms = fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&p, perms).unwrap();
+        make_executable(&p);
+    }
+
+    fn make_executable(path: &Path) {
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        // WSL drive mounts can expose executable files but reject chmod.
+        if perms.mode() & 0o111 != 0o111 {
+            perms.set_mode(0o755);
+            fs::set_permissions(path, perms).unwrap();
+        }
     }
 
     fn seed_valid_wsl_inventory(wsl: &Path) {
@@ -500,15 +505,12 @@ exit 1
             fs::write(wsl.join("busy_rc"), "1").unwrap();
             fs::write(wsl.join("busy_out"), "").unwrap();
             fs::write(wsl.join("idle_rc"), "0").unwrap();
-            fs::write(wsl.join("idle_out"), "205\n102\n").unwrap();
+            fs::write(wsl.join("idle_out"), "205\n102\n205\n").unwrap();
             let idle = get_live_project_runner(&root);
             assert!(idle.checked);
             assert_eq!(idle.pids, vec![102, 205]);
-            assert!(
-                idle.stop.contains("pkill -f '/srv/ci/runners/my-repo/'"),
-                "{}",
-                idle.stop
-            );
+            assert_eq!(idle.scoped_pids["Ubuntu"], [102, 205]);
+            assert_eq!(idle.stop, "wsl.exe -d Ubuntu -e kill -- 102 205");
             assert!(get_runner_left_running_text(&root).contains("pid 102, 205"));
 
             let input = HookInput::from_value(json!({"session_id": "sess-idle"})).unwrap();
