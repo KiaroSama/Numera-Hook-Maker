@@ -322,6 +322,26 @@ fn is_windows_drive_path(path: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
 }
 
+fn normalize_windows_drive_lexical(path: &str) -> String {
+    let drive = &path[..2];
+    let mut stack: Vec<&str> = Vec::new();
+    for part in path[2..].split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            stack.pop();
+        } else {
+            stack.push(part);
+        }
+    }
+    if stack.is_empty() {
+        format!("{drive}/")
+    } else {
+        format!("{drive}/{}", stack.join("/"))
+    }
+}
+
 fn canonical_project_key(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -331,9 +351,13 @@ fn canonical_project_key(path: &str) -> String {
         .strip_prefix(r"\\?\")
         .or_else(|| trimmed.strip_prefix("//?/"))
         .unwrap_or(trimmed);
-    let base = normalize_lexical_path(stripped)
-        .unwrap_or_else(|_| stripped.to_string())
-        .replace('\\', "/");
+    let base = if is_windows_drive_path(stripped) {
+        normalize_windows_drive_lexical(stripped)
+    } else {
+        normalize_lexical_path(stripped)
+            .unwrap_or_else(|_| stripped.to_string())
+            .replace('\\', "/")
+    };
     let mut out = String::with_capacity(base.len());
     for ch in base.chars() {
         if ch == '/' && out.ends_with('/') {

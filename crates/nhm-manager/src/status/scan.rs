@@ -198,11 +198,15 @@ pub fn invoke_scan_walk(root: &Path, max_depth: usize, state: &mut WalkState) {
     }
     state.directories_inspected += dirs_to_inspect.len();
     let include_global = state.include_global;
+    let pre_seen_settings = state.seen_settings.clone();
+    let pre_seen_git_repos = state.seen_git_repos.clone();
     let partial_states: Vec<WalkState> = dirs_to_inspect
         .into_par_iter()
         .map(|dir| {
             let mut local = WalkState {
                 include_global,
+                seen_settings: pre_seen_settings.clone(),
+                seen_git_repos: pre_seen_git_repos.clone(),
                 global_setting_keys: Some(global_keys.clone()),
                 global_hooks_path: Some(global_hooks_path.clone()),
                 ..WalkState::default()
@@ -218,22 +222,10 @@ pub fn invoke_scan_walk(root: &Path, max_depth: usize, state: &mut WalkState) {
         state.skipped_reparse.extend(local.skipped_reparse);
         state.warnings.extend(local.warnings);
         state.errors.extend(local.errors);
-        for reg in local.registrations {
-            state
-                .seen_settings
-                .insert(crate::path_canonical::canonical_path_key(
-                    &reg.settings_path,
-                ));
-            state.registrations.push(reg);
-        }
-        for nat in local.natives {
-            state
-                .seen_git_repos
-                .insert(crate::path_canonical::canonical_path_key(
-                    &nat.repository_root,
-                ));
-            state.natives.push(nat);
-        }
+        state.seen_settings.extend(local.seen_settings);
+        state.seen_git_repos.extend(local.seen_git_repos);
+        state.registrations.extend(local.registrations);
+        state.natives.extend(local.natives);
     }
 }
 
