@@ -167,10 +167,25 @@ where
 /// Non-blocking cross-process lifecycle lock check returning held `File` guard.
 pub fn enter_install_lifecycle(tool_root: &Path) -> Result<File, String> {
     let file = lifecycle_file(tool_root)?;
-    file.try_lock_exclusive().map_err(|_| {
-        "Another install or uninstall owns this registry. Retry after it finishes.".to_owned()
-    })?;
-    Ok(file)
+    let start = std::time::Instant::now();
+    loop {
+        match file.try_lock_exclusive() {
+            Ok(()) => return Ok(file),
+            Err(e)
+                if (e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.raw_os_error() == fs2::lock_contended_error().raw_os_error())
+                    && start.elapsed().as_millis() < 250 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                return Err(
+                    "Another install or uninstall owns this registry. Retry after it finishes."
+                        .to_owned(),
+                );
+            }
+        }
+    }
 }
 
 /// Parallel installs may share this guard. Removal requires exclusive access.
