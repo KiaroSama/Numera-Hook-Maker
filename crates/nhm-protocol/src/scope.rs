@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use nhm_core::hash::short_hash;
@@ -113,11 +114,8 @@ pub fn get_hook_excluded_dirs(extra: &[&str]) -> Vec<String> {
     out
 }
 
-/// Checks whether `path` is a reparse point (Windows) or symlink without following it.
-pub fn is_reparse_or_symlink(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
+/// Checks metadata attributes for reparse points (Windows) or symlinks.
+pub(crate) fn is_reparse_metadata(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -126,6 +124,16 @@ pub fn is_reparse_or_symlink(path: &Path) -> bool {
         }
     }
     meta.file_type().is_symlink()
+}
+
+/// Checks whether `path` is a reparse point (Windows) or symlink without following it.
+/// Fails closed (`true`) on access or I/O errors other than `NotFound`.
+pub fn is_reparse_or_symlink(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => is_reparse_metadata(&meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
 }
 
 fn matches_feature_bug_pattern(prompt: &str) -> bool {
@@ -333,31 +341,40 @@ fn strip_inline_backtick_spans(input: &str) -> String {
     out
 }
 
+static RE_UNCLOSED_TAG: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^A-Za-z0-9_:])</?[A-Za-z][A-Za-z0-9_-]*(?:\s+[A-Za-z_:][^>\r\n]*|/)?>").ok()
+});
+static RE_QUOTE_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    RegexBuilder::new(r"^(?:[ \t]*>| {0,3}\t| {4})[^\r\n]*$")
+        .multi_line(true)
+        .build()
+        .ok()
+});
+static RE_LITERAL_SPAN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#""[^"\r\n]*"|'[^'\r\n]*'"#).ok());
+
 /// Strips XML-like tags, fenced blocks, quoted/indented lines, backtick spans, and string literals.
 pub fn get_action_prompt_text(prompt: &str) -> String {
     if prompt.trim().is_empty() || prompt.len() > MAX_PROMPT_SCAN_BYTES {
         return String::new();
     }
     let after_xml = strip_matched_xml_blocks(prompt);
-    let Ok(unclosed_tag_re) = Regex::new(r"</?[A-Za-z][A-Za-z0-9_-]*\b[^>]*>") else {
-        return String::new();
-    };
-    if unclosed_tag_re.is_match(&after_xml) {
+    if RE_UNCLOSED_TAG
+        .as_ref()
+        .is_some_and(|re| re.is_match(&after_xml))
+    {
         return String::new();
     }
     let after_fences = strip_fenced_code_blocks(&after_xml);
-    let Ok(quote_line_re) = RegexBuilder::new(r"^(?:[ \t]*>| {0,3}\t| {4})[^\r\n]*$")
-        .multi_line(true)
-        .build()
-    else {
-        return String::new();
+    let after_quotes = match RE_QUOTE_LINE.as_ref() {
+        Some(re) => re.replace_all(&after_fences, " "),
+        None => return String::new(),
     };
-    let after_quotes = quote_line_re.replace_all(&after_fences, " ");
     let after_ticks = strip_inline_backtick_spans(&after_quotes);
-    let Ok(literal_re) = Regex::new(r#""[^"\r\n]*"|'[^'\r\n]*'"#) else {
-        return String::new();
-    };
-    literal_re.replace_all(&after_ticks, " ").trim().to_owned()
+    match RE_LITERAL_SPAN.as_ref() {
+        Some(re) => re.replace_all(&after_ticks, " ").trim().to_owned(),
+        None => String::new(),
+    }
 }
 
 /// Returns `true` when `prompt` starts with `::deep-research` in both raw and unquoted action text.
@@ -515,7 +532,10 @@ pub fn get_advisory_project_files(
                 }
                 *e += 1;
             }
-            if is_reparse_or_symlink(entry.path()) {
+            if entry.file_type().is_symlink() {
+                return false;
+            }
+            if cfg!(windows) && is_reparse_or_symlink(entry.path()) {
                 return false;
             }
             if entry.file_type().is_dir() {
@@ -609,7 +629,10 @@ pub fn get_project_env_files(project_root: &Path, excluded_dirs: &[&str]) -> Vec
             if entry.depth() == 0 {
                 return true;
             }
-            if is_reparse_or_symlink(entry.path()) {
+            if entry.file_type().is_symlink() {
+                return false;
+            }
+            if cfg!(windows) && is_reparse_or_symlink(entry.path()) {
                 return false;
             }
             if entry.file_type().is_dir() {

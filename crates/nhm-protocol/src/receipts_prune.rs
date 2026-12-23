@@ -40,9 +40,12 @@ pub fn remove_stale_stop_gate_receipts(path: &Path) {
         if !name.starts_with(&prefix) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = fs::symlink_metadata(&entry_path) else {
             continue;
         };
+        if crate::scope::is_reparse_metadata(&meta) {
+            continue;
+        }
         let Ok(modified) = meta.modified() else {
             continue;
         };
@@ -58,9 +61,11 @@ pub fn remove_stale_stop_gate_receipts(path: &Path) {
         let Ok(_lock) = acquire_file_lock(&old, RECEIPT_LOCK_TIMEOUT_MS) else {
             continue;
         };
-        if fs::metadata(&old)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|modified| Utc::from(modified) < cutoff)
+        if fs::symlink_metadata(&old)
+            .ok()
+            .filter(|m| !crate::scope::is_reparse_metadata(m) && m.is_file())
+            .and_then(|meta| meta.modified().ok())
+            .is_some_and(|modified| Utc::from(modified) < cutoff)
             && read_stop_gate_receipt(&old, None)
                 .is_some_and(|s| s.running_count == 0 && s.at < cutoff)
         {

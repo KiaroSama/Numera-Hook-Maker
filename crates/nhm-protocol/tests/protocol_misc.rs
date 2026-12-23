@@ -304,5 +304,20 @@ fn opencode_bridge_treats_false_error_as_non_blocking_and_strings_as_errors() {
     assert_eq!(err_true.payload["tool_response"]["is_error"], json!(true));
 }
 
+#[test]
+fn degraded_block_rewrites_advisory_terminology_and_preserves_verdict() {
+    use nhm_protocol::client::{HookOutput, HookResultKind, format_hook_result};
+    let out = HookOutput::new("SessionStart", HookResultKind::Block)
+        .with_hook_name("Demo-Hook")
+        .with_client(ClientId::Codex)
+        .with_reason("blocked by rule; DEEP DEBUG: blocked")
+        .with_message("blocked by rule; DEEP DEBUG: blocked");
+    let formatted = format_hook_result(&out, None);
+    assert!(formatted.degraded);
+    let body = formatted.stdout_json.unwrap();
+    assert!(body.contains("unverified by rule"), "{body}");
+    assert!(body.contains("DEEP DEBUG: blocked"), "{body}");
+}
+
 #[path = "../../nhm-core/tests/support/child_root.rs"]
 mod child_root;

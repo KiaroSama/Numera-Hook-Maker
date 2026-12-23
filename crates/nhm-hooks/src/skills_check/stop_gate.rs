@@ -145,11 +145,29 @@ pub fn test_library_skill_read(raw_transcript: &str, leaf: &str) -> bool {
     if raw_transcript.trim().is_empty() || leaf.trim().is_empty() {
         return false;
     }
-    let pat = format!(
-        r#""file_path"[ \t]*:[ \t]*"[^"]*(?:\\\\|/){}(?:\\\\|/)SKILL\.md""#,
-        regex::escape(leaf)
-    );
-    Regex::new(&pat).is_ok_and(|r| r.is_match(raw_transcript))
+    let lower = raw_transcript.to_ascii_lowercase();
+    let leaf_low = leaf.to_ascii_lowercase();
+    let needle_unix = format!("/{leaf_low}/skill.md\"");
+    let needle_win = format!("\\{leaf_low}\\skill.md\"");
+    let needle_esc = format!("\\\\{leaf_low}\\\\skill.md\"");
+    let needle_mix1 = format!("/{leaf_low}\\\\skill.md\"");
+    let needle_mix2 = format!("\\\\{leaf_low}/skill.md\"");
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find("\"file_path\"") {
+        let start = from + rel;
+        let line_end = lower[start..].find('\n').map_or(lower.len(), |i| start + i);
+        let slice = &lower[start..line_end];
+        if slice.contains(&needle_unix)
+            || slice.contains(&needle_win)
+            || slice.contains(&needle_esc)
+            || slice.contains(&needle_mix1)
+            || slice.contains(&needle_mix2)
+        {
+            return true;
+        }
+        from = start + 11;
+    }
+    false
 }
 
 fn is_token_edge_char(c: char) -> bool {
@@ -214,8 +232,25 @@ pub fn get_unused_shortlisted_skills(
             .rsplit_once(':')
             .filter(|(_, r)| !r.is_empty())
             .map_or(n, |(_, r)| r);
-        let skill_pat = format!(r#""skill"[ \t]*:[ \t]*"{}""#, regex::escape(n));
-        if Regex::new(&skill_pat).is_ok_and(|r| r.is_match(raw_transcript)) {
+        let skill_needle = format!("\"{n}\"");
+        let has_skill_call = {
+            let mut from = 0usize;
+            let mut hit = false;
+            while let Some(rel) = raw_transcript[from..].find("\"skill\"") {
+                let start = from + rel + 7;
+                let rest = raw_transcript[start..].trim_start_matches([' ', '\t']);
+                if let Some(after_colon) = rest.strip_prefix(':') {
+                    let val = after_colon.trim_start_matches([' ', '\t']);
+                    if val.starts_with(&skill_needle) {
+                        hit = true;
+                        break;
+                    }
+                }
+                from = start;
+            }
+            hit
+        };
+        if has_skill_call {
             answered.push(n.to_owned());
             continue;
         }

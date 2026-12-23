@@ -131,16 +131,34 @@ impl HookSettings {
 }
 
 fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
-    let mut reg = String::from("^");
-    for ch in pattern.to_ascii_lowercase().chars() {
-        match ch {
-            '*' => reg.push_str(".*"),
-            '?' => reg.push('.'),
-            other => reg.push_str(&regex::escape(&other.to_string())),
+    let text_low = text.to_ascii_lowercase();
+    let pat_low = pattern.to_ascii_lowercase();
+    let mut ti = 0usize;
+    let mut pi = 0usize;
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    let tb = text_low.as_bytes();
+    let pb = pat_low.as_bytes();
+    while ti < tb.len() {
+        if pi < pb.len() && (pb[pi] == b'?' || pb[pi] == tb[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pb.len() && pb[pi] == b'*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
         }
     }
-    reg.push('$');
-    Regex::new(&reg).is_ok_and(|re| re.is_match(&text.to_ascii_lowercase()))
+    while pi < pb.len() && pb[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pb.len()
 }
 
 pub(super) struct PublishCommand {

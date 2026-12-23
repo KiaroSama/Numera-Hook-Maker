@@ -219,6 +219,15 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .map(read_cached_cooldown)
         .unwrap_or((String::new(), Utc::MIN));
 
+    // B-10: Skip spawning `gh` during active cooldown when a prior finding fingerprint exists.
+    if cooldown_minutes > 0
+        && !last_fp.is_empty()
+        && last_time != Utc::MIN
+        && (Utc::now() - last_time).as_mins() < cooldown_minutes
+    {
+        return silent_output(event_name, client);
+    }
+
     let mut limit_reason = String::new();
     let (authenticated, _, _) = capture_command(
         Command::new("gh").args(["auth", "status"]),

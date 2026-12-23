@@ -19,7 +19,11 @@ pub fn build_pre_push_wrapper_body(binary_path: &str) -> String {
 }
 
 pub(crate) fn build_stage_wrapper(binary_path: &str, stages: &[String]) -> String {
-    let exe = binary_path.replace('\\', "/").replace('"', "\\\"");
+    let exe = binary_path
+        .replace('\\', "/")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
     let mut lines = vec![
         "#!/bin/sh".to_owned(),
         PRE_PUSH_MARKER.to_owned(),

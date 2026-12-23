@@ -52,7 +52,7 @@ fn metadata_identity(meta: &Metadata) -> io::Result<(u64, u64)> {
     Ok((meta.dev(), meta.ino()))
 }
 
-fn open_regular(path: &Path) -> io::Result<File> {
+pub fn open_regular(path: &Path) -> io::Result<File> {
     let before = fs::symlink_metadata(path)?;
     if !regular(&before) {
         return Err(invalid());

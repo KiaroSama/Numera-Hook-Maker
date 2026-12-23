@@ -15,12 +15,40 @@ use std::sync::LazyLock;
 
 use nhm_core::clock::Utc;
 use nhm_core::git_meta::get_repo_state_fingerprint;
-use nhm_core::hash::{sha256_hex, short_hash};
+use nhm_core::hash::short_hash;
 use nhm_core::paths::{find_git_project_root, is_path_inside, normalize_path};
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use regex::Regex;
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+fn stream_hash_file(path: &Path, max_bytes: u64) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if nhm_protocol::scope::is_reparse_or_symlink(path) || !meta.is_file() || meta.len() > max_bytes
+    {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 8192];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > max_bytes {
+                    return None;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(hex::encode_upper(hasher.finalize()))
+}
 
 use crate::common::{
     GateReceiptGuard, StopTarget, hookmaker_state_dir, message_output, read_hook_env_for,
@@ -241,8 +269,8 @@ fn execute_inner(
             let full = dirs
                 .repo_root
                 .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if let Ok(bytes) = fs::read(&full) {
-                doc_hashes.insert(rel, Value::String(sha256_hex(&bytes).to_ascii_uppercase()));
+            if let Some(hash) = stream_hash_file(&full, 16 * 1024 * 1024) {
+                doc_hashes.insert(rel, Value::String(hash));
             }
         }
         let baseline = json!({

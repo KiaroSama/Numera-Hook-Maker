@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use nhm_core::clock::{Duration, Utc};
 use nhm_core::git_meta::{RepositoryStateEvidence, get_git_hub_repository};
@@ -55,22 +54,23 @@ pub fn test_ci_cleared_failure(
     if repo.repository.trim().is_empty() {
         return Err("no GitHub remote".to_owned());
     }
-    let head_out = Command::new("git")
-        .args(["-C", project_root, "rev-parse", "HEAD"])
-        .output()
-        .map_err(|_| "HEAD unknown".to_owned())?;
-    let head = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
-    if !head_out.status.success() || head.is_empty() {
+    let (head_code, head_out) =
+        crate::common::run_git_bytes_bounded(Path::new(project_root), &["rev-parse", "HEAD"], 10)
+            .ok_or_else(|| "HEAD unknown".to_owned())?;
+    let head = String::from_utf8_lossy(&head_out).trim().to_owned();
+    if head_code != 0 || head.is_empty() {
         return Err("HEAD unknown".to_owned());
     }
-    let dirty_out = Command::new("git")
-        .args(["-C", project_root, "status", "--porcelain"])
-        .output()
-        .map_err(|_| "working tree unreadable".to_owned())?;
-    if !dirty_out.status.success() {
+    let (dirty_code, dirty_out) = crate::common::run_git_bytes_bounded(
+        Path::new(project_root),
+        &["status", "--porcelain"],
+        10,
+    )
+    .ok_or_else(|| "working tree unreadable".to_owned())?;
+    if dirty_code != 0 {
         return Err("working tree unreadable".to_owned());
     }
-    if !String::from_utf8_lossy(&dirty_out.stdout).trim().is_empty() {
+    if !String::from_utf8_lossy(&dirty_out).trim().is_empty() {
         return Err("dirty tree: CI cannot verify".to_owned());
     }
     let key = short_hash(&format!(

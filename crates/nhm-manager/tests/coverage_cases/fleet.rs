@@ -105,4 +105,8 @@ fn registry_cache_is_read_only_on_preview_and_refreshed_on_save() {
     let bin = "G:\\bin\\nhm.exe";
     assert!(crate::installer::bridges::write_antigravity_bridge(&proj, bin).unwrap());
     assert!(!crate::installer::bridges::write_antigravity_bridge(&proj, bin).unwrap());
+
+    // C-10: POSIX pre-push wrapper escapes `$` and backticks inside binary path.
+    let body = crate::installer::native_git::build_pre_push_wrapper_body(r"/tmp/$HOME/`id`/nhm");
+    assert!(body.contains(r"/tmp/\$HOME/\`id\`/nhm"), "{body}");
 }

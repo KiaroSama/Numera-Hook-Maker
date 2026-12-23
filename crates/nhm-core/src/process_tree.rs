@@ -82,9 +82,10 @@ pub fn get_process_identity(pid: u32) -> Option<ProcessSnapshotEntry> {
         }
         let _guard = HandleGuard(handle);
         let (creation_date, executable_path, command_line) = query_windows_process_details(handle);
+        let parent_process_id = query_windows_parent_pid(handle);
         Some(ProcessSnapshotEntry {
             process_id: pid,
-            parent_process_id: 0,
+            parent_process_id,
             creation_date,
             name: String::new(),
             executable_path,
@@ -161,6 +162,39 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct ProcessBasicInfo {
+    exit_status: i32,
+    peb_base_address: usize,
+    affinity_mask: usize,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+#[cfg(windows)]
+fn query_windows_parent_pid(proc_handle: windows_sys::Win32::Foundation::HANDLE) -> u32 {
+    let mut info = ProcessBasicInfo::default();
+    let mut ret_len: u32 = 0;
+    // SAFETY: ProcessBasicInformation = 0; `info` is sized for the struct and valid for writes.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            proc_handle,
+            0,
+            (&mut info as *mut ProcessBasicInfo).cast(),
+            std::mem::size_of::<ProcessBasicInfo>() as u32,
+            &mut ret_len,
+        )
+    };
+    if status >= 0 {
+        u32::try_from(info.inherited_from_unique_process_id).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+#[cfg(windows)]
 fn query_windows_process_details(
     proc_handle: windows_sys::Win32::Foundation::HANDLE,
 ) -> (Option<Utc>, String, String) {
@@ -207,10 +241,12 @@ fn query_windows_process_details(
     };
 
     // ProcessCommandLineInformation = 60.
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    const MAX_CMD_BYTES: usize = 256 * 1024;
     let mut ret_len: u32 = 0;
     let mut cmd_buf = vec![0u8; 8192];
-    // SAFETY: Passing a stack-owned 8 KB buffer and valid `ret_len` pointer for ProcessCommandLineInformation.
-    let status = unsafe {
+    // SAFETY: Passing a heap-owned buffer and valid `ret_len` pointer for ProcessCommandLineInformation.
+    let mut status = unsafe {
         NtQueryInformationProcess(
             proc_handle,
             60,
@@ -219,6 +255,20 @@ fn query_windows_process_details(
             &mut ret_len,
         )
     };
+    if status == STATUS_INFO_LENGTH_MISMATCH && ret_len > cmd_buf.len() as u32 {
+        let needed = (ret_len as usize).min(MAX_CMD_BYTES);
+        cmd_buf.resize(needed, 0);
+        // SAFETY: Resized `cmd_buf` is valid for writes up to `needed` bytes.
+        status = unsafe {
+            NtQueryInformationProcess(
+                proc_handle,
+                60,
+                cmd_buf.as_mut_ptr().cast(),
+                cmd_buf.len() as u32,
+                &mut ret_len,
+            )
+        };
+    }
     let cmd = if status >= 0 && cmd_buf.len() >= std::mem::size_of::<UnicodeString>() {
         // SAFETY: `cmd_buf` begins with a populated `UNICODE_STRING` whose `buffer` points inside `cmd_buf`.
         let us = unsafe { std::ptr::read_unaligned(cmd_buf.as_ptr().cast::<UnicodeString>()) };
@@ -342,9 +392,23 @@ fn parse_proc_stat(pid: u32, btime_secs: Option<i64>) -> Option<(u32, char, Opti
     let start_ticks = fields[19].parse::<u64>().ok();
     let created = match (btime_secs, start_ticks) {
         (Some(btime), Some(ticks)) => {
-            const CLK_TCK: u64 = 100;
-            let secs = btime.saturating_add((ticks / CLK_TCK) as i64);
-            let nanos = ((ticks % CLK_TCK) * 10_000_000) as u32;
+            #[cfg(target_os = "linux")]
+            let clk_tck = {
+                static CLK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+                *CLK.get_or_init(|| {
+                    unsafe extern "C" {
+                        fn sysconf(name: std::ffi::c_int) -> std::ffi::c_long;
+                    }
+                    // _SC_CLK_TCK = 2 on Linux.
+                    // SAFETY: `sysconf(2)` takes no pointers and queries the kernel clock tick rate.
+                    let val = unsafe { sysconf(2) };
+                    if val > 0 { val as u64 } else { 100 }
+                })
+            };
+            #[cfg(not(target_os = "linux"))]
+            let clk_tck: u64 = 100;
+            let secs = btime.saturating_add((ticks / clk_tck) as i64);
+            let nanos = ((ticks % clk_tck).saturating_mul(1_000_000_000) / clk_tck) as u32;
             Utc::from_timestamp(secs, nanos).and_then(validate_process_utc)
         }
         _ => None,
@@ -361,7 +425,9 @@ fn unix_process_snapshot(deadline: Instant) -> Option<Vec<ProcessSnapshotEntry>>
         if Instant::now() >= deadline {
             return None;
         }
-        let entry = entry.ok()?;
+        let Ok(entry) = entry else {
+            continue;
+        };
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
@@ -684,7 +750,10 @@ fn unix_test_process_gone(pid: u32, expected_created: Option<Utc>) -> bool {
     }
     let btime = read_linux_boot_time_secs();
     let Some((_, state, actual_created)) = parse_proc_stat(pid, btime) else {
-        return false;
+        return matches!(
+            std::fs::symlink_metadata(&stat_path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
     };
     if state == 'Z' || state == 'X' {
         return true;

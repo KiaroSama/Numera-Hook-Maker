@@ -248,6 +248,7 @@ pub fn deliver_hook_result(
         for (path, contents) in &output.delivery_markers {
             if let Some(parent) = path.parent()
                 && std::fs::create_dir_all(parent).is_ok()
+                && nhm_core::paths::check_state_file(path).is_ok()
             {
                 let _ = crate::delivery::write_utf8_no_bom(path, contents);
             }

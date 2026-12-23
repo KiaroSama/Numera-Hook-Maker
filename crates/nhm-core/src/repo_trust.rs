@@ -5,9 +5,13 @@
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use crate::clock::Utc;
 use regex::Regex;
+
+static RE_GITDIR_LINE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^gitdir: ([^\r\n]+)\s*$").ok());
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -398,8 +402,7 @@ pub fn get_repository_approval_identity(root: &str) -> Result<RepositoryApproval
     if marker_meta.is_file() {
         let text = read_utf8_strict(&marker, APPROVAL_MAX_BYTES)
             .map_err(|_| "Repository worktree metadata is invalid.".to_string())?;
-        let re = Regex::new(r"^gitdir: ([^\r\n]+)\s*$").map_err(|e| format!("Regex error: {e}"))?;
-        let Some(caps) = re.captures(&text) else {
+        let Some(caps) = RE_GITDIR_LINE.as_ref().and_then(|re| re.captures(&text)) else {
             return Err("Repository worktree metadata is invalid.".to_string());
         };
         let target = &caps[1];

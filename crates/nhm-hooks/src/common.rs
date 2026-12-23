@@ -363,3 +363,55 @@ pub fn json_str_field<'a>(val: Option<&'a Value>, key: &str) -> &'a str {
         .and_then(Value::as_str)
         .unwrap_or("")
 }
+
+/// Runs a subprocess with non-interactive Git/GH env, wall timeout, and bounded stdout capture.
+/// Preserves raw stdout bytes for `-z` NUL-delimited callers.
+pub(crate) fn run_cmd_bytes_bounded(
+    mut cmd: std::process::Command,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Option<(i32, Vec<u8>)> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(max_bytes as u64).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let bytes = reader.join().ok()?;
+    Some((status.code().unwrap_or(1), bytes))
+}
+
+/// Runs `git -C <cwd> <args...>` with bounded timeout and stdout capture.
+pub(crate) fn run_git_bytes_bounded(
+    cwd: &Path,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Option<(i32, Vec<u8>)> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(cwd).args(args);
+    run_cmd_bytes_bounded(cmd, timeout_secs, 8 * 1024 * 1024)
+}

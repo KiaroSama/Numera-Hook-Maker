@@ -19,7 +19,30 @@ pub fn state_dir(data_local_dir: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
         .filter(|value| !value.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
         .or_else(|| crate::paths::hookmaker_state_dir(data_local_dir))
-        .unwrap_or_else(|| std::env::temp_dir().join("HookMaker").join("state"))
+        .unwrap_or_else(|| {
+            #[cfg(unix)]
+            {
+                let uid = fs::symlink_metadata("/proc/self")
+                    .ok()
+                    .map(|m| {
+                        use std::os::unix::fs::MetadataExt;
+                        m.uid()
+                    })
+                    .unwrap_or(0);
+                let dir = std::env::temp_dir()
+                    .join(format!("HookMaker-{uid}"))
+                    .join("state");
+                if fs::symlink_metadata(&dir).is_err() && fs::create_dir_all(&dir).is_ok() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+                }
+                dir
+            }
+            #[cfg(not(unix))]
+            {
+                std::env::temp_dir().join("HookMaker").join("state")
+            }
+        })
 }
 
 pub fn command_fingerprint(executable: &str, arguments: &[String]) -> String {

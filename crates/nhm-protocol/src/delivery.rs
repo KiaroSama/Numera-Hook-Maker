@@ -246,13 +246,12 @@ pub(crate) fn legacy_delivery_duplicate(
 }
 
 fn read_delivery_entries(path: &Path) -> Result<Map<String, Value>, &'static str> {
-    if !path.exists() {
-        return Ok(Map::new());
-    }
-    let Ok(meta) = fs::metadata(path) else {
-        return Err("state-unavailable");
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(_) => return Err("state-unavailable"),
     };
-    if !meta.is_file() {
+    if crate::scope::is_reparse_metadata(&meta) || !meta.is_file() {
         return Err("state-unavailable");
     }
     if meta.len() > MAX_STATE_BYTES {
@@ -335,7 +334,8 @@ pub(crate) fn append_extension(path: &Path, suffix: &str) -> PathBuf {
 pub(crate) fn write_utf8_no_bom(path: &Path, content: &str) -> std::io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(content.as_bytes())?;
-    file.flush()
+    file.flush()?;
+    file.sync_all()
 }
 
 pub(crate) fn datetime_to_dotnet_ticks(dt: Utc) -> i64 {

@@ -438,3 +438,26 @@ fn private_raw_coverage_endpoint_is_advisory_and_visibility_sensitive() {
             .contains("visibility is unknown")
     );
 }
+
+#[test]
+fn dependabot_parser_accepts_inline_comments_inline_arrays_and_block_bounds() {
+    let yml = "\
+version: 2 # comment
+updates: # list
+  - package-ecosystem: npm
+    directories: [\"/\", \"/apps/web\"]
+  - package-ecosystem: cargo
+    directories:
+      - \"/crates/a\"
+  - package-ecosystem: github-actions
+    directory: \"/\"
+";
+    let mut covered = HashSet::new();
+    let mut malformed = false;
+    parse_dependabot_coverage(yml, &mut covered, &mut malformed);
+    assert!(!malformed);
+    assert!(covered.contains("npm|/"));
+    assert!(covered.contains("npm|/apps/web"));
+    assert!(covered.contains("cargo|/crates/a"));
+    assert!(covered.contains("github-actions|/"));
+}

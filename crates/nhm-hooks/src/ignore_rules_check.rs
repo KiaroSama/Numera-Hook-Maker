@@ -4,8 +4,7 @@ pub mod ecosystem;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use nhm_core::hash::short_hash;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
@@ -23,6 +22,7 @@ use ecosystem::{
     format_ecosystem_ignore_line,
 };
 
+use crate::common::hookmaker_state_dir;
 const HOOK_NAME: &str = "Ignore-Rules-Check";
 
 const BASE_PATTERNS: &[&str] = &[
@@ -53,22 +53,12 @@ const BASE_PATTERNS: &[&str] = &[
     "!/.env.dist",
 ];
 
-fn hookmaker_state_dir() -> Option<PathBuf> {
-    nhm_core::paths::hookmaker_state_dir(dirs::data_local_dir)
-}
-
 fn read_hook_env() -> HashMap<String, String> {
     crate::common::read_hook_env_for(HOOK_NAME)
 }
 
 fn run_git(cwd: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .output()
-        .ok()?;
-    Some((output.status.code().unwrap_or(1), output.stdout))
+    crate::common::run_git_bytes_bounded(cwd, args, 15)
 }
 
 fn resolve_git_root(cwd: &str) -> Option<String> {
@@ -125,26 +115,34 @@ fn harvest_rule_patterns(cwd: &Path) -> Vec<String> {
             }
         }
     }
-    let Ok(line_re) = RegexBuilder::new(
-        r"(git.?ignore|local-only|never\s+(?:be\s+)?commit|do\s+not\s+commit|must\s+not.*commit)",
-    )
-    .case_insensitive(true)
-    .build() else {
-        return Vec::new();
-    };
-    let Ok(tok_re) = Regex::new(r"`([^`]+)`") else {
-        return Vec::new();
-    };
-    let Ok(prefix_re) = RegexBuilder::new(r"^<(?:project|repo)(?:Root)?>/")
+    static RE_LINE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+        RegexBuilder::new(
+            r"(git.?ignore|local-only|never\s+(?:be\s+)?commit|do\s+not\s+commit|must\s+not.*commit)",
+        )
         .case_insensitive(true)
         .build()
-    else {
-        return Vec::new();
-    };
-    let Ok(bad_re) = Regex::new(r"[\s:|<>]") else {
-        return Vec::new();
-    };
-    let Ok(path_re) = Regex::new(r"^/?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.*-]+)*/?$") else {
+        .ok()
+    });
+    static RE_TOK: std::sync::LazyLock<Option<Regex>> =
+        std::sync::LazyLock::new(|| Regex::new(r"`([^`]+)`").ok());
+    static RE_PREFIX: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+        RegexBuilder::new(r"^<(?:project|repo)(?:Root)?>/")
+            .case_insensitive(true)
+            .build()
+            .ok()
+    });
+    static RE_BAD: std::sync::LazyLock<Option<Regex>> =
+        std::sync::LazyLock::new(|| Regex::new(r"[\s:|<>]").ok());
+    static RE_PATH: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^/?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.*-]+)*/?$").ok()
+    });
+    let (Some(line_re), Some(tok_re), Some(prefix_re), Some(bad_re), Some(path_re)) = (
+        RE_LINE.as_ref(),
+        RE_TOK.as_ref(),
+        RE_PREFIX.as_ref(),
+        RE_BAD.as_ref(),
+        RE_PATH.as_ref(),
+    ) else {
         return Vec::new();
     };
 

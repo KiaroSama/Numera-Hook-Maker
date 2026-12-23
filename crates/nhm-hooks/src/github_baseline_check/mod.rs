@@ -398,10 +398,12 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 }
 
 fn is_git_work_tree(cwd: &str) -> bool {
-    Command::new("git")
-        .args(["-C", cwd, "rev-parse", "--is-inside-work-tree"])
-        .output()
-        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+    crate::common::run_git_bytes_bounded(
+        Path::new(cwd),
+        &["rev-parse", "--is-inside-work-tree"],
+        10,
+    )
+    .is_some_and(|(code, out)| code == 0 && String::from_utf8_lossy(&out).trim() == "true")
 }
 
 fn inspect_structure(root: &Path) -> (HashMap<String, String>, usize, bool, Vec<String>) {
@@ -511,8 +513,8 @@ fn find_dependabot_path(root: &Path) -> Option<std::path::PathBuf> {
 
 fn parse_dependabot_coverage(text: &str, covered: &mut HashSet<String>, malformed: &mut bool) {
     let ok_ver =
-        Regex::new(r#"(?m)^\s*version:\s*["']?2["']?\s*$"#).is_ok_and(|r| r.is_match(text));
-    let ok_upd = Regex::new(r"(?m)^\s*updates:\s*$").is_ok_and(|r| r.is_match(text));
+        Regex::new(r#"(?m)^\s*version:\s*["']?2["']?\s*(?:#.*)?$"#).is_ok_and(|r| r.is_match(text));
+    let ok_upd = Regex::new(r"(?m)^\s*updates:\s*(?:#.*)?$").is_ok_and(|r| r.is_match(text));
     if !ok_ver || !ok_upd {
         *malformed = true;
     }
@@ -525,12 +527,10 @@ fn parse_dependabot_coverage(text: &str, covered: &mut HashSet<String>, malforme
     let Ok(re_dir) = Regex::new(r#"(?m)^\s*directory:\s*["']?([^"'#\r\n]+)"#) else {
         return;
     };
-    let Ok(re_dirs_block) =
-        Regex::new(r"(?ms)^\s*directories:\s*\r?\n((?:\s*-\s*[^\r\n]+\r?\n?)+)")
-    else {
+    let Ok(re_dirs_inline) = Regex::new(r"(?m)^\s*directories:\s*\[([^\]]*)\]") else {
         return;
     };
-    let Ok(re_item) = Regex::new(r#"(?m)^\s*-\s*["']?([^"'#\r\n]+)"#) else {
+    let Ok(re_dirs_hdr) = Regex::new(r"^(\s*)directories:\s*(?:#.*)?$") else {
         return;
     };
 
@@ -544,11 +544,39 @@ fn parse_dependabot_coverage(text: &str, covered: &mut HashSet<String>, malforme
         if let Some(d) = re_dir.captures(block).and_then(|c| c.get(1)) {
             dirs.push(d.as_str().trim().to_owned());
         }
-        if let Some(b) = re_dirs_block.captures(block).and_then(|c| c.get(1)) {
-            for cap in re_item.captures_iter(b.as_str()) {
-                if let Some(m) = cap.get(1) {
-                    dirs.push(m.as_str().trim().to_owned());
+        if let Some(inl) = re_dirs_inline.captures(block).and_then(|c| c.get(1)) {
+            for item in inl.as_str().split(',') {
+                let d = item.trim().trim_matches(['"', '\'']);
+                if !d.is_empty() {
+                    dirs.push(d.to_owned());
                 }
+            }
+        }
+        let mut list_indent: Option<usize> = None;
+        for line in block.lines() {
+            if let Some(hdr_ind) = list_indent {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let ind = line.bytes().take_while(|&b| b == b' ').count();
+                if ind < hdr_ind || !trimmed.starts_with('-') {
+                    list_indent = None;
+                } else {
+                    let val = trimmed[1..]
+                        .split('#')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches(['"', '\'']);
+                    if !val.is_empty() {
+                        dirs.push(val.to_owned());
+                    }
+                    continue;
+                }
+            }
+            if let Some(caps) = re_dirs_hdr.captures(line) {
+                list_indent = Some(caps.get(1).map_or(0, |m| m.as_str().len()));
             }
         }
         if dirs.is_empty() {
@@ -577,22 +605,20 @@ fn get_github_repo_metadata(repository: &str) -> Option<Value> {
     if !re_repo.is_match(repository) {
         return None;
     }
-    let out = Command::new("gh")
-        .args([
-            "repo",
-            "view",
-            repository,
-            "--json",
-            "description,homepageUrl,isPrivate",
-        ])
-        .env("GH_HOST", "github.com")
-        .env("GH_PROMPT_DISABLED", "1")
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let mut cmd = Command::new("gh");
+    cmd.args([
+        "repo",
+        "view",
+        repository,
+        "--json",
+        "description,homepageUrl,isPrivate",
+    ])
+    .env("GH_HOST", "github.com");
+    let (code, stdout) = crate::common::run_cmd_bytes_bounded(cmd, 15, 1024 * 1024)?;
+    if code != 0 {
         return None;
     }
-    serde_json::from_slice(&out.stdout).ok()
+    serde_json::from_slice(&stdout).ok()
 }
 
 fn raw_coverage_endpoint_gap(metadata: Option<&Value>) -> Option<&'static str> {

@@ -11,7 +11,6 @@ use nhm_core::clock::{Duration, Utc};
 use nhm_core::guarded_identity::normalized_project_key;
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::{acquire_file_lock, field};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -490,14 +489,10 @@ pub fn get_stop_ledger_keys(hook_input: &Value, hook_name: &str) -> StopLedgerKe
     let agent = get_stop_agent_key(hook_input);
     let client = current_client_label();
     let chain_key = format!("{client}|{session}|{agent}");
-    let safe_name = Regex::new(r"[^A-Za-z0-9]+")
-        .map(|re| re.replace_all(hook_name, "").into_owned())
-        .unwrap_or_else(|_| {
-            hook_name
-                .chars()
-                .filter(char::is_ascii_alphanumeric)
-                .collect()
-        });
+    let safe_name: String = hook_name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
     StopLedgerKeys {
         entry_key: format!("{chain_key}|{safe_name}"),
         chain_key,
@@ -523,7 +518,14 @@ pub fn test_stop_stand_down_ledger(
     let Some(path) = get_stop_ledger_path(&ps_field_str(Some(hook_input), "cwd")) else {
         return true;
     };
-    if !test_stop_ledger_writable(&path) {
+    if path.is_dir()
+        || path.parent().is_some_and(|d| {
+            d.is_dir() && fs::metadata(d).is_ok_and(|m| m.permissions().readonly())
+        })
+    {
+        return true;
+    }
+    if !path.is_file() && !test_stop_ledger_writable(&path) {
         return true;
     }
     let ledger = read_stop_ledger(&path);

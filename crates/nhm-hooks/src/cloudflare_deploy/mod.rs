@@ -160,25 +160,24 @@ fn test_release_ready(root: &str, session_id: &str) -> Option<String> {
         });
     if uses_ci {
         let repo = get_git_hub_repository(root)?;
-        let out = Command::new("gh")
-            .args([
-                "run",
-                "list",
-                "--repo",
-                &repo.repository,
-                "--commit",
-                &head_sha,
-                "--json",
-                "status,conclusion",
-                "--limit",
-                "20",
-            ])
-            .output()
-            .ok()?;
-        if !out.status.success() {
+        let mut cmd = Command::new("gh");
+        cmd.args([
+            "run",
+            "list",
+            "--repo",
+            &repo.repository,
+            "--commit",
+            &head_sha,
+            "--json",
+            "status,conclusion",
+            "--limit",
+            "20",
+        ]);
+        let (code, stdout) = crate::common::run_cmd_bytes_bounded(cmd, 15, 1024 * 1024)?;
+        if code != 0 {
             return None;
         }
-        let runs: Vec<Value> = serde_json::from_slice(&out.stdout).ok()?;
+        let runs: Vec<Value> = serde_json::from_slice(&stdout).ok()?;
         if runs.is_empty() {
             return None;
         }
@@ -201,16 +200,11 @@ fn test_release_ready(root: &str, session_id: &str) -> Option<String> {
 }
 
 fn git_stdout(root: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    let (code, stdout) = crate::common::run_git_bytes_bounded(Path::new(root), args, 15)?;
+    if code != 0 {
         return None;
     }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    Some(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 #[cfg(test)]

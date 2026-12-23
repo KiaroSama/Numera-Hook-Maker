@@ -117,6 +117,10 @@ fn prompt_classifiers_cover_bilingual_feature_structure_bug_and_xml_filtering() 
     );
     assert!(get_action_prompt_text("<open>no close").is_empty());
     assert_eq!(
+        get_action_prompt_text("Check Vec<String> and Result<i32, String>"),
+        "Check Vec<String> and Result<i32, String>"
+    );
+    assert_eq!(
         get_action_prompt_text("before\n~~~\nhidden\n~~~\nafter\n> quoted\n    indented"),
         "before\n \nafter"
     );

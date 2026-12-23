@@ -1,11 +1,6 @@
-//! Per-project MCP server disable resolution across all 5 harnesses:
-//!   1. Claude `~/.claude.json` -> `projects` (BOTH forward-slash `G:/...` and legacy backslash `G:\...` keys)
-//!   2. Claude settings files (user -> project -> project-local `.claude/settings.local.json`, later wins):
-//!      `deniedMcpServers[].serverName`, `permissions.deny` matching `^mcp__([^_][^:]*)__\*$`,
-//!      and merged `enabledPlugins` (`false`) for plugin-owned MCP connectors.
-//!   3. Shared Antigravity & OpenCode `~/.gemini/config/project-policies.json` (`matchKey` / `path`)
-//!   4. Codex `~/.codex/config.toml` (`[projects.<path>]` and `[projects.<path>.mcp_servers.<name>]`)
-//!   5. Hermes `G:\Program Files\Hermes\config.yaml` (or `<home>/.hermes/config.yaml`) `plugins.disabled`.
+//! Per-project MCP server disable resolution across all 5 harnesses: Claude
+//! `~/.claude.json` + settings, Antigravity/OpenCode `project-policies.json`,
+//! Codex `config.toml`, and Hermes `config.yaml`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -580,11 +575,41 @@ fn parse_toml_table_segments(header: &str) -> Vec<String> {
 }
 
 fn push_csv_scalars(chunk: &str, out: &mut Vec<String>) {
-    chunk
-        .split(',')
-        .map(unquote_scalar)
-        .filter(|v| !v.is_empty())
-        .for_each(|v| out.push(v));
+    let (mut cur, mut sq, mut dq, mut esc) = (String::new(), false, false, false);
+    for ch in chunk.chars() {
+        if esc {
+            cur.push(ch);
+            esc = false;
+            continue;
+        }
+        if dq && ch == '\\' {
+            cur.push(ch);
+            esc = true;
+            continue;
+        }
+        match ch {
+            '\'' if !dq => {
+                sq = !sq;
+                cur.push(ch);
+            }
+            '"' if !sq => {
+                dq = !dq;
+                cur.push(ch);
+            }
+            ',' if !sq && !dq => {
+                let v = unquote_scalar(&cur);
+                if !v.is_empty() {
+                    out.push(v);
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let v = unquote_scalar(&cur);
+    if !v.is_empty() {
+        out.push(v);
+    }
 }
 
 fn parse_codex_project_disabled_mcp(text: &str, canonical_root: &str) -> Vec<String> {
@@ -710,84 +735,5 @@ fn value_as_scalar_string(val: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use uuid::Uuid;
-
-    #[test]
-    fn resolves_disabled_mcps_across_all_five_harnesses() {
-        let dir = std::env::temp_dir().join(format!("nhm_mcp_dis_{}", Uuid::new_v4().simple()));
-        assert!(fs::create_dir_all(dir.join(".claude")).is_ok());
-
-        let proj = r"G:\Program Files\Demo App";
-        let claude_json = dir.join("claude.json");
-        let settings = dir.join(".claude").join("settings.local.json");
-        let gemini = dir.join("project-policies.json");
-        let codex = dir.join("config.toml");
-        let hermes = dir.join("hermes.yaml");
-
-        assert!(
-            fs::write(
-                &claude_json,
-                r#"{"projects":{
-                    "G:/Program Files/Demo App":{"disabledMcpServers":["REA"]},
-                    "G:\\Program Files\\Demo App":{"disabledMcpServers":["blender"]}
-                }}"#,
-            )
-            .is_ok()
-        );
-        assert!(
-            fs::write(
-                &settings,
-                r#"{"deniedMcpServers":[{"serverName":"SOFA"}],"permissions":{"deny":["mcp__Numera-Telegram-mcp__*"]}}"#,
-            )
-            .is_ok()
-        );
-        assert!(
-            fs::write(
-                &gemini,
-                r#"{"projects":[{"matchKey":"g:/program files/demo app","disabledMcpServers":["Graphify-mcp"],"disabledPlugins":["fast-anything"]}]}"#,
-            )
-            .is_ok()
-        );
-        assert!(
-            fs::write(
-                &codex,
-                "[projects.'g:\\program files\\demo app']\ndisabled_mcp_servers = [\"Playwright\"]\n[projects.'g:\\program files\\demo app'.mcp_servers.Snyk]\nenabled = false\n",
-            )
-            .is_ok()
-        );
-        assert!(fs::write(&hermes, "plugins:\n  disabled:\n    - slint\n").is_ok());
-
-        let settings_list = vec![settings.to_string_lossy().into_owned()];
-        let disabled = get_project_disabled_mcp_servers_with_paths(
-            proj,
-            &HarnessDisablePaths {
-                user_claude_json: &claude_json.to_string_lossy(),
-                settings_paths: &settings_list,
-                gemini_policies_json: &gemini.to_string_lossy(),
-                codex_config_toml: &codex.to_string_lossy(),
-                hermes_config_yaml: &hermes.to_string_lossy(),
-            },
-        );
-
-        for expected in [
-            "REA",
-            "blender",
-            "SOFA",
-            "Numera-Telegram-mcp",
-            "Graphify-mcp",
-            "fast-anything",
-            "Playwright",
-            "Snyk",
-            "slint-docs",
-            "slint-preview",
-        ] {
-            assert!(
-                test_mcp_server_disabled(&disabled, expected),
-                "missing {expected} in {disabled:?}"
-            );
-        }
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "../tests/coverage_cases/mcp_disable.rs"]
+mod tests;

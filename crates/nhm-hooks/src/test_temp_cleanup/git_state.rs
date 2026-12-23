@@ -31,13 +31,14 @@ pub fn get_git_candidate_state_table(
     let mut current: Vec<&str> = Vec::new();
     let mut chars = 0usize;
     for (p, r) in &git_rel {
-        if !current.is_empty() && chars + r.len() + 3 > 8000 {
+        let spec_len = r.len() + if cfg!(windows) { 8 } else { 0 } + 3;
+        if !current.is_empty() && chars + spec_len > 8000 {
             batches.push(current);
             current = Vec::new();
             chars = 0;
         }
         current.push(*p);
-        chars += r.len() + 3;
+        chars += spec_len;
     }
     if !current.is_empty() {
         batches.push(current);
@@ -46,7 +47,15 @@ pub fn get_git_candidate_state_table(
     for batch in batches {
         let specs: Vec<String> = batch
             .iter()
-            .filter_map(|p| git_rel.get(p).map(|r| format!(":(icase){r}")))
+            .filter_map(|p| {
+                git_rel.get(p).map(|r| {
+                    if cfg!(windows) {
+                        format!(":(icase){r}")
+                    } else {
+                        r.clone()
+                    }
+                })
+            })
             .collect();
         let Some((c_ok, _, cached)) = git_nul(root, &["ls-files", "-z", "--cached", "--"], &specs)
         else {
@@ -88,26 +97,26 @@ pub fn get_git_candidate_state_table(
             .iter()
             .filter_map(|p| git_rel.get(p).cloned())
             .collect();
-        let Ok(out) = Command::new("git")
-            .args([
-                "-c",
-                "core.quotePath=false",
-                "-C",
-                root,
-                "check-ignore",
-                "-v",
-                "--",
-            ])
-            .args(&nt_args)
-            .output()
+        let mut cmd = Command::new("git");
+        cmd.args([
+            "-c",
+            "core.quotePath=false",
+            "-C",
+            root,
+            "check-ignore",
+            "-v",
+            "--",
+        ])
+        .args(&nt_args);
+        let Some((code, stdout)) = crate::common::run_cmd_bytes_bounded(cmd, 15, 8 * 1024 * 1024)
         else {
             continue;
         };
-        if out.status.code().unwrap_or(2) > 1 {
+        if code > 1 {
             continue;
         }
         let mut ignored_set: HashSet<String> = HashSet::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        for line in String::from_utf8_lossy(&stdout).lines() {
             let Some((source, path)) = line.split_once('\t') else {
                 continue;
             };
@@ -115,12 +124,22 @@ pub fn get_git_candidate_state_table(
                 continue;
             };
             if !pattern.starts_with('!') {
-                ignored_set.insert(path.to_ascii_lowercase());
+                let key = if cfg!(windows) {
+                    path.to_ascii_lowercase()
+                } else {
+                    path.to_owned()
+                };
+                ignored_set.insert(key);
             }
         }
         for p in not_tracked {
             let r = git_rel.get(p).map(String::as_str).unwrap_or("");
-            let state = if ignored_set.contains(&r.to_ascii_lowercase()) {
+            let rk = if cfg!(windows) {
+                r.to_ascii_lowercase()
+            } else {
+                r.to_owned()
+            };
+            let state = if ignored_set.contains(&rk) {
                 "ignored"
             } else {
                 "untracked"
@@ -132,23 +151,22 @@ pub fn get_git_candidate_state_table(
 }
 
 fn covers(listed: &str, candidate: &str) -> bool {
-    listed.eq_ignore_ascii_case(candidate)
-        || listed.to_ascii_lowercase().starts_with(&format!(
-            "{}/",
-            candidate.trim_end_matches('/').to_ascii_lowercase()
-        ))
+    if cfg!(windows) {
+        listed.eq_ignore_ascii_case(candidate)
+            || listed.to_ascii_lowercase().starts_with(&format!(
+                "{}/",
+                candidate.trim_end_matches('/').to_ascii_lowercase()
+            ))
+    } else {
+        listed == candidate || listed.starts_with(&format!("{}/", candidate.trim_end_matches('/')))
+    }
 }
 
 fn git_nul(root: &str, prefix: &[&str], specs: &[String]) -> Option<(bool, i32, Vec<String>)> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(prefix)
-        .args(specs)
-        .output()
-        .ok()?;
-    let items: Vec<String> = out
-        .stdout
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).args(prefix).args(specs);
+    let (code, stdout) = crate::common::run_cmd_bytes_bounded(cmd, 15, 8 * 1024 * 1024)?;
+    let items: Vec<String> = stdout
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
         .map(|s| {
@@ -157,5 +175,5 @@ fn git_nul(root: &str, prefix: &[&str], specs: &[String]) -> Option<(bool, i32, 
                 .to_owned()
         })
         .collect();
-    Some((out.status.success(), out.status.code().unwrap_or(1), items))
+    Some((code == 0, code, items))
 }

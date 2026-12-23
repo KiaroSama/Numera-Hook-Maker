@@ -5,7 +5,8 @@ pub mod git_scan;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::LazyLock;
 
 use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
@@ -26,11 +27,8 @@ use classify::{
 };
 use git_scan::{GitScanContext, run_git, scan_git_repository, scan_unused_secrets};
 
+use crate::common::hookmaker_state_dir;
 const HOOK_NAME: &str = "Secrets-Check";
-
-fn hookmaker_state_dir() -> Option<PathBuf> {
-    nhm_core::paths::hookmaker_state_dir(dirs::data_local_dir)
-}
 
 // Project .env names are user data. Keep their original spelling.
 fn read_env_map(path: &Path) -> BTreeMap<String, String> {
@@ -88,24 +86,43 @@ fn write_secrets_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     tmp.persist(path).map(|_| ()).map_err(|e| e.error)
 }
 
-fn test_placeholder_value(value: &str) -> bool {
-    if value.trim().is_empty() {
-        return true;
-    }
+static RE_PLACEHOLDER: LazyLock<Option<Regex>> = LazyLock::new(|| {
     RegexBuilder::new(
         r"^(todo|changeme|change_me|change-me|your[-_].*|x{3,}|<.*>|\.\.\.|test|example|placeholder|fixme|redacted|n/a|none|null)$",
     )
     .case_insensitive(true)
     .build()
-    .is_ok_and(|re| re.is_match(value))
+    .ok()
+});
+
+fn test_placeholder_value(value: &str) -> bool {
+    if value.trim().is_empty() {
+        return true;
+    }
+    RE_PLACEHOLDER.as_ref().is_some_and(|re| re.is_match(value))
 }
 
 fn test_key_documented(key: &str, content: &str) -> bool {
-    if content.is_empty() {
+    if content.is_empty() || key.is_empty() {
         return false;
     }
-    let pat = format!(r"\b{}\b", regex::escape(key));
-    Regex::new(&pat).is_ok_and(|re| re.is_match(content))
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = content.as_bytes();
+    let kbytes = key.as_bytes();
+    let kstart_word = is_word(kbytes[0]);
+    let kend_word = is_word(kbytes[kbytes.len() - 1]);
+    let mut from = 0usize;
+    while let Some(rel) = content[from..].find(key) {
+        let start = from + rel;
+        let end = start + key.len();
+        let left_ok = !kstart_word || start == 0 || !is_word(bytes[start - 1]);
+        let right_ok = !kend_word || end == bytes.len() || !is_word(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
 }
 
 fn dotnet_to_lower_invariant(s: &str) -> String {

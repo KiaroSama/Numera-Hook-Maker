@@ -425,7 +425,10 @@ pub fn get_workflow_runner_facts(project_root: &str) -> Vec<WorkflowRunnerFact> 
     let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.is_file() && is_yaml_path(p))
+        .filter(|p| {
+            fs::symlink_metadata(p).is_ok_and(|m| !is_reparse_or_symlink(&m) && m.is_file())
+                && is_yaml_path(p)
+        })
         .collect();
     files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     files.truncate(MAX_WORKFLOW_FILES);
@@ -635,17 +638,48 @@ fn scan_workflow_dir(
         for job in jobs {
             let body = job.lines.join("\n");
             let prop_indent = usize::try_from(job.indent + 2).unwrap_or(2);
-            let cond_pat =
-                format!(r#"(?im)^ {{{prop_indent}}}["']?(?:if|needs|continue-on-error)["']?\s*:"#);
-            if Regex::new(&cond_pat)
-                .ok()
-                .is_some_and(|re| re.is_match(&body))
-            {
+            let has_cond = body.lines().any(|line| {
+                let spaces = line.bytes().take_while(|&b| b == b' ').count();
+                if spaces != prop_indent {
+                    return false;
+                }
+                let rest = line[spaces..].trim_start();
+                let unq = rest
+                    .strip_prefix('"')
+                    .or_else(|| rest.strip_prefix('\''))
+                    .unwrap_or(rest);
+                for key in ["if", "needs", "continue-on-error"] {
+                    if let Some(after) = unq
+                        .get(..key.len())
+                        .filter(|k| k.eq_ignore_ascii_case(key))
+                        .and_then(|_| unq.get(key.len()..))
+                    {
+                        let trimmed = after
+                            .strip_prefix('"')
+                            .or_else(|| after.strip_prefix('\''))
+                            .unwrap_or(after)
+                            .trim_start();
+                        if trimmed.starts_with(':') {
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
+            if has_cond {
                 continue;
             }
-            let uses_pat = format!(r"(?m)^ {{{prop_indent}}}uses:\s*(?P<value>[^\r\n]+)");
-            if let Some(caps) = Regex::new(&uses_pat).ok().and_then(|re| re.captures(&body)) {
-                let value = caps.name("value").map_or("", |m| m.as_str());
+            let uses_value = body.lines().find_map(|line| {
+                let spaces = line.bytes().take_while(|&b| b == b' ').count();
+                if spaces != prop_indent {
+                    return None;
+                }
+                line[spaces..]
+                    .strip_prefix("uses:")
+                    .map(str::trim_start)
+                    .filter(|v| !v.is_empty())
+            });
+            if let Some(value) = uses_value {
                 if let Some(call_caps) = RE_LOCAL_WORKFLOW_CALL
                     .as_ref()
                     .and_then(|re| re.captures(value))
@@ -682,8 +716,8 @@ fn is_yaml_path(path: &Path) -> bool {
 }
 
 fn read_workflow_utf8(path: &Path) -> Result<String, ()> {
-    let meta = fs::metadata(path).map_err(|_| ())?;
-    if meta.len() > MAX_WORKFLOW_BYTES {
+    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() > MAX_WORKFLOW_BYTES {
         return Err(());
     }
     let file = File::open(path).map_err(|_| ())?;

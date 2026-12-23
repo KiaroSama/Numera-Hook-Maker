@@ -17,13 +17,7 @@ static PATTERN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Runs `git -C <cwd> <args...>` and returns `(exit_code, stdout_bytes)` when spawn succeeds.
 pub fn run_git(cwd: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .output()
-        .ok()?;
-    Some((out.status.code().unwrap_or(1), out.stdout))
+    crate::common::run_git_bytes_bounded(cwd, args, 15)
 }
 
 fn unique_pattern_path(state_dir: &Path) -> PathBuf {
@@ -61,27 +55,26 @@ pub fn invoke_git_grep_with_value(
     if fs::write(&pattern_path, payload.as_bytes()).is_err() {
         return (2, Vec::new());
     }
-    let result = Command::new("git")
-        .arg("-C")
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
         .arg(cwd)
         .arg("grep")
         .args(grep_options)
         .arg("-f")
         .arg(&pattern_path)
-        .args(trailing)
-        .output();
+        .args(trailing);
+    let result = crate::common::run_cmd_bytes_bounded(cmd, 30, 8 * 1024 * 1024);
     let _ = fs::remove_file(&pattern_path);
     match result {
-        Ok(out) => {
-            let code = out.status.code().unwrap_or(2);
-            let lines_out = String::from_utf8_lossy(&out.stdout)
+        Some((code, stdout)) => {
+            let lines_out = String::from_utf8_lossy(&stdout)
                 .lines()
                 .filter(|l| !l.is_empty())
                 .map(str::to_owned)
                 .collect();
             (code, lines_out)
         }
-        Err(_) => (2, Vec::new()),
+        None => (2, Vec::new()),
     }
 }
 

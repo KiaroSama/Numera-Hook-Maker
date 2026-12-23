@@ -190,7 +190,20 @@ pub fn translate_claude_results_to_opencode(
 }
 
 fn read_json_safe(path: &Path) -> Option<Value> {
-    let raw = fs::read_to_string(path).ok()?;
+    use std::io::Read;
+    const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if crate::scope::is_reparse_metadata(&meta) || !meta.is_file() || meta.len() > MAX_JSON_BYTES {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut raw = String::new();
+    file.take(MAX_JSON_BYTES + 1)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_JSON_BYTES {
+        return None;
+    }
     serde_json::from_str::<Value>(raw.trim_start_matches('\u{FEFF}')).ok()
 }
 

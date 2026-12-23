@@ -188,6 +188,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .as_ref()
         .map(|d| d.join(format!("LargeFileCheckBaseline-{cwd_key}.json")));
 
+    if is_stop && cooldown_active && !record_baseline {
+        return guard.finish(silent_output(event_name, client));
+    }
+
     if is_reparse_point(Path::new(cwd)) {
         return guard
             .finish(pre_task_guidance.unwrap_or_else(|| silent_output(event_name, client)));

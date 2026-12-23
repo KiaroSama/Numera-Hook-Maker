@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.5.1] - 2026-12-23
+
+### Fixed
+
+- Closed every remaining finding from the full `::deep-debug` audit across `nhm-core`, `nhm-protocol`, `nhm-hooks`, and `nhm-manager`:
+  - `nhm-core`: dynamic retry buffer for long Windows command lines (`A-09`), kernel `sysconf(_SC_CLK_TCK)` on Linux (`A-10`), locked/checked carryover append and backwards clock-skew tolerance (`A-17`), symlink-rejecting workflow reads (`A-18`), Windows `parent_process_id` via `ProcessBasicInformation` (`A-28`), `/proc` snapshot race tolerance (`A-30`, `A-31`), quote-aware CSV scalar parsing in `mcp_disable.rs` (`A-33`), per-UID Unix temp fallback directory (`A-34`), and hoisted static regexes (`A-37`).
+  - `nhm-protocol`: `sync_all()` before atomic state renames (`A-19`), normalized paths and OS-gated case folding in `evidence.rs` (`A-20`), fail-closed `is_reparse_or_symlink` on non-`NotFound` errors (`A-21`), preserving Rust generics like `Vec<String>` in `get_action_prompt_text` (`A-22`), bounded/symlink-safe `read_json_safe` (`A-23`), advisory terminology rewriting after client degradation (`A-24`), verified handle open + mtime check in `stop_ledger_closing.rs` (`A-35`), symlink checks on state files (`A-36`), hoisted static regexes (`A-37`), read-only stand-down checks (`A-39`), and avoiding redundant Unix `symlink_metadata` calls (`A-40`).
+  - `nhm-hooks` & `nhm-manager`: OS-gated `:(icase)` and actual pathspec batching in `test_temp_cleanup/git_state.rs` (`B-07`), inline-comment/inline-array/indented-block parsing for `dependabot.yml` (`B-08`), unified bounded non-interactive subprocess capture across all `git`/`gh` hooks (`B-09`), cooldown gating before `gh` calls in `dependabot_check.rs` (`B-10`), early cooldown exit in `large_file_check.rs` (`B-14`), replaced per-call regex recompilation with string/glob matchers and `LazyLock` (`B-16`), streaming SHA-256 doc hashing (`B-19`), and escaping `$` and `` ` `` in POSIX `pre-push` wrappers (`C-10`).
+
+### Changed
+
+- Ponytail lean pass: unified `run_cmd_bytes_bounded` / `run_git_bytes_bounded` inside `nhm-hooks/src/common.rs` and removed duplicated `hookmaker_state_dir` wrappers in `secrets_check.rs` and `ignore_rules_check.rs`. Extracted `mcp_disable` unit tests into `crates/nhm-core/tests/coverage_cases/mcp_disable.rs` to keep source files well below 800 lines.
+
 ## [2.5.0] - 2026-12-23
 
 ### Performance

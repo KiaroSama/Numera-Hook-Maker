@@ -529,16 +529,20 @@ pub fn get_structural_refresh_finding(
             } else {
                 Path::new(&cwd).join(candidate)
             };
-            let full = joined.to_string_lossy().replace('/', "\\");
-            let full_lower = full.to_ascii_lowercase();
-            if !full_lower.starts_with(&root_lower) {
+            let full = nhm_core::paths::normalize_path(&joined.to_string_lossy());
+            let (full_cmp, root_cmp) = if cfg!(windows) {
+                (full.to_ascii_lowercase(), root_lower.clone())
+            } else {
+                (full.clone(), root_norm.clone())
+            };
+            if !full_cmp.starts_with(&root_cmp) {
                 continue;
             }
             let rel = &full[root_norm.len()..];
             if ignored_sub_re.is_match(rel) {
                 continue;
             }
-            edited.insert(full_lower);
+            edited.insert(full_cmp);
             last_edit = index;
         }
     }

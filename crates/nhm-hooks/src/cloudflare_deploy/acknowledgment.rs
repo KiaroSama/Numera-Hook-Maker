@@ -3,7 +3,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use nhm_core::clock::{Duration, Utc};
 use nhm_core::hash::sha256_hex;
@@ -318,24 +317,22 @@ pub fn invoke_deployment_acknowledgment(
             if !fresh_id.root.eq_ignore_ascii_case(&phys_root) || fresh_id.owner != identity.owner {
                 return Err("Exact clean current repository/SHA required.".to_owned());
             }
-            let head_out = Command::new("git")
-                .args(["-C", &phys_root, "rev-parse", "HEAD"])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !head_out.status.success()
-                || String::from_utf8_lossy(&head_out.stdout).trim() != commit
-            {
+            let (head_code, head_out) = crate::common::run_git_bytes_bounded(
+                Path::new(&phys_root),
+                &["rev-parse", "HEAD"],
+                10,
+            )
+            .ok_or_else(|| "Exact current SHA required.".to_owned())?;
+            if head_code != 0 || String::from_utf8_lossy(&head_out).trim() != commit {
                 return Err("Exact current SHA required.".to_owned());
             }
-            let status_out = Command::new("git")
-                .args(["-C", &phys_root, "status", "--porcelain"])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if !status_out.status.success()
-                || !String::from_utf8_lossy(&status_out.stdout)
-                    .trim()
-                    .is_empty()
-            {
+            let (status_code, status_out) = crate::common::run_git_bytes_bounded(
+                Path::new(&phys_root),
+                &["status", "--porcelain"],
+                10,
+            )
+            .ok_or_else(|| "Exact clean current repository/SHA required.".to_owned())?;
+            if status_code != 0 || !String::from_utf8_lossy(&status_out).trim().is_empty() {
                 let _ = &expected_fp;
                 return Err("Exact clean current repository/SHA required.".to_owned());
             }

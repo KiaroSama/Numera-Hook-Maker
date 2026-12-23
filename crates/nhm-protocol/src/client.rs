@@ -500,7 +500,9 @@ fn replace_unless_verdict_prefix(line: &str, re: &Regex, replacement: &str) -> S
     let mut last = 0;
     for m in re.find_iter(line) {
         let before = &line[..m.start()];
-        let is_verdict = before.ends_with("DEEP DEBUG: ") || before.ends_with("FINAL CLOSURE: ");
+        let before_low = before.to_ascii_lowercase();
+        let is_verdict =
+            before_low.ends_with("deep debug: ") || before_low.ends_with("final closure: ");
         if !is_verdict {
             out.push_str(&line[last..m.start()]);
             out.push_str(replacement);
@@ -541,7 +543,7 @@ pub fn format_hook_result(
         &output.message
     };
 
-    let text = if !output.hook_name.is_empty() && !raw_text.trim().is_empty() {
+    let mut text = if !output.hook_name.is_empty() && !raw_text.trim().is_empty() {
         normalize_hook_prose(raw_text, output.kind, &output.hook_name)
     } else {
         raw_text.to_owned()
@@ -602,6 +604,7 @@ pub fn format_hook_result(
     let mut effective_kind = output.kind;
     if output.kind == HookResultKind::Block && !client_id.can_block_event(&output.event_name) {
         effective_kind = HookResultKind::Advisory;
+        text = rewrite_advisory_terminology(&text);
         outcome.degraded = true;
         outcome.degraded_reason = format!(
             "{} documents no block mechanism on {}; strongest supported advisory, NOT enforced gate",

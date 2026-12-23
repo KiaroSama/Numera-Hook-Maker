@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use nhm_core::budget::HookDeadline;
@@ -314,13 +313,7 @@ pub(super) fn invoke_utf8_walk(
 }
 
 pub(super) fn run_git(cwd: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(cwd)
-        .args(args)
-        .output()
-        .ok()?;
-    Some((out.status.code().unwrap_or(1), out.stdout))
+    crate::common::run_git_bytes_bounded(cwd, args, 15)
 }
 
 pub(super) fn dotnet_to_lower_invariant(s: &str) -> String {

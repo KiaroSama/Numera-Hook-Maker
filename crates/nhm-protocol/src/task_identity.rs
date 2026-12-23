@@ -126,16 +126,15 @@ pub fn get_task_scope(hook_input: Option<&Value>) -> Option<TaskScope> {
 }
 
 fn get_task_identity_state(path: &Path) -> RecordState {
-    if path.is_dir() {
-        return RecordState::Corrupt;
-    }
-    if !path.exists() {
-        return RecordState::Absent;
-    }
-    let Ok(meta) = fs::metadata(path) else {
-        return RecordState::Corrupt;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RecordState::Absent,
+        Err(_) => return RecordState::Corrupt,
     };
-    if !meta.is_file() || meta.len() > TASK_IDENTITY_MAX_BYTES {
+    if crate::scope::is_reparse_metadata(&meta)
+        || !meta.is_file()
+        || meta.len() > TASK_IDENTITY_MAX_BYTES
+    {
         return RecordState::Corrupt;
     }
     let Ok(raw) = fs::read_to_string(path) else {

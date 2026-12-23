@@ -3,8 +3,8 @@
 //! Splits transcript inspection and wrap-up tracking from `stop_ledger.rs` so each
 //! file stays well under the size ceiling.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 use nhm_core::json_io::field;
 use regex::Regex;
@@ -166,13 +166,14 @@ pub fn get_closing_assistant_text(hook_input: &Value, tail_bytes: i64) -> Closin
         return ClosingAssistantText::unknown();
     }
 
-    let Ok(mut file) = File::open(&path) else {
+    let Ok(mut file) = nhm_core::verified_file::open_regular(Path::new(&path)) else {
         return ClosingAssistantText::unknown();
     };
     let Ok(meta) = file.metadata() else {
         return ClosingAssistantText::unknown();
     };
     let length = meta.len();
+    let mtime = meta.modified().ok();
     let take = (tail_bytes as u64).min(length) as usize;
     if take == 0 {
         return ClosingAssistantText::unknown();
@@ -194,7 +195,7 @@ pub fn get_closing_assistant_text(hook_input: &Value, tail_bytes: i64) -> Closin
     let Ok(after_meta) = file.metadata() else {
         return ClosingAssistantText::unknown();
     };
-    if filled != take || after_meta.len() != length {
+    if filled != take || after_meta.len() != length || after_meta.modified().ok() != mtime {
         return ClosingAssistantText::unknown();
     }
 
