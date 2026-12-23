@@ -28,7 +28,7 @@
 
 ## What Numera Hook Maker does
 
-Numera Hook Maker compiles all 31 built-in hooks and the full management suite into one standalone Rust executable (`bin/Numera Hook Maker.exe` on Windows, `bin/Numera Hook Maker` on Linux). It installs hooks for all four clients listed below and runs knowledge sync, safety gates, CI verification and status auditing without requiring PowerShell scripts at hook runtime.
+Numera Hook Maker compiles all 31 built-in hooks and the management suite into one standalone Rust executable (`bin/Numera Hook Maker.exe` on Windows, `bin/Numera Hook Maker` on Linux). It installs hooks for the four clients below and runs knowledge sync, safety gates, CI verification, and status auditing without PowerShell at hook runtime.
 
 ## Quick start
 
@@ -106,7 +106,7 @@ openssl pkey -pubin -in publisher-key.pem -outform DER | openssl dgst -sha256
 Compare the displayed hash with the trusted value. Stop if they differ or the command fails. Then check the selected ZIP (substitute the downloaded filename).
 
 ```sh
-openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.3-linux-x64.zip.sig numera-hook-maker-2.5.3-linux-x64.zip
+openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.4-linux-x64.zip.sig numera-hook-maker-2.5.4-linux-x64.zip
 ```
 
 If all four ZIPs are present along with `SHA256SUMS` and `SHA256SUMS.sig`, verify the signed manifest with that same trusted key and check all listed hashes.

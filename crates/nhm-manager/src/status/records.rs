@@ -2,7 +2,7 @@
 
 use crate::path_canonical::canonical_path_key;
 use crate::registry::discovered::{
-    DiscoveredIdInput, ManagedEvidenceIndex, derive_discovered_record_id,
+    DiscoveredIdInput, ManagedEvidenceIndex, derive_discovered_record_id_with_keys,
     validate_discovered_record,
 };
 use crate::registry::model::RegistryStateKind;
@@ -16,7 +16,7 @@ use crate::registry::storage::{
 use crate::status::is_contained_in;
 use crate::status::scan::WalkState;
 use nhm_core::clock::Utc;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Default)]
@@ -46,9 +46,8 @@ pub fn build_discovered_records(
         String,
         bool,
     );
+    let mut path_keys: HashMap<String, String> = HashMap::new();
     let mut reg_groups: BTreeMap<GroupKey, Vec<_>> = BTreeMap::new();
-
-    let mut path_keys: BTreeMap<String, String> = BTreeMap::new();
     for reg in &walk.registrations {
         let path_key = path_keys
             .entry(reg.settings_path.clone())
@@ -69,7 +68,8 @@ pub fn build_discovered_records(
     }
 
     let mut records = Vec::new();
-    for ((client, scope, _, _, _, profile, record_id, command_fingerprint, _), items) in reg_groups
+    for ((client, scope, settings_key, _, _, profile, record_id, command_fingerprint, _), items) in
+        reg_groups
     {
         let Some(first) = items.first() else {
             continue;
@@ -94,11 +94,15 @@ pub fn build_discovered_records(
             .into_iter()
             .collect();
 
-        let id = derive_discovered_record_id(DiscoveredIdInput::Registration {
+        let project_key = path_keys
+            .entry(first.project_root.clone())
+            .or_insert_with(|| canonical_path_key(&first.project_root))
+            .clone();
+        let id = derive_discovered_record_id_with_keys(DiscoveredIdInput::Registration {
             scope: &scope,
-            target_project_root: &first.project_root,
+            target_project_root: &project_key,
             client: &client,
-            settings_path: &first.settings_path,
+            settings_path: &settings_key,
             handler_fingerprints: &fps,
         });
 
@@ -166,9 +170,17 @@ pub fn build_discovered_records(
     }
 
     for nat in &walk.natives {
-        let id = derive_discovered_record_id(DiscoveredIdInput::Native {
-            repository_root: &nat.repository_root,
-            hook_path: &nat.hook_path,
+        let repo_key = path_keys
+            .entry(nat.repository_root.clone())
+            .or_insert_with(|| canonical_path_key(&nat.repository_root))
+            .clone();
+        let hook_key = path_keys
+            .entry(nat.hook_path.clone())
+            .or_insert_with(|| canonical_path_key(&nat.hook_path))
+            .clone();
+        let id = derive_discovered_record_id_with_keys(DiscoveredIdInput::Native {
+            repository_root: &repo_key,
+            hook_path: &hook_key,
             hook_name: &nat.hook_name,
         });
         let removal_policy = if nat.is_nhm_managed {

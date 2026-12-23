@@ -3,12 +3,50 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use nhm_core::paths::normalize_path;
 use nhm_core::tokens::{program_name, tokenize_command};
 use regex::Regex;
 
 use super::families::{PolicyWarning, test_install_flag};
+
+static RE_WSL_CFG: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[\s="'])/home/mobin/\.cargo/config\.toml(?:$|[\s"'])"#).ok()
+});
+static RE_BUILD_SECTION: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^\s*\[\s*build\s*\]\s*(?:#.*)?$").ok());
+static RE_BUILD_DIR: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"^\s*build-dir\s*=\s*(?:"([^"]+)"|'([^']+)')\s*(?:#.*)?$"#).ok());
+static RE_WSL_CHOME: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"^\s*CARGO_HOME\s*=\s*(?:\{\s*value\s*=\s*)?["']/mnt/g(?:/|["'])"#).ok()
+});
+static RE_TDIR: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"^CARGO_TARGET_DIR=["']?[^"'\s]"#).ok());
+static RE_PS_TDIR: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"^\$env:CARGO_TARGET_DIR\s*="#).ok());
+static RE_PS_EMPTY: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"=\s*(?:\$null|["']{2})$"#).ok());
+static RE_MNT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"^(CARGO_HOME|CARGO_BUILD_BUILD_DIR)=["']?/mnt/g(?:/|["']?$)"#).ok()
+});
+static RE_ENV_ASSIGN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").ok());
+static RE_WSL_CFG_BDIR: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|\s)--config(?:=|\s+)["']?build\.build-dir\s*=\s*["']?/mnt/g(?:/|["']|$)"#)
+        .ok()
+});
+static RE_RUSTUP_INSTALL: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"^(?:toolchain )?install\s+[^-\s]").ok());
+static RE_PY_UTF8: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?i)^PYTHONIOENCODING=['"]?utf-?8['"]?$"#).ok());
+static RE_EXE_COPY: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)target[\\/](?:debug|release)[\\/].*\.exe").ok());
+static RE_BASH_C: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^-[a-z]*c[a-z]*$").ok());
+static RE_CARGO_INC_ONE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|[\s;"'])(?:\$env:)?CARGO_INCREMENTAL\s*=\s*["']?1["']?(?:$|[\s;"'])"#)
+        .ok()
+});
 
 fn collect_cargo_config_warnings(wsl: bool, tokens: &[String], out: &mut Vec<PolicyWarning>) {
     let mut path = if wsl {
@@ -24,9 +62,7 @@ fn collect_cargo_config_warnings(wsl: bool, tokens: &[String], out: &mut Vec<Pol
     if wsl {
         let default = "/home/mobin/.cargo/config.toml";
         let joined = tokens.join(" ");
-        let mentioned = Regex::new(r#"(?:^|[\s="'])/home/mobin/\.cargo/config\.toml(?:$|[\s"'])"#)
-            .ok()
-            .is_some_and(|r| r.is_match(&joined));
+        let mentioned = RE_WSL_CFG.as_ref().is_some_and(|r| r.is_match(&joined));
         if path.is_empty() && (Path::new(default).is_file() || mentioned) {
             path = default.to_owned();
         }
@@ -45,18 +81,14 @@ fn collect_cargo_config_warnings(wsl: bool, tokens: &[String], out: &mut Vec<Pol
     };
     let mut in_build = false;
     let mut has_build_dir = false;
-    let re_section = Regex::new(r"^\s*\[\s*build\s*\]\s*(?:#.*)?$").ok();
-    let re_bdir = Regex::new(r#"^\s*build-dir\s*=\s*(?:"([^"]+)"|'([^']+)')\s*(?:#.*)?$"#).ok();
-    let re_chome =
-        Regex::new(r#"^\s*CARGO_HOME\s*=\s*(?:\{\s*value\s*=\s*)?["']/mnt/g(?:/|["'])"#).ok();
 
     for line in &lines {
         if line.trim_start().starts_with('[') {
-            in_build = re_section.as_ref().is_some_and(|r| r.is_match(line));
+            in_build = RE_BUILD_SECTION.as_ref().is_some_and(|r| r.is_match(line));
             continue;
         }
         if in_build
-            && let Some(caps) = re_bdir.as_ref().and_then(|r| r.captures(line))
+            && let Some(caps) = RE_BUILD_DIR.as_ref().and_then(|r| r.captures(line))
             && let Some(bdir_val) = caps
                 .get(1)
                 .or_else(|| caps.get(2))
@@ -71,7 +103,7 @@ fn collect_cargo_config_warnings(wsl: bool, tokens: &[String], out: &mut Vec<Pol
                 });
             }
         }
-        if wsl && re_chome.as_ref().is_some_and(|r| r.is_match(line)) {
+        if wsl && RE_WSL_CHOME.as_ref().is_some_and(|r| r.is_match(line)) {
             out.push(PolicyWarning {
                 key: "cargo-wsl-mnt-g".to_owned(),
                 message: "WSL CARGO_HOME is on /mnt/g/. Use /home/mobin/.cargo.".to_owned(),
@@ -95,11 +127,16 @@ fn collect_cargo_cache_warnings(tokens_in: &[String], out: &mut Vec<PolicyWarnin
     let mut on_mnt_home = false;
     let mut on_mnt_bdir = false;
 
-    let re_tdir = Regex::new(r#"^CARGO_TARGET_DIR=["']?[^"'\s]"#).ok();
-    let re_ps_tdir = Regex::new(r#"^\$env:CARGO_TARGET_DIR\s*="#).ok();
-    let re_ps_empty = Regex::new(r#"=\s*(?:\$null|["']{2})$"#).ok();
-    let re_mnt = Regex::new(r#"^(CARGO_HOME|CARGO_BUILD_BUILD_DIR)=["']?/mnt/g(?:/|["']?$)"#).ok();
-    let re_env_assign = Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").ok();
+    let joined_raw = tokens_in.join(" ");
+    if RE_CARGO_INC_ONE
+        .as_ref()
+        .is_some_and(|r| r.is_match(&joined_raw))
+    {
+        out.push(PolicyWarning {
+            key: "cargo-incremental-enabled".to_owned(),
+            message: "SSD/SCCACHE: do not set CARGO_INCREMENTAL=1; keep CARGO_INCREMENTAL=0 for global sccache (G:\\Program Files\\Rust\\cargo\\config.toml).".to_owned(),
+        });
+    }
 
     while idx < tokens.len() {
         let arg = &tokens[idx];
@@ -122,16 +159,13 @@ fn collect_cargo_cache_warnings(tokens_in: &[String], out: &mut Vec<PolicyWarnin
             idx += 1;
             continue;
         }
-        let bash_c_re = {
-            static RE: std::sync::LazyLock<Option<Regex>> =
-                std::sync::LazyLock::new(|| Regex::new(r"^-[a-z]*c[a-z]*$").ok());
-            RE.as_ref()
-        };
         if wsl
             && !unwrapped
             && matches!(prog.as_str(), "bash" | "sh")
             && idx + 2 < tokens.len()
-            && bash_c_re.is_some_and(|r| r.is_match(&tokens[idx + 1]))
+            && RE_BASH_C
+                .as_ref()
+                .is_some_and(|r| r.is_match(&tokens[idx + 1]))
         {
             unwrapped = true;
             tokens = tokenize_command(&tokens[idx + 2]);
@@ -145,10 +179,10 @@ fn collect_cargo_cache_warnings(tokens_in: &[String], out: &mut Vec<PolicyWarnin
             idx += 1;
             continue;
         }
-        if re_tdir.as_ref().is_some_and(|r| r.is_match(arg))
+        if RE_TDIR.as_ref().is_some_and(|r| r.is_match(arg))
             || (idx == 0
-                && re_ps_tdir.as_ref().is_some_and(|r| r.is_match(arg))
-                && !re_ps_empty.as_ref().is_some_and(|r| r.is_match(arg)))
+                && RE_PS_TDIR.as_ref().is_some_and(|r| r.is_match(arg))
+                && !RE_PS_EMPTY.as_ref().is_some_and(|r| r.is_match(arg)))
             || (idx == 0
                 && arg == "$env:CARGO_TARGET_DIR"
                 && tokens.len() > 2
@@ -162,14 +196,14 @@ fn collect_cargo_cache_warnings(tokens_in: &[String], out: &mut Vec<PolicyWarnin
         {
             target_dir = true;
         }
-        if wsl && let Some(caps) = re_mnt.as_ref().and_then(|r| r.captures(arg)) {
+        if wsl && let Some(caps) = RE_MNT.as_ref().and_then(|r| r.captures(arg)) {
             if &caps[1] == "CARGO_HOME" {
                 on_mnt_home = true;
             } else {
                 on_mnt_bdir = true;
             }
         }
-        if !re_env_assign.as_ref().is_some_and(|r| r.is_match(arg)) {
+        if !RE_ENV_ASSIGN.as_ref().is_some_and(|r| r.is_match(arg)) {
             break;
         }
         idx += 1;
@@ -193,11 +227,9 @@ fn collect_cargo_cache_warnings(tokens_in: &[String], out: &mut Vec<PolicyWarnin
     }
     if wsl {
         if rust
-            && Regex::new(
-                r#"(?:^|\s)--config(?:=|\s+)["']?build\.build-dir\s*=\s*["']?/mnt/g(?:/|["']|$)"#,
-            )
-            .ok()
-            .is_some_and(|r| r.is_match(&tokens.join(" ")))
+            && RE_WSL_CFG_BDIR
+                .as_ref()
+                .is_some_and(|r| r.is_match(&tokens.join(" ")))
         {
             on_mnt_bdir = true;
         }
@@ -227,8 +259,8 @@ fn collect_cargo_cache_warnings(tokens_in: &[String], out: &mut Vec<PolicyWarnin
                 });
             } else if !rustup_args.contains(&"--help")
                 && !rustup_args.contains(&"-h")
-                && Regex::new(r"^(?:toolchain )?install\s+[^-\s]")
-                    .ok()
+                && RE_RUSTUP_INSTALL
+                    .as_ref()
                     .is_some_and(|r| r.is_match(&joined))
             {
                 out.push(PolicyWarning {
@@ -342,15 +374,12 @@ pub fn get_segment_policy_warnings(
     }
     let mut out = Vec::new();
     collect_cargo_cache_warnings(tokens, &mut out);
-    let inline_utf8 = tokens.iter().any(|t| {
-        Regex::new(r#"(?i)^PYTHONIOENCODING=['"]?utf-?8['"]?$"#)
-            .ok()
-            .is_some_and(|r| r.is_match(t))
-    });
-    let env_re = Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*=").ok();
+    let inline_utf8 = tokens
+        .iter()
+        .any(|t| RE_PY_UTF8.as_ref().is_some_and(|r| r.is_match(t)));
     let mut clean: Vec<&String> = tokens
         .iter()
-        .filter(|t| *t != "&" && !env_re.as_ref().is_some_and(|r| r.is_match(t)))
+        .filter(|t| *t != "&" && !RE_ENV_ASSIGN.as_ref().is_some_and(|r| r.is_match(t)))
         .collect();
     if clean.is_empty() {
         return out;
@@ -457,9 +486,22 @@ pub fn get_segment_policy_warnings(
         .collect::<Vec<_>>()
         .join(" ");
     let exe_copy = copy
-        && Regex::new(r"(?i)target[\\/](?:debug|release)[\\/].*\.exe")
-            .ok()
+        && RE_EXE_COPY
+            .as_ref()
             .is_some_and(|r| r.is_match(&joined_clean));
+
+    if prog == "uv"
+        && sub == "cache"
+        && rest
+            .first()
+            .is_some_and(|s| s.eq_ignore_ascii_case("clean"))
+        && is_bare_uv_cache_clean(&rest[1..])
+    {
+        out.push(PolicyWarning {
+            key: "uv-cache-clean".to_owned(),
+            message: "SSD/UV CACHE: avoid bare `uv cache clean` (wipes active reusable wheels); use `uv cache prune` instead (or pass a specific package name).".to_owned(),
+        });
+    }
 
     if !multi_binary_reason && test_multiple_bin_executables(&args1, copy, project_root, staged_exe)
     {
@@ -483,4 +525,87 @@ pub fn get_segment_policy_warnings(
         &mut out,
     );
     out
+}
+
+fn is_bare_uv_cache_clean(args: &[String]) -> bool {
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = &args[i];
+        let low = tok.to_ascii_lowercase();
+        if low == "-h" || low == "--help" {
+            return false;
+        }
+        if matches!(
+            low.as_str(),
+            "--cache-dir"
+                | "--config-file"
+                | "--directory"
+                | "-c"
+                | "--project"
+                | "--python"
+                | "--color"
+        ) {
+            i += 2;
+            continue;
+        }
+        if tok.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use nhm_core::tokens::tokenize_command;
+
+    use super::get_segment_policy_warnings;
+
+    fn warn_keys(cmd: &str) -> Vec<String> {
+        let mut staged = HashSet::new();
+        get_segment_policy_warnings(&tokenize_command(cmd), r"G:\Repos\demo", &mut staged, false)
+            .into_iter()
+            .map(|w| w.key)
+            .collect()
+    }
+
+    #[test]
+    fn flags_bare_uv_cache_clean_and_allows_prune_or_single_package() {
+        assert!(warn_keys("uv cache clean").contains(&"uv-cache-clean".to_owned()));
+        assert!(warn_keys("uv cache clean --force").contains(&"uv-cache-clean".to_owned()));
+        assert!(
+            warn_keys(r#"uv cache clean --cache-dir "G:\Program Files\uv\cache""#)
+                .contains(&"uv-cache-clean".to_owned())
+        );
+        assert!(!warn_keys("uv cache prune").contains(&"uv-cache-clean".to_owned()));
+        assert!(!warn_keys("uv cache clean requests").contains(&"uv-cache-clean".to_owned()));
+        assert!(!warn_keys("uv cache clean --help").contains(&"uv-cache-clean".to_owned()));
+    }
+
+    #[test]
+    fn flags_cargo_incremental_one_and_allows_zero() {
+        for cmd in [
+            "CARGO_INCREMENTAL=1 cargo test -p demo",
+            r#"$env:CARGO_INCREMENTAL = 1"#,
+            r#"$env:CARGO_INCREMENTAL="1""#,
+            "set CARGO_INCREMENTAL=1",
+        ] {
+            assert!(
+                warn_keys(cmd).contains(&"cargo-incremental-enabled".to_owned()),
+                "expected cargo-incremental-enabled for: {cmd}"
+            );
+        }
+        assert!(
+            !warn_keys("CARGO_INCREMENTAL=0 cargo test -p demo")
+                .contains(&"cargo-incremental-enabled".to_owned())
+        );
+        assert!(
+            !warn_keys(r#"$env:CARGO_INCREMENTAL = 0"#)
+                .contains(&"cargo-incremental-enabled".to_owned())
+        );
+    }
 }

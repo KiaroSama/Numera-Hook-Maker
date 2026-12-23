@@ -1,6 +1,27 @@
-//! V107 outside-project (`tmp`/`Program`/unquoted spaces) and V108 APK unpack/repack guards.
+//! V107 outside-project (`tmp`/`Program`/unquoted spaces), V108 APK unpack/repack,
+//! and V112 protected shared reusable cache / NTFS junction wipe guards.
 
 use super::families::PolicyWarning;
+use super::physical_path::resolve_physical_path;
+
+const PROTECTED_SHARED_CACHES: &[&str] = &[
+    "g:/program files/rust/cargo/registry",
+    "g:/program files/rust/cargo/git",
+    "g:/program files/rust/sccache",
+    "g:/program files/uv/cache",
+    "g:/program files/pip/cache",
+    "g:/program files/pnpm/store",
+    "g:/program files/ms-playwright",
+];
+
+const PROTECTED_JUNCTIONS: &[&str] = &[
+    "c:/users/mobin/.cargo",
+    "c:/users/mobin/.rustup",
+    "c:/users/mobin/appdata/local/rust-anything/target",
+    "c:/users/mobin/.fast-anything",
+];
+
+const FAST_ANYTHING_PROFILE_PREFIX: &str = "fast-anything-rust-profile";
 
 fn is_win_abs(p: &str) -> bool {
     let b = p.as_bytes();
@@ -427,6 +448,162 @@ pub(super) fn collect_outside_and_apk_warnings(
             message: "APK REVERSE WORKFLOW: `adb install` requires explicit user consent and apk-reverse R1-R4/G1-G4 sign+zipalign+verify checks first. global-apk-reverse-rules.md FULL.".to_owned(),
         });
     }
+
+    // 5. V112 protected shared reusable caches and C: -> G: NTFS junctions wipe guard.
+    collect_protected_cache_wipe_warnings(prog, &all_args, out);
+}
+
+fn expand_known_env_prefixes(raw: &str) -> Vec<String> {
+    let s = raw.trim().trim_matches(['"', '\'']).replace('\\', "/");
+    let lower = s.to_ascii_lowercase();
+    let mut out = vec![s.clone()];
+    for token in [
+        "$env:temp",
+        "%temp%",
+        "${temp}",
+        "$temp",
+        "$env:tmp",
+        "%tmp%",
+        "${tmp}",
+        "$tmp",
+    ] {
+        if let Some(rest) = lower.strip_prefix(token)
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            out.push(format!("temp{rest}"));
+            if let Ok(val) = std::env::var("TEMP").or_else(|_| std::env::var("TMP"))
+                && !val.trim().is_empty()
+            {
+                let base = val.trim().replace('\\', "/");
+                out.push(format!("{}{rest}", base.trim_end_matches('/')));
+            }
+            break;
+        }
+    }
+    for token in ["$env:userprofile", "%userprofile%", "${userprofile}"] {
+        if let Some(rest) = lower.strip_prefix(token)
+            && (rest.is_empty() || rest.starts_with('/'))
+            && let Ok(val) = std::env::var("USERPROFILE")
+            && !val.trim().is_empty()
+        {
+            let base = val.trim().replace('\\', "/");
+            out.push(format!("{}{rest}", base.trim_end_matches('/')));
+            break;
+        }
+    }
+    out
+}
+
+fn path_matches_protected(norm_lower: &str) -> bool {
+    let trimmed = norm_lower.trim_end_matches('/');
+    let trimmed = trimmed.strip_suffix("/*").unwrap_or(trimmed);
+    if PROTECTED_SHARED_CACHES.iter().any(|p| {
+        trimmed == *p
+            || trimmed
+                .strip_prefix(*p)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }) {
+        return true;
+    }
+    if PROTECTED_JUNCTIONS.iter().any(|j| {
+        trimmed == *j
+            || trimmed
+                .strip_prefix(*j)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }) {
+        return true;
+    }
+    if let Some((parent, leaf)) = trimmed.rsplit_once('/')
+        && leaf.starts_with(FAST_ANYTHING_PROFILE_PREFIX)
+        && (parent == "temp"
+            || parent == "tmp"
+            || parent.ends_with("/temp")
+            || parent.ends_with("/tmp"))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_protected_cache_or_junction(raw_target: &str) -> bool {
+    for candidate in expand_known_env_prefixes(raw_target) {
+        let (lex, _) = canonical_lex_cross_platform(&candidate);
+        if path_matches_protected(&lex.to_ascii_lowercase()) {
+            return true;
+        }
+        let phys = resolve_physical_path(&candidate);
+        let (phys_lex, _) = canonical_lex_cross_platform(&phys);
+        if path_matches_protected(&phys_lex.to_ascii_lowercase()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_python_delete_targets(all_args: &[String]) -> Vec<String> {
+    let joined = all_args.join(" ");
+    let has_del = joined.contains("shutil.rmtree(")
+        || joined.contains(".unlink(")
+        || joined.contains("os.remove(")
+        || joined.contains("os.unlink(");
+    if !has_del {
+        return Vec::new();
+    }
+    let mut targets = Vec::new();
+    let bytes = joined.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let q = bytes[i];
+        if q == b'"' || q == b'\'' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != q {
+                j += 1;
+            }
+            if j > start {
+                let s = &joined[start..j];
+                if s.contains('/') || s.contains('\\') || s.contains('%') || s.contains('$') {
+                    targets.push(s.to_owned());
+                }
+            }
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+    targets
+}
+
+fn collect_protected_cache_wipe_warnings(
+    prog: &str,
+    all_args: &[String],
+    out: &mut Vec<PolicyWarning>,
+) {
+    let mut targets: Vec<String> = Vec::new();
+    if matches!(
+        prog,
+        "rm" | "del" | "erase" | "rd" | "rmdir" | "remove-item" | "ri"
+    ) {
+        targets.extend(flag_values(all_args, &["-Path", "-LiteralPath"]));
+        targets.extend(positional_targets(all_args));
+    } else if matches!(prog, "python" | "python3" | "py") {
+        targets.extend(extract_python_delete_targets(all_args));
+    } else {
+        return;
+    }
+
+    for tgt in targets {
+        if is_protected_cache_or_junction(&tgt) {
+            let cleaned = tgt.trim().trim_matches(['"', '\'']);
+            out.push(PolicyWarning {
+                key: "protected-shared-cache-wipe".to_owned(),
+                message: format!(
+                    "PROTECTED CACHE/JUNCTION: never delete shared reusable cache or C:->G: NTFS junction `{cleaned}`. See global-project-lifecycle-rules.md Cleanup; rely on RustCacheSweepWeekly (sweep-rust-cache.ps1 -Days 14)."
+                ),
+            });
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -523,5 +700,44 @@ mod tests {
                 .iter()
                 .any(|w| w.key == "apk-adb-install")
         );
+    }
+
+    #[test]
+    fn flags_protected_shared_caches_and_junctions_but_allows_project_caches() {
+        let root = r"G:\Repos\demo";
+        for cmd in [
+            r#"Remove-Item -Recurse -Force "G:\Program Files\Rust\sccache""#,
+            r#"rm -rf "C:\Users\mobin\.cargo\registry""#,
+            r#"Remove-Item -Recurse "$env:TEMP\fast-anything-rust-profile-*""#,
+            r#"rm -rf "%TEMP%\fast-anything-rust-profile-123""#,
+            r#"rm -rf "C:\Users\mobin\.fast-anything""#,
+            r#"rd /s /q "C:\Users\mobin\.rustup""#,
+            r#"Remove-Item -Recurse "C:\Users\mobin\AppData\Local\rust-anything\target""#,
+            r#"python -c "import shutil; shutil.rmtree(r'G:\Program Files\uv\cache')""#,
+            r#"ri -Recurse -Force "G:\Program Files\pnpm\store""#,
+            r#"del /s /q "G:\Program Files\ms-playwright\*""#,
+            r#"rm -rf "G:\Program Files\pip\cache""#,
+        ] {
+            assert!(
+                warns(cmd, root)
+                    .iter()
+                    .any(|w| w.key == "protected-shared-cache-wipe"),
+                "expected protected-shared-cache-wipe for: {cmd}"
+            );
+        }
+
+        for allowed in [
+            "rm -rf .pytest_cache",
+            "Remove-Item -Recurse -Force .ruff_cache",
+            r#"Remove-Item -Recurse "G:\Repos\demo\target\tmp""#,
+            r#"rm -rf "G:\Repos\demo\.pytest_cache""#,
+        ] {
+            assert!(
+                warns(allowed, root)
+                    .iter()
+                    .all(|w| w.key != "protected-shared-cache-wipe"),
+                "did not expect warning for: {allowed}"
+            );
+        }
     }
 }

@@ -60,6 +60,34 @@ pub enum DiscoveredIdInput<'a> {
 }
 
 pub fn derive_discovered_record_id(input: DiscoveredIdInput<'_>) -> String {
+    match input {
+        DiscoveredIdInput::Native {
+            repository_root,
+            hook_path,
+            hook_name,
+        } => derive_discovered_record_id_with_keys(DiscoveredIdInput::Native {
+            repository_root: &canonical_path_key(repository_root),
+            hook_path: &canonical_path_key(hook_path),
+            hook_name,
+        }),
+        DiscoveredIdInput::Registration {
+            scope,
+            target_project_root,
+            client,
+            settings_path,
+            handler_fingerprints,
+        } => derive_discovered_record_id_with_keys(DiscoveredIdInput::Registration {
+            scope,
+            target_project_root: &canonical_path_key(target_project_root),
+            client,
+            settings_path: &canonical_path_key(settings_path),
+            handler_fingerprints,
+        }),
+    }
+}
+
+/// Same identity hash as [`derive_discovered_record_id`], assuming path fields are already canonical keys.
+pub(crate) fn derive_discovered_record_id_with_keys(input: DiscoveredIdInput<'_>) -> String {
     let joined = match input {
         DiscoveredIdInput::Native {
             repository_root,
@@ -67,8 +95,8 @@ pub fn derive_discovered_record_id(input: DiscoveredIdInput<'_>) -> String {
             hook_name,
         } => [
             "discovered",
-            &canonical_path_key(repository_root),
-            &canonical_path_key(hook_path),
+            repository_root,
+            hook_path,
             &hook_name.to_ascii_lowercase(),
         ]
         .join("|"),
@@ -88,9 +116,9 @@ pub fn derive_discovered_record_id(input: DiscoveredIdInput<'_>) -> String {
             [
                 "discovered",
                 &scope.to_ascii_lowercase(),
-                &canonical_path_key(target_project_root),
+                target_project_root,
                 &client.to_ascii_lowercase(),
-                &canonical_path_key(settings_path),
+                settings_path,
                 &fps.join(","),
             ]
             .join("|")
@@ -448,3 +476,40 @@ pub fn merge_discovered_record(
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/registry_discovered.rs"]
 mod coverage_registry_discovered;
+
+#[cfg(test)]
+mod key_equivalence_tests {
+    use super::*;
+
+    #[test]
+    fn with_keys_matches_derive_discovered_record_id() {
+        let fps = vec!["b".to_owned(), "a".to_owned()];
+        let a = derive_discovered_record_id(DiscoveredIdInput::Registration {
+            scope: "project",
+            target_project_root: r"G:\Repos\demo",
+            client: "claude",
+            settings_path: r"G:\Repos\demo\.claude\settings.local.json",
+            handler_fingerprints: &fps,
+        });
+        let b = derive_discovered_record_id_with_keys(DiscoveredIdInput::Registration {
+            scope: "project",
+            target_project_root: &canonical_path_key(r"G:\Repos\demo"),
+            client: "claude",
+            settings_path: &canonical_path_key(r"G:\Repos\demo\.claude\settings.local.json"),
+            handler_fingerprints: &fps,
+        });
+        assert_eq!(a, b);
+
+        let na = derive_discovered_record_id(DiscoveredIdInput::Native {
+            repository_root: r"G:\Repos\demo",
+            hook_path: r"G:\Repos\demo\.git\hooks\pre-push",
+            hook_name: "pre-push",
+        });
+        let nb = derive_discovered_record_id_with_keys(DiscoveredIdInput::Native {
+            repository_root: &canonical_path_key(r"G:\Repos\demo"),
+            hook_path: &canonical_path_key(r"G:\Repos\demo\.git\hooks\pre-push"),
+            hook_name: "pre-push",
+        });
+        assert_eq!(na, nb);
+    }
+}

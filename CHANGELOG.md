@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.5.4] - 2026-12-24
+
+### Added
+
+- `Install-Location-Check`: protect shared reusable caches (`G:\Program Files\Rust\cargo\{registry,git}`, `sccache`, `uv\cache`, `pip\cache`, `pnpm\store`, `ms-playwright`, `%TEMP%\fast-anything-rust-profile*`) and the four `C: -> G:` NTFS junctions (`.cargo`, `.rustup`, `AppData\Local\rust-anything\target`, `.fast-anything`) against shell delete verbs and Python delete calls (`protected-shared-cache-wipe`), while keeping project-local `.pytest_cache`, `.ruff_cache`, and `target/tmp` cleanup allowed.
+- `Install-Location-Check`: flag bare `uv cache clean` (`uv-cache-clean`, advising `uv cache prune`) and explicit `CARGO_INCREMENTAL=1` (`cargo-incremental-enabled`, advising `CARGO_INCREMENTAL=0` for `sccache`). Include `protected-` and `uv-` prefixes in session warning deduplication.
+
+### Performance
+
+- `status` scan: cache canonical path keys in a `HashMap` across `build_discovered_records` via `derive_discovered_record_id_with_keys`, read global gitconfig files in Rust before spawning `git config --global --get core.hooksPath`, hash `&(event, matcher, handler)` directly via `serde_json::to_vec` in `handler_fingerprint`, and borrow shared lookup sets across parallel directory inspection instead of cloning per directory.
+- `Install-Location-Check`: hoist per-call regex compilation in `cargo_policy.rs` and `mod.rs` to `std::sync::LazyLock`.
+
+### Changed
+
+- Updated compatible Rust dependencies: `thiserror` / `thiserror-impl` (`2.0.21` -> `2.0.24`) and `uuid` (`1.29.3` -> `1.30.0`).
+- Updated `docs/HOOKS.md` and `docs/HOOKS-FA.md` with V112 cache and junction protection details.
+
 ## [2.5.3] - 2026-12-23
 
 ### Fixed

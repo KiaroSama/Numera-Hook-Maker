@@ -9,13 +9,22 @@ pub mod recognizers;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use nhm_core::hash::short_hash;
 use nhm_core::paths::is_path_inside;
 use nhm_core::tokens::{split_command_segments, tokenize_command};
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
-use regex::RegexBuilder;
+use regex::{Regex, RegexBuilder};
 use serde_json::Value;
+
+static RE_MULTI_BINARY_REASON: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    RegexBuilder::new(r"^Multi-binary reason:[ \t]*\S")
+        .case_insensitive(true)
+        .multi_line(true)
+        .build()
+        .ok()
+});
 
 use cargo_policy::get_segment_policy_warnings;
 use physical_path::{
@@ -92,6 +101,8 @@ pub fn get_install_advisories(
             let warning_id = if warn.key.starts_with("cargo-")
                 || warn.key.starts_with("outside-project-")
                 || warn.key.starts_with("apk-")
+                || warn.key.starts_with("protected-")
+                || warn.key.starts_with("uv-")
             {
                 format!("{}|{}", warn.key, warn.message)
             } else {
@@ -262,11 +273,9 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         .get("description")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let multi_binary_reason = RegexBuilder::new(r"^Multi-binary reason:[ \t]*\S")
-        .case_insensitive(true)
-        .multi_line(true)
-        .build()
-        .is_ok_and(|re| re.is_match(description));
+    let multi_binary_reason = RE_MULTI_BINARY_REASON
+        .as_ref()
+        .is_some_and(|re| re.is_match(description));
 
     let lines = get_install_advisories(
         &tokens,

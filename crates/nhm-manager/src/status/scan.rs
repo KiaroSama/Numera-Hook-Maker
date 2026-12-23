@@ -91,6 +91,25 @@ impl WalkState {
 }
 
 fn query_global_core_hooks_path() -> Option<String> {
+    if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() {
+        let mut configs = Vec::new();
+        if let Some(home) = dirs::home_dir() {
+            configs.push(home.join(".gitconfig"));
+            configs.push(home.join(".config").join("git").join("config"));
+        }
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            configs.push(PathBuf::from(xdg).join("git").join("config"));
+        }
+        let might_define = configs.iter().any(|p| {
+            fs::read_to_string(p).is_ok_and(|raw| {
+                let low = raw.to_ascii_lowercase();
+                low.contains("hookspath") || low.contains("[include")
+            })
+        });
+        if !might_define {
+            return None;
+        }
+    }
     let out = Command::new("git")
         .args(["config", "--global", "--get", "core.hooksPath"])
         .output()
@@ -197,21 +216,21 @@ pub fn invoke_scan_walk(root: &Path, max_depth: usize, state: &mut WalkState) {
         }
     }
     state.directories_inspected += dirs_to_inspect.len();
-    let include_global = state.include_global;
-    let pre_seen_settings = state.seen_settings.clone();
-    let pre_seen_git_repos = state.seen_git_repos.clone();
+    let ctx = ScanContext {
+        include_global: state.include_global,
+        global_keys: &global_keys,
+        pre_seen_settings: &state.seen_settings,
+        pre_seen_git_repos: &state.seen_git_repos,
+        global_hooks_path: global_hooks_path.as_deref(),
+    };
     let partial_states: Vec<WalkState> = dirs_to_inspect
         .into_par_iter()
         .map(|dir| {
             let mut local = WalkState {
-                include_global,
-                seen_settings: pre_seen_settings.clone(),
-                seen_git_repos: pre_seen_git_repos.clone(),
-                global_setting_keys: Some(global_keys.clone()),
-                global_hooks_path: Some(global_hooks_path.clone()),
+                include_global: ctx.include_global,
                 ..WalkState::default()
             };
-            inspect_project_dir(&dir, &mut local);
+            inspect_project_dir_inner(&dir, Some(&ctx), &mut local);
             local
         })
         .collect();
@@ -242,7 +261,19 @@ fn inspect_entry_kind(path: &Path) -> Option<(bool, bool, bool)> {
     Some((meta.is_dir(), meta.is_file(), reparse))
 }
 
+struct ScanContext<'a> {
+    include_global: bool,
+    global_keys: &'a HashSet<String>,
+    pre_seen_settings: &'a HashSet<String>,
+    pre_seen_git_repos: &'a HashSet<String>,
+    global_hooks_path: Option<&'a str>,
+}
+
 fn inspect_project_dir(dir: &Path, state: &mut WalkState) {
+    inspect_project_dir_inner(dir, None, state);
+}
+
+fn inspect_project_dir_inner(dir: &Path, ctx: Option<&ScanContext<'_>>, state: &mut WalkState) {
     let proj_root = trim_trailing_dir_sep(&dir.to_string_lossy());
     let claude_dir = dir.join(".claude");
     if let Some((is_dir, _, reparse)) = inspect_entry_kind(&claude_dir) {
@@ -255,8 +286,8 @@ fn inspect_project_dir(dir: &Path, state: &mut WalkState) {
                 let candidate = claude_dir.join(name);
                 if let Some((_, is_file, creparse)) = inspect_entry_kind(&candidate) {
                     if is_file && !creparse {
-                        read_settings_registrations(
-                            &candidate, "claude", "project", &proj_root, state,
+                        read_settings_registrations_inner(
+                            &candidate, "claude", "project", &proj_root, ctx, state,
                         );
                     } else {
                         state
@@ -270,7 +301,14 @@ fn inspect_project_dir(dir: &Path, state: &mut WalkState) {
     let codex_file = dir.join(".codex").join("hooks.json");
     if let Some((_, is_file, reparse)) = inspect_entry_kind(&codex_file) {
         if is_file && !reparse {
-            read_settings_registrations(&codex_file, "codex", "project", &proj_root, state);
+            read_settings_registrations_inner(
+                &codex_file,
+                "codex",
+                "project",
+                &proj_root,
+                ctx,
+                state,
+            );
         } else {
             state
                 .inaccessible
@@ -282,17 +320,14 @@ fn inspect_project_dir(dir: &Path, state: &mut WalkState) {
     if let Some((_, _, reparse)) = inspect_entry_kind(&git_entry)
         && !reparse
     {
-        inspect_git_hooks(dir, state);
+        inspect_git_hooks_inner(dir, ctx, state);
     }
 }
 
 /// Bind the whole handler to the event and matcher, including alternate command fields.
 pub(crate) fn handler_fingerprint(event: &str, matcher: &str, handler: &Value) -> String {
-    sha256_hex(
-        serde_json::json!([event, matcher, handler])
-            .to_string()
-            .as_bytes(),
-    )
+    let bytes = serde_json::to_vec(&(event, matcher, handler)).unwrap_or_default();
+    sha256_hex(&bytes)
 }
 
 pub fn read_settings_registrations(
@@ -302,13 +337,27 @@ pub fn read_settings_registrations(
     project_root: &str,
     state: &mut WalkState,
 ) {
+    read_settings_registrations_inner(settings_path, client, scope, project_root, None, state);
+}
+
+fn read_settings_registrations_inner(
+    settings_path: &Path,
+    client: &str,
+    scope: &str,
+    project_root: &str,
+    ctx: Option<&ScanContext<'_>>,
+    state: &mut WalkState,
+) {
     let key = crate::path_canonical::canonical_path_key(&settings_path.to_string_lossy());
-    let is_global = state.global_keys().contains(&key);
+    let is_global = match ctx {
+        Some(c) => c.global_keys.contains(&key),
+        None => state.global_keys().contains(&key),
+    };
     if is_global && !state.include_global {
         return;
     }
     let scope = if is_global { "global" } else { scope };
-    if !state.seen_settings.insert(key) {
+    if ctx.is_some_and(|c| c.pre_seen_settings.contains(&key)) || !state.seen_settings.insert(key) {
         return;
     }
     state.settings_files_seen += 1;
@@ -441,17 +490,23 @@ fn classify_command(cmd: &str, client: &str) -> (String, String, bool, String, S
     (friendly, target, false, String::new(), String::new())
 }
 
-fn inspect_git_hooks(repo_dir: &Path, state: &mut WalkState) {
+fn inspect_git_hooks_inner(repo_dir: &Path, ctx: Option<&ScanContext<'_>>, state: &mut WalkState) {
     let repo_str = trim_trailing_dir_sep(&repo_dir.to_string_lossy());
-    if !state
-        .seen_git_repos
-        .insert(crate::path_canonical::canonical_path_key(&repo_str))
+    let repo_key = crate::path_canonical::canonical_path_key(&repo_str);
+    if ctx.is_some_and(|c| c.pre_seen_git_repos.contains(&repo_key))
+        || !state.seen_git_repos.insert(repo_key)
     {
         return;
     }
     state.git_repositories_seen += 1;
 
-    let hooks_dir = resolve_hooks_dir_cached(repo_dir, state.global_core_hooks_path().as_deref());
+    let owned_global = if ctx.is_none() {
+        state.global_core_hooks_path()
+    } else {
+        None
+    };
+    let global_ref = ctx.map_or(owned_global.as_deref(), |c| c.global_hooks_path);
+    let hooks_dir = resolve_hooks_dir_cached(repo_dir, global_ref);
     if !hooks_dir.is_dir() || is_reparse_or_symlink(&hooks_dir) {
         return;
     }
@@ -545,4 +600,24 @@ pub(crate) fn resolve_hooks_dir(repo_dir: &Path) -> PathBuf {
         }
     }
     repo_dir.join(".git").join("hooks")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handler_fingerprint_matches_json_array_serialization() {
+        let handler = serde_json::json!({
+            "type": "command",
+            "command": "echo hi",
+            "timeout": 15
+        });
+        let expected = sha256_hex(
+            serde_json::json!(["Stop", "Bash", handler.clone()])
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(handler_fingerprint("Stop", "Bash", &handler), expected);
+    }
 }
