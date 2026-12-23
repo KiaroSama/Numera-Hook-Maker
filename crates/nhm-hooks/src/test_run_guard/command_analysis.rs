@@ -71,17 +71,7 @@ pub(crate) fn is_nhm_binary_program(program: &str) -> bool {
     )
 }
 
-pub(crate) fn dotnet_to_lower_invariant(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        if ch == '\u{0130}' {
-            out.push(ch);
-        } else {
-            out.extend(ch.to_lowercase());
-        }
-    }
-    out
-}
+pub(crate) use nhm_core::tokens::dotnet_to_lower_invariant;
 
 fn subcommand_test_list(program: &str) -> Option<&'static [&'static str]> {
     match program {

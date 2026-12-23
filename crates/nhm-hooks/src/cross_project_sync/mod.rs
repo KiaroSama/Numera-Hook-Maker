@@ -241,13 +241,7 @@ fn extract_string_list(val: Value) -> Vec<String> {
     }
 }
 
-fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {
-    let mut out = HookOutput::new(event_name, HookResultKind::Silent);
-    if let Some(c) = client {
-        out = out.with_client(c);
-    }
-    out
-}
+use crate::common::silent_output as silent_out;
 
 /// Executes `Cross-Project-.ai-Knowledge-Sync` for the given `HookInput`.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {

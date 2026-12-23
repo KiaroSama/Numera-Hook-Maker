@@ -534,13 +534,7 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
     Ok(Some((lines.join("\n"), true)))
 }
 
-fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {
-    let mut out = HookOutput::new(event_name, HookResultKind::Silent);
-    if let Some(c) = client {
-        out = out.with_client(c);
-    }
-    out
-}
+use crate::common::silent_output as silent_out;
 
 /// Executes `Ignore-Rules-Check` for the given `HookInput`.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {

@@ -643,16 +643,7 @@ pub fn is_pos_int(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub fn dotnet_to_lower_invariant(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\u{0130}' | '\u{017F}' => out.push(ch),
-            _ => out.extend(ch.to_lowercase()),
-        }
-    }
-    out
-}
+pub use nhm_core::tokens::dotnet_to_lower_invariant;
 
 pub fn parse_utc_time(val: Option<&Value>) -> Option<Utc> {
     let s = val?.as_str()?;

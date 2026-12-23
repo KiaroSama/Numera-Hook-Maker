@@ -125,16 +125,7 @@ fn test_key_documented(key: &str, content: &str) -> bool {
     false
 }
 
-fn dotnet_to_lower_invariant(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\u{0130}' | '\u{017F}' => out.push(ch),
-            _ => out.extend(ch.to_lowercase()),
-        }
-    }
-    out
-}
+use nhm_core::tokens::dotnet_to_lower_invariant;
 
 /// Core Secrets-Check evaluation shared between hook events and `-GitPrePush`.
 pub fn evaluate_secrets(
@@ -458,13 +449,7 @@ pub fn evaluate_secrets(
     Some((lines.join("\n"), !critical.is_empty(), safety_fp))
 }
 
-fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {
-    let mut out = HookOutput::new(event_name, HookResultKind::Silent);
-    if let Some(c) = client {
-        out = out.with_client(c);
-    }
-    out
-}
+use crate::common::silent_output as silent_out;
 
 /// Executes `Secrets-Check` for the given `HookInput`.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {

@@ -5,15 +5,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::UNIX_EPOCH;
 
 use nhm_core::clock::{Duration, Utc};
 use regex::{Regex, RegexBuilder};
 
 use super::route_state::compile_wildcards;
-
-const DOTNET_UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
-const TICKS_PER_SECOND: i64 = 10_000_000;
 
 static RE_PRIVATE_DIRS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     RegexBuilder::new(
@@ -51,17 +47,7 @@ pub struct EligibleFile {
     pub last_write_ticks: i64,
 }
 
-fn is_reparse_point(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_type().is_symlink() || (meta.file_attributes() & 0x400) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
+use nhm_core::paths::is_reparse_point;
 
 fn lexical_abs(raw: &str) -> PathBuf {
     let p = Path::new(raw);
@@ -233,17 +219,7 @@ fn has_disallowed_control_chars(s: &str) -> bool {
     })
 }
 
-fn file_mtime_ticks(meta: &fs::Metadata) -> i64 {
-    let Ok(modified) = meta.modified() else {
-        return 0;
-    };
-    let Ok(dur) = modified.duration_since(UNIX_EPOCH) else {
-        return 0;
-    };
-    DOTNET_UNIX_EPOCH_TICKS
-        + (dur.as_secs() as i64) * TICKS_PER_SECOND
-        + (dur.subsec_nanos() as i64) / 100
-}
+use crate::common::file_mtime_ticks;
 
 /// Collects eligible Markdown source files under `source_directory` (`Get-EligibleFiles`).
 pub fn get_eligible_files(

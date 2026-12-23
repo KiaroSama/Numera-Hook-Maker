@@ -240,17 +240,7 @@ pub const TRACKED_LOCKFILES: &[&str] = &[
     "packages.lock.json",
 ];
 
-/// Matches `.NET` `String.ToLowerInvariant()` per-char lowering.
-pub fn dotnet_to_lower_invariant(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\u{0130}' | '\u{017F}' => out.push(ch),
-            _ => out.extend(ch.to_lowercase()),
-        }
-    }
-    out
-}
+pub use nhm_core::tokens::dotnet_to_lower_invariant;
 
 /// Port of `ConvertTo-EcosystemKey` (`hooks/Ignore-Rules-Check/_ecosystemignore.ps1:33`).
 pub fn convert_to_ecosystem_key(line: &str) -> String {

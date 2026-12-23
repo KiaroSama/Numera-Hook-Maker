@@ -56,7 +56,7 @@ pub fn split_command_segments(tokens: &[String]) -> Vec<Vec<String>> {
 }
 
 /// Matches `.NET` `String.ToLowerInvariant()` (per-char lowering keeping `'İ'` U+0130 intact and mapping `'Σ'` to `'σ'`).
-fn dotnet_to_lower_invariant(s: &str) -> String {
+pub fn dotnet_to_lower_invariant(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         if ch == '\u{0130}' {

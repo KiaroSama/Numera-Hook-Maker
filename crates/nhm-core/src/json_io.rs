@@ -316,7 +316,9 @@ pub fn get_carryover_text(hook_input: Option<Value>) -> Result<Value, String> {
         let Ok(mtime) = meta.modified() else {
             return String::new();
         };
-        let age = SystemTime::now().duration_since(mtime).unwrap_or_default();
+        let Ok(age) = SystemTime::now().duration_since(mtime) else {
+            return String::new();
+        };
         if age.as_secs() >= CARRYOVER_TTL_SECS {
             return String::new();
         }

@@ -415,3 +415,18 @@ pub(crate) fn run_git_bytes_bounded(
     cmd.arg("-C").arg(cwd).args(args);
     run_cmd_bytes_bounded(cmd, timeout_secs, 8 * 1024 * 1024)
 }
+
+/// Converts a file's modification time into .NET UTC ticks (0 if unavailable).
+pub(crate) fn file_mtime_ticks(meta: &std::fs::Metadata) -> i64 {
+    const DOTNET_UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+    const TICKS_PER_SECOND: i64 = 10_000_000;
+    let Ok(modified) = meta.modified() else {
+        return 0;
+    };
+    let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) else {
+        return 0;
+    };
+    DOTNET_UNIX_EPOCH_TICKS
+        + (dur.as_secs() as i64) * TICKS_PER_SECOND
+        + (dur.subsec_nanos() as i64) / 100
+}

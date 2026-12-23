@@ -11,7 +11,7 @@
 
 ### Changed
 
-- Ponytail lean pass: unified `run_cmd_bytes_bounded` / `run_git_bytes_bounded` inside `nhm-hooks/src/common.rs` and removed duplicated `hookmaker_state_dir` wrappers in `secrets_check.rs` and `ignore_rules_check.rs`. Extracted `mcp_disable` unit tests into `crates/nhm-core/tests/coverage_cases/mcp_disable.rs` to keep source files well below 800 lines.
+- Ponytail lean pass: unified `run_cmd_bytes_bounded` / `run_git_bytes_bounded` and `file_mtime_ticks` inside `nhm-hooks/src/common.rs`, and replaced duplicated `hookmaker_state_dir`, `dotnet_to_lower_invariant`, `silent_out`, and `is_reparse_point` helper definitions with shared re-exports from `nhm-core`, `nhm-protocol`, and `common.rs`. Extracted `mcp_disable` unit tests into `crates/nhm-core/tests/coverage_cases/mcp_disable.rs` to keep source files well below 800 lines.
 
 ## [2.5.0] - 2026-12-23
 

@@ -43,16 +43,7 @@ fn read_query_timeout_seconds() -> u64 {
         .unwrap_or(5)
 }
 
-fn dotnet_to_lower_invariant(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\u{0130}' | '\u{017F}' => out.push(ch),
-            _ => out.extend(ch.to_lowercase()),
-        }
-    }
-    out
-}
+use nhm_core::tokens::dotnet_to_lower_invariant;
 
 /// Computes deduplicated system-drive install advisories (`Get-InstallAdvisories`).
 pub fn get_install_advisories(
@@ -222,13 +213,7 @@ fn save_fingerprints(path: &Path, fingerprints: &[String]) -> Result<(), String>
     Ok(())
 }
 
-fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {
-    let mut out = HookOutput::new(event_name, HookResultKind::Silent);
-    if let Some(c) = client {
-        out = out.with_client(c);
-    }
-    out
-}
+use crate::common::silent_output as silent_out;
 
 /// Executes `Install-Location-Check` for the given `HookInput`.
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {

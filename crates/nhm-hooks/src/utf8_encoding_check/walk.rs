@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use nhm_core::budget::HookDeadline;
 use nhm_core::clock::Utc;
@@ -145,32 +145,9 @@ pub(super) fn load_config() -> (Utf8Config, Instant) {
     )
 }
 
-fn is_reparse_point(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_type().is_symlink() || (meta.file_attributes() & 0x400) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
+use nhm_protocol::scope::is_reparse_or_symlink as is_reparse_point;
 
-fn file_mtime_ticks(meta: &fs::Metadata) -> i64 {
-    let Ok(modified) = meta.modified() else {
-        return 0;
-    };
-    let Ok(dur) = modified.duration_since(UNIX_EPOCH) else {
-        return 0;
-    };
-    DOTNET_UNIX_EPOCH_TICKS
-        + (dur.as_secs() as i64) * TICKS_PER_SECOND
-        + (dur.subsec_nanos() as i64) / 100
-}
+use crate::common::file_mtime_ticks;
 
 pub(super) fn invoke_utf8_walk(
     root: &str,
@@ -316,16 +293,7 @@ pub(super) fn run_git(cwd: &Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
     crate::common::run_git_bytes_bounded(cwd, args, 15)
 }
 
-pub(super) fn dotnet_to_lower_invariant(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\u{0130}' | '\u{017F}' => out.push(ch),
-            _ => out.extend(ch.to_lowercase()),
-        }
-    }
-    out
-}
+pub(super) use nhm_core::tokens::dotnet_to_lower_invariant;
 
 pub(super) fn save_state(state_path: &Path, baseline: Option<&BaselineDoc>, fingerprint: &str) {
     let doc = json!({

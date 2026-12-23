@@ -29,9 +29,7 @@ struct Offender {
     lines: usize,
 }
 
-fn is_reparse_point(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-}
+use nhm_protocol::scope::is_reparse_or_symlink as is_reparse_point;
 
 fn parse_env_usize(
     cfg: &HashMap<String, String>,

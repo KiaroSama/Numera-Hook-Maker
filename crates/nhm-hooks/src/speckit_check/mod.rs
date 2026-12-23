@@ -94,13 +94,7 @@ fn build_block_output(
     out
 }
 
-fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {
-    let mut out = HookOutput::new(event_name, HookResultKind::Silent);
-    if let Some(c) = client {
-        out = out.with_client(c);
-    }
-    out
-}
+use crate::common::silent_output as silent_out;
 
 fn run_stop(
     input: &HookInput,

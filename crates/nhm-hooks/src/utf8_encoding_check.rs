@@ -32,13 +32,7 @@ use walk::{
     save_state,
 };
 
-fn silent_out(event_name: &str, client: Option<ClientId>) -> HookOutput {
-    let mut out = HookOutput::new(event_name, HookResultKind::Silent);
-    if let Some(c) = client {
-        out = out.with_client(c);
-    }
-    out
-}
+use crate::common::silent_output as silent_out;
 
 fn format_message_with_warnings(lines: &[String], warnings: &[String]) -> String {
     let mut all: Vec<String> = lines.to_vec();
