@@ -125,7 +125,11 @@ fn relocate_rebases_legacy_hook_maker_paths_before_reinstall_and_refuses_sync_on
         &cfg_path,
         false,
     );
-    assert_eq!(real_out.installed, 1);
+    assert_eq!(
+        real_out.installed, 1,
+        "relocation failures: {:?}",
+        real_out.failures
+    );
     assert_eq!(real_out.install_failed, 0);
     assert!(
         new_proj

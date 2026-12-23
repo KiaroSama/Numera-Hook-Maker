@@ -503,8 +503,11 @@ pub fn get_structural_refresh_finding(
         .build()
         .ok()?;
 
-    let mut root_norm = cwd.replace('/', "\\").trim_end_matches('\\').to_owned();
-    root_norm.push('\\');
+    let sep = std::path::MAIN_SEPARATOR;
+    let mut root_norm = nhm_core::paths::normalize_path(&cwd)
+        .trim_end_matches(['/', '\\'])
+        .to_owned();
+    root_norm.push(sep);
     let root_lower = root_norm.to_ascii_lowercase();
 
     let mut prompts: Vec<String> = Vec::new();
