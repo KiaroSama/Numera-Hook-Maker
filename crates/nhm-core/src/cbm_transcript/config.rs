@@ -124,10 +124,12 @@ fn is_cbm_disabled_in_project(project_root: &str, claude_override: Option<&str>)
     if let Ok(env_files) = std::env::var("CLAUDE_SETTINGS_FILES")
         && !env_files.trim().is_empty()
     {
-        for part in std::env::split_paths(&env_files)
-            .filter(|p| !p.as_os_str().is_empty() && !p.to_string_lossy().trim().is_empty())
+        for part in env_files
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
-            settings_files.push(part);
+            settings_files.push(PathBuf::from(part));
         }
     } else {
         if let Some(h) = &home {
