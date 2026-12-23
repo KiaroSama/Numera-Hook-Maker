@@ -211,6 +211,47 @@ fn test_negation_live(
     !ignored_negation_paths.contains(path)
 }
 
+fn pattern_satisfied(pattern: &str, existing_lines: &[String]) -> bool {
+    if existing_lines.iter().any(|l| l == pattern) {
+        return true;
+    }
+    if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 2 {
+        let star = format!("{pattern}*");
+        let dstar = format!("{pattern}**");
+        let neg_bare = format!("!{pattern}");
+        let neg_star = format!("!{star}");
+        let neg_dstar = format!("!{dstar}");
+        if let Some(ign_idx) = existing_lines
+            .iter()
+            .rposition(|l| l == &star || l == &dstar)
+        {
+            let last_wholesale_neg = existing_lines
+                .iter()
+                .rposition(|l| l == &neg_bare || l == &neg_star || l == &neg_dstar);
+            return last_wholesale_neg.is_none_or(|neg_idx| neg_idx < ign_idx);
+        }
+    }
+    false
+}
+
+fn is_protected_match(
+    matched_pattern: &str,
+    file: &str,
+    protected_patterns: &HashSet<String>,
+) -> bool {
+    if protected_patterns.contains(matched_pattern) {
+        return true;
+    }
+    let file_norm = file.trim_start_matches('/');
+    protected_patterns.iter().any(|p| {
+        p.starts_with('/') && p.ends_with('/') && p.len() > 2 && {
+            let prefix = &p[1..];
+            file_norm.starts_with(prefix)
+                && (matched_pattern.starts_with(p.as_str()) || matched_pattern.starts_with(prefix))
+        }
+    })
+}
+
 fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool)>, String> {
     let cwd_path = Path::new(cwd);
     let config = read_hook_env();
@@ -308,7 +349,7 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
                     &ignored_negation_paths,
                 )
             } else {
-                !existing_lines.iter().any(|l| l == *p)
+                !pattern_satisfied(p, &existing_lines)
             }
         })
         .cloned()
@@ -393,7 +434,9 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
             let Some((_, matched_pattern)) = source.rsplit_once(':') else {
                 return Err("Ignore path classification is malformed.".to_owned());
             };
-            if matched_pattern.starts_with('!') || !protected_patterns.contains(matched_pattern) {
+            if matched_pattern.starts_with('!')
+                || !is_protected_match(matched_pattern, file, &protected_patterns)
+            {
                 continue;
             }
             if tracked_set.contains(file) {
@@ -465,7 +508,7 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
     if !git_pre_push && rule_file_mode == "advisory" {
         let rule_advice: Vec<String> = harvested_only
             .iter()
-            .filter(|h| !existing_lines.iter().any(|l| l == *h))
+            .filter(|h| !pattern_satisfied(h, &existing_lines))
             .cloned()
             .collect();
         if !rule_advice.is_empty() {

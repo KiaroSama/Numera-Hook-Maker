@@ -94,7 +94,7 @@ openssl pkey -pubin -in publisher-key.pem -outform DER | openssl dgst -sha256
 ‏⁧هش نمایش‌داده‌شده را با مقدار معتبر مقایسه کنید. اگر متفاوت بود یا فرمان خطا داد، ادامه ندهید. سپس امضای بسته را با نام واقعی فایل خود بررسی کنید.⁩
 
 ```sh
-openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.1-linux-x64.zip.sig numera-hook-maker-2.5.1-linux-x64.zip
+openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.2-linux-x64.zip.sig numera-hook-maker-2.5.2-linux-x64.zip
 ```
 
 ‏⁧اگر هر چهار ZIP همراه با `SHA256SUMS` و `SHA256SUMS.sig` در دسترس است، با همان کلید معتبر، امضای فهرست و سپس هش همهٔ بسته‌ها را بررسی کنید.⁩

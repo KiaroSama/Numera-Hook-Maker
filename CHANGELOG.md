@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.2] - 2026-12-23
+
+### Fixed
+
+- `Ignore-Rules-Check` / `pre-push: Ignore`: treat wildcard directory ignore rules such as `/.agents/*` or `/.agents/**` (unless cancelled by a later wholesale negation of `/dir/`, `/dir/*`, or `/dir/**`) as already satisfying `/dir/` in `.gitignore` and harvested rule advice, instead of appending a bare `/.agents/` line that dirties clean trees and overrides `!/.agents/...` negations.
+- `Ignore-Rules-Check` / `pre-push: Ignore`: stop emitting false-positive `TRACKED, preserve/untrack` warnings for tracked files explicitly un-ignored by `!` negations (such as `.agents/plugins/marketplace.json`), while still flagging tracked private files inside `.agents/` matched by wildcard ignores without a matching negation.
+
 ## [2.5.1] - 2026-12-23
 
 ### Fixed

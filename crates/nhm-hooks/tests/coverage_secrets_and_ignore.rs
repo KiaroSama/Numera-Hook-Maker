@@ -458,5 +458,198 @@ fn ignore_rules_check_adds_base_patterns_flags_tracked_and_respects_modes() {
     );
 }
 
+#[test]
+fn ignore_rules_check_respects_wildcard_and_negation_under_agents() {
+    const CHILD: &str = "NHM_COV_IGNORE_AGENTS_ROOT";
+    if let Some(root) = child_root::resolve(CHILD) {
+        let root_path = Path::new(&root);
+        write_hook_env(
+            root_path,
+            "Ignore-Rules-Check",
+            "RULE_FILE_PATTERNS=advisory\nECOSYSTEM_PATTERNS=report\n",
+        );
+
+        let base_without_agents = [
+            "/.ai/",
+            "/.specify/",
+            "/specs/",
+            "/secrets.md",
+            "/explain-AI.md",
+            "/reference.md",
+            "/CLAUDE.md",
+            "/AGENTS.md",
+            "/.claude/",
+            "/.kiro/",
+            "/.codex/",
+            "/.cursor/",
+            "/.cline/",
+            "/graphify-out/",
+            "/.codebase-memory/",
+            "/plans/",
+            ".ignoreme",
+            "**/.ignoreme",
+            "/.env",
+            "/.env.*",
+            "!/.env.example",
+            "!/.env.sample",
+            "!/.env.template",
+            "!/.env.dist",
+        ]
+        .join("\n");
+
+        // 1) Wildcard + negation keeps .gitignore byte-identical and allows tracked marketplace manifest.
+        let repo = root_path.join("repo-negation");
+        fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let gi_content = format!(
+            "{base_without_agents}\n/.agents/*\n!/.agents/plugins/\n/.agents/plugins/*\n!/.agents/plugins/marketplace.json\n"
+        );
+        fs::write(repo.join(".gitignore"), gi_content.as_bytes()).unwrap();
+        let manifest = repo.join(".agents/plugins/marketplace.json");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        fs::write(&manifest, "{\"name\":\"demo\"}\n").unwrap();
+        git_ok(
+            &repo,
+            &["add", ".gitignore", ".agents/plugins/marketplace.json"],
+        );
+        git_ok(&repo, &["commit", "-m", "track marketplace manifest"]);
+
+        let before_bytes = fs::read(repo.join(".gitignore")).unwrap();
+        for (ev, sid) in [("GitPrePush", "ag-push-1"), ("Stop", "ag-stop-1")] {
+            let inp = HookInput {
+                hook_event_name: Some(ev.to_owned()),
+                cwd: Some(repo.to_str().unwrap().to_owned()),
+                session_id: Some(sid.to_owned()),
+                ..HookInput::default()
+            };
+            let out = ignore_rules_check::execute(&inp, Some(ClientId::Claude));
+            assert_eq!(out.kind, HookResultKind::Silent, "{ev}: {}", out.message);
+            assert_eq!(fs::read(repo.join(".gitignore")).unwrap(), before_bytes);
+        }
+
+        // 2) Tracked private files under .agents/ without negation still warn; manifest stays allowed.
+        fs::write(repo.join(".agents/private-note.txt"), "private\n").unwrap();
+        fs::write(repo.join(".agents/plugins/private.json"), "{}\n").unwrap();
+        git_ok(
+            &repo,
+            &[
+                "add",
+                "-f",
+                ".agents/private-note.txt",
+                ".agents/plugins/private.json",
+            ],
+        );
+        git_ok(&repo, &["commit", "-m", "track private files"]);
+        for (ev, sid, expected) in [
+            ("GitPrePush", "ag-push-2", HookResultKind::Context),
+            ("Stop", "ag-stop-2", HookResultKind::Block),
+        ] {
+            let inp = HookInput {
+                hook_event_name: Some(ev.to_owned()),
+                cwd: Some(repo.to_str().unwrap().to_owned()),
+                session_id: Some(sid.to_owned()),
+                ..HookInput::default()
+            };
+            let out = ignore_rules_check::execute(&inp, Some(ClientId::Claude));
+            assert_eq!(out.kind, expected, "{ev}: {}", out.message);
+            assert!(
+                out.message.contains("TRACKED, preserve/untrack:"),
+                "{}",
+                out.message
+            );
+            assert!(
+                out.message.contains(".agents/private-note.txt"),
+                "{}",
+                out.message
+            );
+            assert!(
+                out.message.contains(".agents/plugins/private.json"),
+                "{}",
+                out.message
+            );
+            assert!(
+                !out.message.contains(".agents/plugins/marketplace.json"),
+                "{}",
+                out.message
+            );
+            assert_eq!(fs::read(repo.join(".gitignore")).unwrap(), before_bytes);
+        }
+
+        // 3) Missing any .agents rule still appends /.agents/.
+        let repo_missing = root_path.join("repo-missing");
+        fs::create_dir_all(&repo_missing).unwrap();
+        init_repo(&repo_missing);
+        fs::write(
+            repo_missing.join(".gitignore"),
+            format!("{base_without_agents}\n"),
+        )
+        .unwrap();
+        let miss_out = ignore_rules_check::execute(
+            &HookInput {
+                hook_event_name: Some("GitPrePush".to_owned()),
+                cwd: Some(repo_missing.to_str().unwrap().to_owned()),
+                session_id: Some("ag-miss".to_owned()),
+                ..HookInput::default()
+            },
+            Some(ClientId::Claude),
+        );
+        assert_eq!(miss_out.kind, HookResultKind::Context);
+        assert!(
+            miss_out
+                .message
+                .contains("Added 1 .gitignore patterns: /.agents/"),
+            "{}",
+            miss_out.message
+        );
+        assert!(
+            fs::read_to_string(repo_missing.join(".gitignore"))
+                .unwrap()
+                .lines()
+                .any(|l| l.trim() == "/.agents/")
+        );
+
+        // 4) Wholesale negation !/.agents/* after /.agents/* cancels coverage and re-adds /.agents/.
+        let repo_cancel = root_path.join("repo-cancel");
+        fs::create_dir_all(&repo_cancel).unwrap();
+        init_repo(&repo_cancel);
+        fs::write(
+            repo_cancel.join(".gitignore"),
+            format!("{base_without_agents}\n/.agents/*\n!/.agents/*\n"),
+        )
+        .unwrap();
+        let cancel_out = ignore_rules_check::execute(
+            &HookInput {
+                hook_event_name: Some("GitPrePush".to_owned()),
+                cwd: Some(repo_cancel.to_str().unwrap().to_owned()),
+                session_id: Some("ag-cancel".to_owned()),
+                ..HookInput::default()
+            },
+            Some(ClientId::Claude),
+        );
+        assert_eq!(cancel_out.kind, HookResultKind::Context);
+        assert!(
+            cancel_out
+                .message
+                .contains("Added 1 .gitignore patterns: /.agents/"),
+            "{}",
+            cancel_out.message
+        );
+        assert!(
+            fs::read_to_string(repo_cancel.join(".gitignore"))
+                .unwrap()
+                .lines()
+                .any(|l| l.trim() == "/.agents/")
+        );
+        return;
+    }
+
+    let root = tempdir().unwrap();
+    run_isolated(
+        "ignore_rules_check_respects_wildcard_and_negation_under_agents",
+        CHILD,
+        root.path(),
+    );
+}
+
 #[path = "../../nhm-core/tests/support/child_root.rs"]
 mod child_root;
