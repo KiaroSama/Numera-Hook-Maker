@@ -92,7 +92,7 @@ pub fn get_project_disabled_mcp_servers_with_paths(
         }
     };
 
-    let canonical_root = canonical_project_key(project_root);
+    let root_keys = canonical_project_keys(project_root);
 
     // Layer 1: Claude ~/.claude.json projects (forward-slash AND legacy backslash keys, no early break).
     let claude_json = resolve_home_policy_path(
@@ -100,13 +100,13 @@ pub fn get_project_disabled_mcp_servers_with_paths(
         "CLAUDE_USER_JSON_PATH",
         &[".claude.json"],
     );
-    if !canonical_root.is_empty()
+    if !root_keys.is_empty()
         && let Some(claude_path) = claude_json
         && let Some(Value::Object(doc)) = read_mcp_disable_json_file(&claude_path)
         && let Some(Value::Object(projects)) = doc.get("projects")
     {
         for (key, proj_val) in projects {
-            if !is_path_rooted_str(key) || !project_key_matches(key, &canonical_root) {
+            if !is_path_rooted_str(key) || !project_key_matches(key, &root_keys) {
                 continue;
             }
             let Some(proj) = proj_val.as_object() else {
@@ -170,7 +170,7 @@ pub fn get_project_disabled_mcp_servers_with_paths(
     }
 
     // Layer 3: Shared Antigravity & OpenCode ~/.gemini/config/project-policies.json.
-    if !canonical_root.is_empty()
+    if !root_keys.is_empty()
         && let Some(p) = resolve_home_policy_path(
             paths.gemini_policies_json,
             "GEMINI_PROJECT_POLICIES_PATH",
@@ -178,11 +178,11 @@ pub fn get_project_disabled_mcp_servers_with_paths(
         )
         && let Some(Value::Object(doc)) = read_mcp_disable_json_file(&p)
     {
-        collect_gemini_project_policies(&doc, &canonical_root, &mut add_name);
+        collect_gemini_project_policies(&doc, &root_keys, &mut add_name);
     }
 
     // Layer 4: Codex ~/.codex/config.toml ([projects.<path>]).
-    if !canonical_root.is_empty()
+    if !root_keys.is_empty()
         && let Some(p) = resolve_home_policy_path(
             paths.codex_config_toml,
             "CODEX_CONFIG_TOML_PATH",
@@ -190,7 +190,7 @@ pub fn get_project_disabled_mcp_servers_with_paths(
         )
         && let Some(text) = read_bounded_utf8_file(&p)
     {
-        parse_codex_project_disabled_mcp(&text, &canonical_root)
+        parse_codex_project_disabled_mcp(&text, &root_keys)
             .iter()
             .for_each(|n| add_name(n));
     }
@@ -371,8 +371,49 @@ fn canonical_project_key(path: &str) -> String {
     }
 }
 
-fn project_key_matches(candidate: &str, canonical_root: &str) -> bool {
-    !canonical_root.is_empty() && canonical_project_key(candidate) == canonical_root
+fn canonical_project_keys(path: &str) -> Vec<String> {
+    let raw = canonical_project_key(path);
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let mut keys = vec![raw.clone()];
+    let trimmed = path.trim();
+    let stripped = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+        .unwrap_or(trimmed);
+    if cfg!(windows) || !is_windows_drive_path(stripped) {
+        let resolved = canonical_project_key(&crate::paths::resolve_real_directory_path(stripped));
+        if !resolved.is_empty() && resolved != raw {
+            keys.push(resolved);
+        }
+    }
+    keys
+}
+
+fn project_key_matches(candidate: &str, root_keys: &[String]) -> bool {
+    if root_keys.is_empty() {
+        return false;
+    }
+    canonical_project_keys(candidate)
+        .iter()
+        .any(|ck| root_keys.iter().any(|rk| rk == ck))
+}
+
+fn policy_prefix_match_len(policy_keys: &[String], root_keys: &[String]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for rk in root_keys {
+        for mk in policy_keys {
+            if rk == mk
+                || rk
+                    .strip_prefix(mk.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                best = Some(best.map_or(mk.len(), |b| b.max(mk.len())));
+            }
+        }
+    }
+    best
 }
 
 fn plugin_connectors_for_key(pk: &str) -> Option<&'static [&'static str]> {
@@ -390,33 +431,40 @@ fn plugin_connectors_for_key(pk: &str) -> Option<&'static [&'static str]> {
 
 fn collect_gemini_project_policies(
     doc: &serde_json::Map<String, Value>,
-    canonical_root: &str,
+    root_keys: &[String],
     add_name: &mut impl FnMut(&str),
 ) {
-    let mut apply = |entry: &serde_json::Map<String, Value>| {
-        if let Some(Value::Array(list)) = entry.get("disabledMcpServers") {
-            list.iter()
-                .filter_map(value_as_scalar_string)
-                .for_each(|s| add_name(&s));
-        }
-        if let Some(Value::Array(plugins)) = entry.get("disabledPlugins") {
-            for pk in plugins.iter().filter_map(Value::as_str) {
-                if let Some(conns) = plugin_connectors_for_key(pk) {
-                    conns.iter().for_each(|c| add_name(c));
-                }
+    let mut apply_best = |candidates: Vec<(usize, &serde_json::Map<String, Value>)>| {
+        let Some(best) = candidates.iter().map(|(l, _)| *l).max() else {
+            return;
+        };
+        for (_, entry) in candidates.into_iter().filter(|(l, _)| *l == best) {
+            if let Some(Value::Array(list)) = entry.get("disabledMcpServers") {
+                list.iter()
+                    .filter_map(value_as_scalar_string)
+                    .for_each(|s| add_name(&s));
+            }
+            if let Some(Value::Array(plugins)) = entry.get("disabledPlugins") {
+                plugins
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(plugin_connectors_for_key)
+                    .flatten()
+                    .for_each(|c| add_name(c));
             }
         }
     };
+    let mut matched = Vec::new();
     match doc.get("projects") {
         Some(Value::Array(entries)) => {
             for obj in entries.iter().filter_map(Value::as_object) {
-                let hit = ["matchKey", "path"].iter().any(|f| {
-                    obj.get(*f)
-                        .and_then(Value::as_str)
-                        .is_some_and(|v| project_key_matches(v, canonical_root))
-                });
-                if hit {
-                    apply(obj);
+                let pkeys: Vec<String> = ["matchKey", "path"]
+                    .iter()
+                    .filter_map(|f| obj.get(*f).and_then(Value::as_str))
+                    .flat_map(canonical_project_keys)
+                    .collect();
+                if let Some(len) = policy_prefix_match_len(&pkeys, root_keys) {
+                    matched.push((len, obj));
                 }
             }
         }
@@ -425,13 +473,14 @@ fn collect_gemini_project_policies(
                 .iter()
                 .filter_map(|(k, v)| v.as_object().map(|o| (k, o)))
             {
-                if project_key_matches(k, canonical_root) {
-                    apply(obj);
+                if let Some(len) = policy_prefix_match_len(&canonical_project_keys(k), root_keys) {
+                    matched.push((len, obj));
                 }
             }
         }
-        _ => {}
+        _ => return,
     }
+    apply_best(matched);
 }
 
 fn read_bounded_utf8_file(path: &str) -> Option<String> {
@@ -612,7 +661,7 @@ fn push_csv_scalars(chunk: &str, out: &mut Vec<String>) {
     }
 }
 
-fn parse_codex_project_disabled_mcp(text: &str, canonical_root: &str) -> Vec<String> {
+fn parse_codex_project_disabled_mcp(text: &str, root_keys: &[String]) -> Vec<String> {
     let (mut disabled, mut active_proj, mut in_array) = (Vec::new(), false, false);
     let mut active_server: Option<String> = None;
     for raw_line in text.lines() {
@@ -635,7 +684,7 @@ fn parse_codex_project_disabled_mcp(text: &str, canonical_root: &str) -> Vec<Str
             let segs = parse_toml_table_segments(inner.trim());
             if segs.len() >= 2
                 && segs[0].eq_ignore_ascii_case("projects")
-                && project_key_matches(&segs[1], canonical_root)
+                && project_key_matches(&segs[1], root_keys)
             {
                 active_proj = segs.len() == 2
                     || (segs.len() == 4 && segs[2].eq_ignore_ascii_case("mcp_servers"));

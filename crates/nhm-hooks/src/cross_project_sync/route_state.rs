@@ -6,7 +6,7 @@ use std::path::Path;
 
 use nhm_core::hash::sha256_hex;
 use nhm_core::json_io::{FileLockGuard, acquire_file_lock};
-use nhm_core::paths::{is_path_inside, normalize_path};
+use nhm_core::paths::{is_path_inside_or_resolved, normalize_path};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -630,7 +630,7 @@ pub fn get_matching_routes(
             let dest_roots = get_endpoint_roots(dest);
             let Some(matched_dest) = dest_roots
                 .into_iter()
-                .find(|c| is_path_inside(&working_path, c))
+                .find(|c| is_path_inside_or_resolved(&working_path, c))
             else {
                 continue;
             };

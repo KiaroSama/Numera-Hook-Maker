@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nhm_core::paths::normalize_path;
+use nhm_core::paths::canonical_directory_candidates;
 use regex::Regex;
 
 use super::claude_discovery::get_claude_discovery;
@@ -82,8 +82,9 @@ fn read_codex_config(path: &Path, partial: &mut Vec<String>) -> CodexCfg {
             && !skill_path.is_empty()
             && let Some(parent) = Path::new(&skill_path).parent()
         {
-            ans.disabled_skills
-                .insert(normalize_path(&parent.to_string_lossy()).to_ascii_lowercase());
+            for cand in canonical_directory_candidates(&parent.to_string_lossy()) {
+                ans.disabled_skills.insert(cand.to_ascii_lowercase());
+            }
         }
     }
     ans
@@ -185,8 +186,13 @@ fn get_codex_discovery(cfg: &SkillDiscoveryConfig, result: &mut SkillIndex) {
                 let Some(folder) = entry.path().parent() else {
                     continue;
                 };
-                let norm = normalize_path(&folder.to_string_lossy()).to_ascii_lowercase();
-                let on = !codex_cfg.disabled_skills.contains(&norm);
+                let on = !canonical_directory_candidates(&folder.to_string_lossy())
+                    .iter()
+                    .any(|cand| {
+                        codex_cfg
+                            .disabled_skills
+                            .contains(&cand.to_ascii_lowercase())
+                    });
                 add_discovered_skill(
                     result,
                     new_discovered_skill("", folder, source, "", on, "codex", false),

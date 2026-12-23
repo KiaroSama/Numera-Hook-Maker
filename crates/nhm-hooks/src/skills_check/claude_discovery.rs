@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use nhm_core::paths::normalize_path;
+use nhm_core::paths::same_directory_path;
 use regex::Regex;
 use serde_json::Value;
 
@@ -303,7 +303,6 @@ pub(super) fn get_claude_discovery(cfg: &SkillDiscoveryConfig, cwd: &str, result
             }
         }
     }
-    let cwd_full = normalize_path(cwd);
     struct PendingPlugin {
         key: String,
         surface: ClaudePluginSurface,
@@ -329,7 +328,7 @@ pub(super) fn get_claude_discovery(cfg: &SkillDiscoveryConfig, cwd: &str, result
         for rec in recs {
             let scope = rec.get("scope").and_then(Value::as_str).unwrap_or("");
             let proj = rec.get("projectPath").and_then(Value::as_str).unwrap_or("");
-            if scope != "user" && (proj.trim().is_empty() || normalize_path(proj) != cwd_full) {
+            if scope != "user" && (proj.trim().is_empty() || !same_directory_path(proj, cwd)) {
                 continue;
             }
             let ticks = convert_to_discovery_ticks(rec.get("lastUpdated"));

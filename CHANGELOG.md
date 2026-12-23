@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.3] - 2026-12-23
+
+### Fixed
+
+- Global symlink/junction resolution across `nhm-core` and `nhm-hooks`: added `canonical_directory_candidates`, `same_directory_path`, and `is_path_inside_or_resolved` in `nhm_core::paths` and propagated raw + resolved matching across `mcp_disable.rs` (`~/.claude.json`, `project-policies.json` with longest-match prefix boundary, and `~/.codex/config.toml`), `cbm_transcript/config.rs`, `skills_check/{claude_discovery,codex_discovery}.rs`, `cross_project_sync/route_state.rs`, and `git_sync_check/mod.rs`.
+- Companion shared Antigravity (`project-policy-enforcer.mjs`) and OpenCode (`index.js`) policy enforcer hooks resolve directory symlinks/junctions safely via `realpathSync` (never throwing on missing/virtual paths) while preserving local project overrides.
+
 ## [2.5.2] - 2026-12-23
 
 ### Fixed

@@ -431,5 +431,41 @@ fn w6_manual_workflow_security_block_map_cycles_and_limits() {
     assert!(!get_manual_workflow_state(&dir.path().join("many").to_string_lossy()).complete);
 }
 
+#[test]
+fn paths_same_directory_and_inside_resolve_symlinks_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_root = dir.path().join("real");
+    let real_sub = real_root.join("sub");
+    let link_root = dir.path().join("link");
+    fs::create_dir_all(&real_sub).unwrap();
+    let linked = try_symlink_dir(&real_root, &link_root);
+    if linked {
+        assert!(nhm_core::paths::same_directory_path(
+            &link_root.to_string_lossy(),
+            &real_root.to_string_lossy()
+        ));
+        assert!(nhm_core::paths::is_path_inside_or_resolved(
+            &link_root.join("sub").to_string_lossy(),
+            &real_root.to_string_lossy()
+        ));
+        assert!(!nhm_core::paths::is_path_inside_or_resolved(
+            &dir.path().join("other").to_string_lossy(),
+            &real_root.to_string_lossy()
+        ));
+    }
+    let missing = dir.path().join("missing-dir");
+    assert!(!nhm_core::paths::same_directory_path(
+        &missing.to_string_lossy(),
+        &real_root.to_string_lossy()
+    ));
+    assert!(!nhm_core::paths::is_path_inside_or_resolved(
+        &missing.to_string_lossy(),
+        &real_root.to_string_lossy()
+    ));
+    if linked {
+        let _ = fs::remove_dir(&link_root);
+    }
+}
+
 #[path = "support/child_root.rs"]
 mod child_root;

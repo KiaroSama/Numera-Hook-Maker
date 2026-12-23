@@ -6,7 +6,6 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::json_io::strip_utf8_bom;
-use crate::paths::normalize_path;
 
 use super::toml::{CBM_ALLOWED_ENV_KEYS, convert_from_cbm_toml_server};
 
@@ -68,13 +67,7 @@ fn read_small_json(path: &Path) -> Option<Value> {
 }
 
 fn same_normalized_root(a: &str, b: &str) -> bool {
-    let na = normalize_path(a);
-    let nb = normalize_path(b);
-    if cfg!(windows) {
-        na.eq_ignore_ascii_case(&nb)
-    } else {
-        na == nb
-    }
+    crate::paths::same_directory_path(a, b)
 }
 
 fn is_cbm_disabled_in_project(project_root: &str, claude_override: Option<&str>) -> bool {

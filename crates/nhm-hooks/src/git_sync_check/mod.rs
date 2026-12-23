@@ -11,7 +11,7 @@ use std::time::{Duration as StdDuration, Instant};
 use nhm_core::clock::Utc;
 use nhm_core::hash::short_hash;
 use nhm_core::json_io::{acquire_file_lock, read_json_file};
-use nhm_core::paths::normalize_path;
+use nhm_core::paths::{normalize_path, same_directory_path};
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
 use serde_json::{Value, json};
 
@@ -270,11 +270,10 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             &mut fingerprint_extra,
         );
         if let Some(wts) = base_val.get("worktrees").and_then(Value::as_array) {
-            let norm_cwd = normalize_path(cwd);
             let mut session_start_head = String::new();
             for w in wts {
                 let wp = w.get("path").and_then(Value::as_str).unwrap_or("");
-                if !wp.is_empty() && normalize_path(wp).eq_ignore_ascii_case(&norm_cwd) {
+                if !wp.is_empty() && same_directory_path(wp, cwd) {
                     session_start_head = w
                         .get("head")
                         .and_then(Value::as_str)
@@ -474,16 +473,15 @@ fn inspect_stop_deltas(
 
     let timer = Instant::now();
     let mut scan_incomplete = false;
-    let norm_cwd = normalize_path(cwd).to_lowercase();
     let mut inspected_wt = 0usize;
     for wt in get_worktree_list(cwd) {
         if wt.path.is_empty() {
             continue;
         }
-        let norm_p = normalize_path(&wt.path).to_lowercase();
-        if norm_p == norm_cwd {
+        if same_directory_path(&wt.path, cwd) {
             continue;
         }
+        let norm_p = normalize_path(&wt.path).to_lowercase();
         if wt.locked {
             let suf = if wt.lock_reason.is_empty() {
                 String::new()

@@ -271,6 +271,65 @@ pub fn is_path_inside(candidate: &str, parent: &str) -> bool {
     }
 }
 
+/// Returns the normalized raw path plus its symlink/junction-resolved path when distinct.
+pub fn canonical_directory_candidates(path: &str) -> Vec<String> {
+    let norm = normalize_path(path);
+    if norm.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![norm.clone()];
+    let is_win_drive = {
+        let b = norm.as_bytes();
+        b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'/' || b[2] == b'\\')
+    };
+    if cfg!(windows) || !is_win_drive {
+        let resolved = resolve_real_directory_path(path);
+        if !resolved.is_empty() {
+            let same = if cfg!(windows) || is_win_drive {
+                resolved.eq_ignore_ascii_case(&norm)
+            } else {
+                resolved == norm
+            };
+            if !same {
+                out.push(resolved);
+            }
+        }
+    }
+    out
+}
+
+/// Returns `true` when `a` and `b` refer to the same directory directly or through symlinks/junctions.
+pub fn same_directory_path(a: &str, b: &str) -> bool {
+    let ca = canonical_directory_candidates(a);
+    let cb = canonical_directory_candidates(b);
+    ca.iter().any(|pa| {
+        let is_win = {
+            let bytes = pa.as_bytes();
+            bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes[2] == b'/' || bytes[2] == b'\\')
+        };
+        cb.iter().any(|pb| {
+            if cfg!(windows) || is_win {
+                pa.eq_ignore_ascii_case(pb)
+            } else {
+                pa == pb
+            }
+        })
+    })
+}
+
+/// Returns `true` when `candidate` equals or sits inside `parent`, comparing both raw and symlink-resolved forms.
+pub fn is_path_inside_or_resolved(candidate: &str, parent: &str) -> bool {
+    let cc = canonical_directory_candidates(candidate);
+    let cp = canonical_directory_candidates(parent);
+    cc.iter().any(|c| cp.iter().any(|p| is_path_inside(c, p)))
+}
+
 /// Port of `Test-PathInside` (`hooks/_hooklib.ps1:34`).
 pub fn test_path_inside(candidate: String, parent: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::Value::Bool(is_path_inside(&candidate, &parent)))
