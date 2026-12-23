@@ -268,13 +268,19 @@ fn parallel_fleet_update_and_upstream_bridges_execute_hooks_end_to_end() {
     assert_eq!(summary["updated"], 1);
     assert_eq!(summary["current"], 1);
     assert_eq!(summary["failed"], 0);
-    assert_eq!(summary["bridgesSynced"], 2);
+    // C-08: bridges on both projects were already byte-for-byte current.
+    assert_eq!(summary["bridgesSynced"], 0);
     assert!(snapshot(&env.root) != before);
     assert_preserved();
     let current = run_fleet_update(&env.tool_root, None);
     assert_eq!(current.updated, 0);
     assert_eq!(current.failed, 0);
+    assert_eq!(current.bridges_synced, 0);
     assert_preserved();
+    fs::remove_file(p1.join(".agents").join("hooks.json")).unwrap();
+    let restored = run_fleet_update(&env.tool_root, None);
+    assert_eq!(restored.failed, 0);
+    assert_eq!(restored.bridges_synced, 1);
 
     // End-to-end Antigravity upstream bridge test against p1!
     let agy_payload = json!({
