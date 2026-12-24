@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use nhm_core::paths::test_is_marker_pruned_directory;
-use nhm_protocol::scope::{is_reparse_metadata, is_reparse_or_symlink};
+#[cfg(windows)]
+use nhm_protocol::scope::is_reparse_metadata;
+use nhm_protocol::scope::is_reparse_or_symlink;
 
 fn entry_dir_and_link(entry: &fs::DirEntry) -> Option<(bool, bool)> {
     #[cfg(windows)]

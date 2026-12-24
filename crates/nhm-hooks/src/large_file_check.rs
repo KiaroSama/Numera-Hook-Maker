@@ -11,7 +11,9 @@ use nhm_core::hash::short_hash;
 use nhm_core::json_io::{read_json_file, write_json_file_atomic};
 use nhm_core::paths::test_is_marker_pruned_directory;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
-use nhm_protocol::scope::{get_hook_excluded_dirs, is_reparse_metadata};
+use nhm_protocol::scope::get_hook_excluded_dirs;
+#[cfg(windows)]
+use nhm_protocol::scope::is_reparse_metadata;
 use serde_json::{Value, json};
 
 use crate::common::{
