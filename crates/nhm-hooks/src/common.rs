@@ -387,11 +387,13 @@ pub(crate) fn run_cmd_bytes_bounded(
         buf
     });
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    let mut sleep_ms = 1u64;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(15);
             }
             _ => {
                 let _ = child.kill();

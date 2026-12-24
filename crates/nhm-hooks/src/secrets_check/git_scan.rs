@@ -194,6 +194,7 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
 
     let mut tracked_set: Option<HashSet<String>> = None;
     let mut staged_set: Option<HashSet<String>> = None;
+    let mut secrets_ignored = true;
     let norm_git_key = |p: &str| {
         if cfg!(windows) {
             p.to_ascii_lowercase()
@@ -202,7 +203,19 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
         }
     };
     if secrets_exists || !env_files.is_empty() {
-        if let Some((0, out)) = run_git(cwd_path, &["ls-files", "-z"]) {
+        let (ls_res, diff_res, ignore_res) = std::thread::scope(|s| {
+            let h_ls = s.spawn(|| run_git(cwd_path, &["ls-files", "-z"]));
+            let h_diff = s.spawn(|| run_git(cwd_path, &["diff", "--cached", "--name-only", "-z"]));
+            let h_ign = secrets_exists.then(|| {
+                s.spawn(|| run_git(cwd_path, &["check-ignore", "-q", "--", "secrets.md"]))
+            });
+            (
+                h_ls.join().ok().flatten(),
+                h_diff.join().ok().flatten(),
+                h_ign.and_then(|h| h.join().ok().flatten()),
+            )
+        });
+        if let Some((0, out)) = ls_res {
             tracked_set = Some(
                 out.split(|&b| b == 0)
                     .filter(|s| !s.is_empty())
@@ -212,7 +225,7 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
         } else {
             critical.push("Secret coverage UNKNOWN: git ls-files failed.".to_owned());
         }
-        if let Some((0, out)) = run_git(cwd_path, &["diff", "--cached", "--name-only", "-z"]) {
+        if let Some((0, out)) = diff_res {
             staged_set = Some(
                 out.split(|&b| b == 0)
                     .filter(|s| !s.is_empty())
@@ -222,11 +235,12 @@ pub fn scan_git_repository(ctx: &GitScanContext<'_>, critical: &mut Vec<String>)
         } else {
             critical.push("Secret coverage UNKNOWN: git diff --cached failed.".to_owned());
         }
+        if secrets_exists {
+            secrets_ignored = ignore_res.is_some_and(|(c, _)| c == 0);
+        }
     }
     if secrets_exists {
-        if !run_git(cwd_path, &["check-ignore", "-q", "--", "secrets.md"])
-            .is_some_and(|(c, _)| c == 0)
-        {
+        if !secrets_ignored {
             critical.push("Registry unignored.".to_owned());
         }
         if tracked_set

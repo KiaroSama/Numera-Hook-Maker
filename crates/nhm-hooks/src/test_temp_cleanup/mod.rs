@@ -565,7 +565,7 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         "Keep tracked/staged/linked/diagnostic/ambiguous/protected/user data.",
         "Delete only independently proven disposable project residue.",
         "Agent tools only; hook never deletes.",
-        "After fast local checks, clean generated temp files and scoped caches (e.g. cargo clean -p <pkg> after --dry-run; never bare cargo clean).",
+        "After fast local checks, clean ONLY project-local temp/test scratch files; leave Rust Build Cache\\windows to RustCacheSweepWeekly (>14d) — scoped cargo clean -p <pkg> after --dry-run is optional/on-demand only (never bare cargo clean or wiping shared G: caches).",
         "Uncertain: retain/report.",
     ] {
         lines.push(inst.to_owned());

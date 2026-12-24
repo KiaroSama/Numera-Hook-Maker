@@ -103,6 +103,7 @@ pub fn get_install_advisories(
                 || warn.key.starts_with("apk-")
                 || warn.key.starts_with("protected-")
                 || warn.key.starts_with("uv-")
+                || warn.key.starts_with("npm-")
             {
                 format!("{}|{}", warn.key, warn.message)
             } else {

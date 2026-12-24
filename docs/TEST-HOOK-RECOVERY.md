@@ -36,7 +36,7 @@ rollback, not crash-atomic exchange. Preserve any interrupted set-aside director
 until its exact file union matches the captured preimage and recovery is verified;
 never infer ownership or disposability from its name or age. The install-registry
 suite covers locked refusal, complete original/config preservation and successful
-replacement after the lock is released on both supported PowerShell hosts.
+replacement after the lock is released.
 
 The current native producers are `crates/nhm-hooks/src/test_run_guard/` and
 `crates/nhm-hooks/src/test_completion_check/`; the guarded runner lives under
@@ -78,7 +78,7 @@ freshness, incomplete-run and process-cleanup checks still apply.
 A newer clean receipt can clear a recorded failure for the same complete command even if the fix changed the project fingerprint. This also applies when the old failure receipt lacks a fingerprint. See [how receipts supersede recorded failures](adr/0001-supersede-by-project-not-tree-state.md).
 
 An observation that never received its receipt, for example a guarded run started
-without the full identity the hook printed (`-RunId`, `-ProjectFingerprint`, `-ResultPath`),
+without the full identity the hook printed (`--run-id`, `--project-fingerprint`, `--result-path`),
 or a run killed before it could write one, is superseded by a later guarded run of the same command in the same project state that is paired to its own
 observation, finished ok and left no process behind. A run observed at the same moment
 (started together), an older run, a failed or leaking run, an unpaired run, or a run of a

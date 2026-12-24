@@ -6,7 +6,20 @@ use std::path::Path;
 use std::time::Instant;
 
 use nhm_core::paths::test_is_marker_pruned_directory;
-use nhm_protocol::scope::is_reparse_or_symlink;
+use nhm_protocol::scope::{is_reparse_metadata, is_reparse_or_symlink};
+
+fn entry_dir_and_link(entry: &fs::DirEntry) -> Option<(bool, bool)> {
+    #[cfg(windows)]
+    {
+        let meta = entry.metadata().ok()?;
+        Some((meta.is_dir(), is_reparse_metadata(&meta)))
+    }
+    #[cfg(not(windows))]
+    {
+        let ft = entry.file_type().ok()?;
+        Some((ft.is_dir(), ft.is_symlink()))
+    }
+}
 
 pub const CLEANUP_EXTRA_NAME_MAX_LENGTH: usize = 64;
 pub const CLEANUP_EXTRA_NAME_MAX_COUNT: usize = 200;
@@ -172,15 +185,14 @@ pub fn get_cleanup_scan(
                 continue;
             };
             let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
+            let Some((is_dir, is_link)) = entry_dir_and_link(&entry) else {
                 causes.insert("directory-unreadable".to_owned());
                 continue;
             };
-            let is_link = is_reparse_or_symlink(&path);
             let name = entry.file_name().to_string_lossy().into_owned();
             let name_lower = name.to_ascii_lowercase();
 
-            if !meta.is_dir() {
+            if !is_dir {
                 let kind = if name_lower.ends_with(".pyc") || name_lower.ends_with(".pyo") {
                     "task-created-file"
                 } else if name_lower == ".coverage" || name_lower == "coverage.xml" {

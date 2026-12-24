@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.5.5] - 2026-12-24
+
+### Added
+
+- `Install-Location-Check`: add offline `G:\Program Files\npm\cache` to `PROTECTED_SHARED_CACHES` (`protected-shared-cache-wipe`) while keeping project-local `.pytest_cache`, `.ruff_cache`, `.vitest-cache`, and `target/tmp` allowed.
+- `Install-Location-Check`: flag `npm cache clean` (`npm-cache-clean`, advising `npm cache verify`) while allowing `npm cache verify` and `npm cache clean --help`, and include `npm-` in warning deduplication.
+
+### Changed
+
+- `Test-Temp-Cleanup` and `Test-Run-Guard`: align post-check cleanup reminders to V113 policy (clean only project-local temp/scratch files; leave `Rust Build Cache\windows` to `RustCacheSweepWeekly` >14d; scoped `cargo clean -p <pkg>` after `--dry-run` is optional/on-demand only).
+- Cleaned obsolete PowerShell-era runtime descriptions and CLI flags across `docs/HOOKS.md`, `docs/HOOKS-FA.md`, `docs/OPERATIONS.md`, `docs/OPERATIONS-FA.md`, and `docs/TEST-HOOK-RECOVERY.md`.
+
+### Performance
+
+- `Test-Temp-Cleanup`: replace duplicate `symlink_metadata` + `is_reparse_or_symlink` syscalls per entry with a single `entry_dir_and_link` helper.
+- `Large-File-Check`: reuse `entry.metadata()` (Windows) / `entry.file_type()` (Unix), filter extensions during directory iteration, and count lines with a fixed 64 KiB byte-chunk scanner.
+- `nhm-protocol/src/scope.rs`: avoid extra Windows reparse syscalls in `get_project_env_files` using `is_reparse_metadata`.
+- `nhm-hooks/src/common.rs`: use progressive backoff (`1, 2, 4, 8, 15ms`) in `run_cmd_bytes_bounded`.
+- `Secrets-Check`: run read-only `git ls-files`, `git diff --cached`, and `git check-ignore` concurrently via `std::thread::scope`.
+
 ## [2.5.4] - 2026-12-24
 
 ### Added

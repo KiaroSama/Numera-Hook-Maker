@@ -653,7 +653,7 @@ pub fn get_local_heavy_build_finding(
         finding.operation
     );
     if finding.kind == "local-rust-compile" {
-        reason.push_str(" Allowed local checks without consent: cargo clippy --workspace --all-targets -- -D warnings, targeted cargo test -p <pkg> --lib|--test <name>, cargo fmt --check, git diff --check (clean temp/scoped cache via cargo clean -p <pkg> after --dry-run, never bare cargo clean).");
+        reason.push_str(" Allowed local checks without consent: cargo clippy --workspace --all-targets -- -D warnings, targeted cargo test -p <pkg> --lib|--test <name>, cargo fmt --check, git diff --check (clean project-local temp/scratch only; Rust Build Cache\\windows pruned >14d by RustCacheSweepWeekly, scoped cargo clean -p <pkg> after --dry-run optional/on-demand only, never bare cargo clean or wiping shared G: caches).");
     }
     finding.reason = reason;
     Some(finding)

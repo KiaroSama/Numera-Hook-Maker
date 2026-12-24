@@ -115,7 +115,7 @@ pub fn get_hook_excluded_dirs(extra: &[&str]) -> Vec<String> {
 }
 
 /// Checks metadata attributes for reparse points (Windows) or symlinks.
-pub(crate) fn is_reparse_metadata(meta: &fs::Metadata) -> bool {
+pub fn is_reparse_metadata(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

@@ -503,6 +503,21 @@ pub fn get_segment_policy_warnings(
         });
     }
 
+    if prog == "npm"
+        && sub == "cache"
+        && rest
+            .first()
+            .is_some_and(|s| s.eq_ignore_ascii_case("clean"))
+        && !rest
+            .iter()
+            .any(|t| t == "-h" || t.eq_ignore_ascii_case("--help"))
+    {
+        out.push(PolicyWarning {
+            key: "npm-cache-clean".to_owned(),
+            message: "SSD/NPM CACHE: avoid `npm cache clean` (wipes offline G:\\Program Files\\npm\\cache); use `npm cache verify` instead.".to_owned(),
+        });
+    }
+
     if !multi_binary_reason && test_multiple_bin_executables(&args1, copy, project_root, staged_exe)
     {
         out.push(PolicyWarning {
@@ -584,6 +599,14 @@ mod tests {
         assert!(!warn_keys("uv cache prune").contains(&"uv-cache-clean".to_owned()));
         assert!(!warn_keys("uv cache clean requests").contains(&"uv-cache-clean".to_owned()));
         assert!(!warn_keys("uv cache clean --help").contains(&"uv-cache-clean".to_owned()));
+    }
+
+    #[test]
+    fn flags_npm_cache_clean_and_allows_verify_or_help() {
+        assert!(warn_keys("npm cache clean").contains(&"npm-cache-clean".to_owned()));
+        assert!(warn_keys("npm cache clean --force").contains(&"npm-cache-clean".to_owned()));
+        assert!(!warn_keys("npm cache verify").contains(&"npm-cache-clean".to_owned()));
+        assert!(!warn_keys("npm cache clean --help").contains(&"npm-cache-clean".to_owned()));
     }
 
     #[test]

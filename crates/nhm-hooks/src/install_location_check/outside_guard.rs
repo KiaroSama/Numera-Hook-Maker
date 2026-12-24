@@ -11,6 +11,7 @@ const PROTECTED_SHARED_CACHES: &[&str] = &[
     "g:/program files/uv/cache",
     "g:/program files/pip/cache",
     "g:/program files/pnpm/store",
+    "g:/program files/npm/cache",
     "g:/program files/ms-playwright",
 ];
 
@@ -715,6 +716,8 @@ mod tests {
             r#"Remove-Item -Recurse "C:\Users\mobin\AppData\Local\rust-anything\target""#,
             r#"python -c "import shutil; shutil.rmtree(r'G:\Program Files\uv\cache')""#,
             r#"ri -Recurse -Force "G:\Program Files\pnpm\store""#,
+            r#"Remove-Item -Recurse -Force "G:\Program Files\npm\cache""#,
+            r#"rm -rf "G:/Program Files/npm/cache""#,
             r#"del /s /q "G:\Program Files\ms-playwright\*""#,
             r#"rm -rf "G:\Program Files\pip\cache""#,
         ] {
@@ -729,6 +732,8 @@ mod tests {
         for allowed in [
             "rm -rf .pytest_cache",
             "Remove-Item -Recurse -Force .ruff_cache",
+            "Remove-Item -Recurse -Force .vitest-cache",
+            r#"rm -rf "G:\Repos\demo\.vitest-cache""#,
             r#"Remove-Item -Recurse "G:\Repos\demo\target\tmp""#,
             r#"rm -rf "G:\Repos\demo\.pytest_cache""#,
         ] {

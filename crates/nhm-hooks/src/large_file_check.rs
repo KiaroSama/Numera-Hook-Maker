@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -11,7 +11,7 @@ use nhm_core::hash::short_hash;
 use nhm_core::json_io::{read_json_file, write_json_file_atomic};
 use nhm_core::paths::test_is_marker_pruned_directory;
 use nhm_protocol::client::{ClientId, HookInput, HookOutput, HookResultKind};
-use nhm_protocol::scope::get_hook_excluded_dirs;
+use nhm_protocol::scope::{get_hook_excluded_dirs, is_reparse_metadata};
 use serde_json::{Value, json};
 
 use crate::common::{
@@ -232,21 +232,36 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             scan_incomplete = true;
             continue;
         };
-        let mut child_files = Vec::new();
+        let mut child_files: Vec<(PathBuf, Option<u64>)> = Vec::new();
         for res in entries {
             let Ok(entry) = res else {
                 scan_incomplete = true;
                 continue;
             };
             let path = entry.path();
-            if is_reparse_point(&path) {
-                continue;
-            }
-            let Ok(ft) = entry.file_type() else {
-                scan_incomplete = true;
-                continue;
+            #[cfg(windows)]
+            let (is_dir, is_file, known_len) = {
+                let Ok(meta) = entry.metadata() else {
+                    scan_incomplete = true;
+                    continue;
+                };
+                if is_reparse_metadata(&meta) {
+                    continue;
+                }
+                (meta.is_dir(), meta.is_file(), Some(meta.len()))
             };
-            if ft.is_dir() {
+            #[cfg(not(windows))]
+            let (is_dir, is_file, known_len) = {
+                let Ok(ft) = entry.file_type() else {
+                    scan_incomplete = true;
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                (ft.is_dir(), ft.is_file(), None)
+            };
+            if is_dir {
                 let leaf = entry.file_name().to_string_lossy().to_ascii_lowercase();
                 if excluded_dirs.contains(&leaf)
                     || test_is_marker_pruned_directory(&path.to_string_lossy())
@@ -254,20 +269,19 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                     continue;
                 }
                 stack.push(path);
-            } else if ft.is_file() {
-                child_files.push(path);
+            } else if is_file {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| format!(".{}", s.to_ascii_lowercase()))
+                    .unwrap_or_default();
+                if extensions.contains(&ext) {
+                    child_files.push((path, known_len));
+                }
             }
         }
 
-        for file in child_files {
-            let ext = file
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| format!(".{}", s.to_ascii_lowercase()))
-                .unwrap_or_default();
-            if !extensions.contains(&ext) {
-                continue;
-            }
+        for (file, known_len) in child_files {
             if scanned_files >= max_files {
                 scan_limit_reached = true;
                 break;
@@ -283,11 +297,17 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             }
             scanned_files += 1;
 
-            let Ok(meta) = fs::metadata(&file) else {
-                scan_incomplete = true;
-                continue;
+            let file_len = match known_len {
+                Some(len) => len,
+                None => {
+                    let Ok(meta) = fs::metadata(&file) else {
+                        scan_incomplete = true;
+                        continue;
+                    };
+                    meta.len()
+                }
             };
-            if meta.len() > MAX_SOURCE_FILE_BYTES {
+            if file_len > MAX_SOURCE_FILE_BYTES {
                 oversized = true;
                 continue;
             }
@@ -295,34 +315,17 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
                 scan_incomplete = true;
                 continue;
             };
-            let mut reader = BufReader::new(f.take(MAX_SOURCE_FILE_BYTES + 1));
-            let mut line_count = 0usize;
-            let mut line_buf = Vec::new();
-            let mut bytes_read = 0u64;
-            let mut read_err = false;
-            loop {
-                line_buf.clear();
-                match reader.read_until(b'\n', &mut line_buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        bytes_read += n as u64;
-                        line_count += 1;
-                    }
-                    Err(_) => {
-                        read_err = true;
-                        break;
-                    }
-                }
-            }
-            if read_err {
+            let Ok((bytes_read, line_count)) =
+                count_lines_bounded(f.take(MAX_SOURCE_FILE_BYTES + 1))
+            else {
                 scan_incomplete = true;
                 continue;
-            }
+            };
             if bytes_read > MAX_SOURCE_FILE_BYTES {
                 oversized = true;
                 continue;
             }
-            if bytes_read != meta.len() {
+            if bytes_read != file_len {
                 scan_incomplete = true;
                 continue;
             }
@@ -549,4 +552,39 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
         reason,
         client,
     ))
+}
+
+fn count_lines_bounded<R: Read>(mut reader: R) -> std::io::Result<(u64, usize)> {
+    let mut buf = [0u8; 65_536];
+    let mut bytes_read = 0u64;
+    let mut lines = 0usize;
+    let mut last_byte = b'\n';
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        bytes_read += n as u64;
+        lines += buf[..n].iter().filter(|&&b| b == b'\n').count();
+        last_byte = buf[n - 1];
+    }
+    if bytes_read > 0 && last_byte != b'\n' {
+        lines += 1;
+    }
+    Ok((bytes_read, lines))
+}
+
+#[cfg(test)]
+mod line_count_tests {
+    use super::count_lines_bounded;
+
+    #[test]
+    fn count_lines_bounded_matches_read_until_semantics() {
+        assert_eq!(count_lines_bounded(&b""[..]).unwrap(), (0, 0));
+        assert_eq!(count_lines_bounded(&b"one"[..]).unwrap(), (3, 1));
+        assert_eq!(count_lines_bounded(&b"one\n"[..]).unwrap(), (4, 1));
+        assert_eq!(count_lines_bounded(&b"one\ntwo"[..]).unwrap(), (7, 2));
+        assert_eq!(count_lines_bounded(&b"one\ntwo\n"[..]).unwrap(), (8, 2));
+        assert_eq!(count_lines_bounded(&b"\n\n"[..]).unwrap(), (2, 2));
+    }
 }
