@@ -491,7 +491,7 @@ pub(super) fn handle_session_start(ctx: &SessionStartCtx<'_>) -> HookOutput {
         "native agents"
     };
     lines.push(format!(
-        "Agents: global-agent-rules.md FULL; {agent_surface}; Steering V107: 7 base agents, 41 plugin agents (ecc 33, impeccable 5, rust-review 3); 45 live plugins, 16 Desktop skills. Verify local roster."
+        "Agents: global-agent-rules.md FULL; {agent_surface}; Steering V114: 7 base agents, 41 plugin agents (ecc 33, impeccable 5, rust-review 3); 47 live plugins, 16 Desktop skills. Verify local roster."
     ));
 
     let mut drift_names: Vec<String> = index

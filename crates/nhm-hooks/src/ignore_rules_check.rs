@@ -407,8 +407,7 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
         batches.push(cur);
     }
 
-    let mut tracked_violations: BTreeSet<String> = BTreeSet::new();
-    for batch in batches {
+    let classify_batch = |batch: &[&str]| -> Result<Vec<String>, String> {
         let mut args = vec![
             "-c",
             "core.quotePath=false",
@@ -417,13 +416,14 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
             "-v",
             "--",
         ];
-        args.extend(batch);
+        args.extend(batch.iter().copied());
         let Some((code, stdout)) = run_git(cwd_path, &args) else {
             return Err("Ignore path classification unavailable.".to_owned());
         };
         if code != 0 && code != 1 {
             return Err("Ignore path classification unavailable.".to_owned());
         }
+        let mut hits = Vec::new();
         for line in String::from_utf8_lossy(&stdout).lines() {
             if line.is_empty() {
                 continue;
@@ -440,7 +440,37 @@ fn evaluate_ignore(cwd: &str, git_pre_push: bool) -> Result<Option<(String, bool
                 continue;
             }
             if tracked_set.contains(file) {
-                tracked_violations.insert(file.to_owned());
+                hits.push(file.to_owned());
+            }
+        }
+        Ok(hits)
+    };
+
+    let mut tracked_violations: BTreeSet<String> = BTreeSet::new();
+    if batches.len() <= 1 {
+        if let Some(batch) = batches.first() {
+            for hit in classify_batch(batch)? {
+                tracked_violations.insert(hit);
+            }
+        }
+    } else {
+        let results: Vec<Result<Vec<String>, String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = batches
+                .iter()
+                .map(|batch| s.spawn(|| classify_batch(batch)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join().unwrap_or_else(|_| {
+                        Err("Ignore path classification unavailable.".to_owned())
+                    })
+                })
+                .collect()
+        });
+        for res in results {
+            for hit in res? {
+                tracked_violations.insert(hit);
             }
         }
     }

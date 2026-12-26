@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.5.6] - 2026-12-26
+
+### Added
+
+- `Writing-Voice-Check`: enforce the V114 6-skill mandatory writing suite by adding `avoid-ai-writing:avoid-ai-writing` on all human-readable prose replies and `ux-writing:ux-writing` on UI/website/app/locale prompts and edits (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.html`, `.htm`, `.slint`, `locales/*.json`, `en.json`, `fa.json`, `copy.ts`, `strings.xml`, `Localizable.strings`), while keeping pure backend/CLI turns free of false-positive `ux-writing` blocks. Both `Skill` calls and `SKILL.md` reads satisfy every key.
+- `Writing-Voice-Check`: add `is_ui_copy_file` and `is_ui_prompt_or_project` helpers with word-bounded English/Persian UI keywords and O(1) root marker checks.
+
+### Changed
+
+- `Writing-Voice-Check`: sync `PERSIAN_FORMAT_NOTE` to V111 language-matched bold plain-prose status paragraphs (`**انجام شد: ...**` / `**باقی‌مانده: ...**` on Persian turns, never English `DONE:`/`REMAINING:` on Persian turns, never in a code fence).
+- `Skills-Check`: update the roster banner from `Steering V107 ... 45 live plugins` to `Steering V114 ... 47 live plugins` (`avoid-ai-writing@conorbronsdon-skills` and `ux-writing@custom-skills-local` live discovery confirmed).
+- Dependencies: update `proc-macro2` `1.0.107 -> 1.0.108` (`cc 1.16.0` intentionally skipped because it pulls in `tokio v1.55.0`).
+- Docs: update `docs/HOOKS.md`, `docs/HOOKS-FA.md`, `README.md`, `README-FA.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml` for V114 and `2.5.6`, and remove obsolete `"PowerShell help text"` phrasing.
+
+### Performance
+
+- `Writing-Voice-Check`: replace dynamic `RegexBuilder::new` compilation in `contains_skill_token` with zero-allocation ASCII case-insensitive token-boundary matching.
+- `nhm-protocol/src/scope.rs`: replace `WalkDir` in `get_project_env_files` with an iterative `std::fs::read_dir` stack reusing `entry.metadata()` + `is_reparse_metadata` on Windows (`#[cfg(windows)]`) and `entry.file_type()` on non-Windows (`#[cfg(not(windows))]`), preserving depth `32`, visited limit `50_000`, `10s` timeout, and reparse/excluded/marker pruning.
+- `Ignore-Rules-Check`: run multi-batch `git check-ignore` calls concurrently via `std::thread::scope`.
+
 ## [2.5.5] - 2026-12-24
 
 ### Added

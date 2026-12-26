@@ -627,7 +627,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nhm-cli"
-version = "2.5.5"
+version = "2.5.6"
 dependencies = [
  "clap",
  "ctrlc",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "nhm-core"
-version = "2.5.5"
+version = "2.5.6"
 dependencies = [
  "dunce",
  "fs2",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "nhm-hooks"
-version = "2.5.5"
+version = "2.5.6"
 dependencies = [
  "dirs",
  "encoding_rs",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "nhm-manager"
-version = "2.5.5"
+version = "2.5.6"
 dependencies = [
  "crossterm",
  "dirs",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "nhm-protocol"
-version = "2.5.5"
+version = "2.5.6"
 dependencies = [
  "dirs",
  "nhm-core",
@@ -807,9 +807,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "1963008aae6e8f70ab88410a96388f7c8b11b0e49e6bc8f346fbb2fb4f25985c"
 dependencies = [
  "unicode-ident",
 ]

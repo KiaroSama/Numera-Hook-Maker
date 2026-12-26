@@ -44,6 +44,34 @@ static RE_TELEGRAM_PROMPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
 static RE_TELEGRAM_DEP: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?i)teloxide|telegraf|grammy|aiogram|python-telegram-bot|pyTelegramBotAPI|node-telegram-bot-api|Telegram\.Bot|telebot|BotCommandScopeChat|setMyCommands").ok()
 });
+static RE_UI_PROMPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\b(?:ui|ux|ui/ux|website|web\s+app|webapp|desktop\s+app|mobile\s+app|button|buttons|dialog|modal|toast|microcopy|copy|frontend|front-end|html|react|next\.js|nextjs|vue|svelte|slint|tauri|dioxus|tailwind|tooltip|placeholder|empty\s+state|onboarding|navbar|sidebar|dashboard|landing\s+page)\b|رابط\s+کاربری|وب[\u{200C} ]?سایت|اپلیکیشن|دکمه|دیالوگ|مودال|صفحه\s+فرود|متن\s+رابط)",
+    )
+    .ok()
+});
+static RE_UI_COPY_FILE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:\.(?:tsx|jsx|vue|svelte|html?|slint|astro|ftl)$|(?:^|[\\/])(?:strings\.xml|localizable\.strings|messages\.properties)$|(?:^|[\\/])(?:locales?|i18n|translations|messages)[\\/].+\.json$|(?:^|[\\/])(?:en|fa|ru|fr|de|es|ar|ja|ko|zh)(?:[-_][a-z]{2})?\.json$|(?:^|[\\/])(?:copy|strings|microcopy|labels|messages)\.(?:ts|tsx|js|jsx|json|mjs|cjs)$)",
+    )
+    .ok()
+});
+const UI_PROJECT_MARKERS: &[&str] = &[
+    "next.config.js",
+    "next.config.mjs",
+    "next.config.ts",
+    "vite.config.js",
+    "vite.config.ts",
+    "vite.config.mjs",
+    "astro.config.mjs",
+    "astro.config.ts",
+    "nuxt.config.ts",
+    "svelte.config.js",
+    "tauri.conf.json",
+    "index.html",
+    "src/app.slint",
+    "ui/app.slint",
+];
 static RE_INLINE_CODE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"`[^`\r\n]*`").ok());
 static RE_RTL_LITERAL_BARE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\b(?:RTL|RLM|RLI|PDI)\b").ok());
@@ -356,6 +384,29 @@ where
         }
     }
     found
+}
+
+/// Returns true when `path` is a user-facing UI, website, app, or locale copy file.
+pub(super) fn is_ui_copy_file(path: &str) -> bool {
+    !path.trim().is_empty() && RE_UI_COPY_FILE.as_ref().is_some_and(|re| re.is_match(path))
+}
+
+/// Returns true when the prompt text or top-level project markers indicate UI/website/app work.
+pub(super) fn is_ui_prompt_or_project(prompt: &str, project_root: &str) -> bool {
+    if !prompt.trim().is_empty()
+        && prompt.len() <= MAX_TELEGRAM_PROMPT_SCAN
+        && RE_UI_PROMPT.as_ref().is_some_and(|re| re.is_match(prompt))
+    {
+        return true;
+    }
+    if project_root.trim().is_empty() {
+        return false;
+    }
+    let root = Path::new(project_root);
+    if !root.is_dir() {
+        return false;
+    }
+    UI_PROJECT_MARKERS.iter().any(|m| root.join(m).is_file())
 }
 
 /// Port of `Test-VoiceTelegramBotContext` (`hooks/Writing-Voice-Check/_voicefiles.ps1:96`).

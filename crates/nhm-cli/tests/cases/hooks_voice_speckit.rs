@@ -25,6 +25,12 @@ fn writing_voice_emits_context_once_per_language_and_session() {
         let output = run("SessionStart", "", source, "voice-fixture");
         assert!(output.contains(expected), "{output}");
         assert!(output.contains("Vazirmatn"), "{output}");
+        assert!(
+            output.contains("avoid-ai-writing:avoid-ai-writing"),
+            "{output}"
+        );
+        assert!(output.contains("ux-writing:ux-writing"), "{output}");
+        assert!(output.contains("انجام شد:"), "{output}");
     }
     let persian = "برای من یک یادداشت ساده بنویس";
     let english = "Please write a friendly Telegram bot welcome message.";
@@ -41,6 +47,10 @@ fn writing_voice_emits_context_once_per_language_and_session() {
     );
     let output = run("UserPromptSubmit", english, "", "voice-fixture");
     assert!(output.contains("humanizer:humanizer"), "{output}");
+    assert!(
+        output.contains("avoid-ai-writing:avoid-ai-writing"),
+        "{output}"
+    );
     assert!(
         output.contains("Telegram log channels stay English-only"),
         "{output}"
@@ -64,6 +74,7 @@ fn writing_voice_distinguishes_public_prose_from_private_notes_in_recorded_event
         ]}})
     };
     let skill = tool("Skill", json!({"skill":"humanizer"}));
+    let avoid_skill = tool("Skill", json!({"skill":"avoid-ai-writing"}));
     let event = |file_path| {
         tool(
             "Write",
@@ -83,7 +94,7 @@ fn writing_voice_distinguishes_public_prose_from_private_notes_in_recorded_event
     let run = |path, session| {
         fs::write(
             &transcript,
-            [&prompt, &skill, &event(path)]
+            [&prompt, &skill, &avoid_skill, &event(path)]
                 .map(ToString::to_string)
                 .join("\n"),
         )

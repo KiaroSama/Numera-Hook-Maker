@@ -16,7 +16,7 @@ use nhm_protocol::evidence::{
     TranscriptEventKind, TranscriptToolEvent, get_task_closing_evidence,
     get_transcript_tool_evidence, test_closing_declaration, test_new_gate_fingerprint,
 };
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 
 use crate::common::{
     GateReceiptGuard, StopTarget, hookmaker_state_dir, is_injected_prompt_text, message_output,
@@ -24,7 +24,8 @@ use crate::common::{
 };
 
 use voice_files::{
-    RE_CODE_FILE, RE_COMMIT_CMD, get_voice_artifact_languages, read_prose_file_for_rtl_check,
+    RE_CODE_FILE, RE_COMMIT_CMD, get_voice_artifact_languages, is_ui_copy_file,
+    is_ui_prompt_or_project, read_prose_file_for_rtl_check,
 };
 pub use voice_files::{
     detect_corrupted_persian_rtl, format_voice_keys, get_voice_command_prose,
@@ -34,7 +35,7 @@ pub use voice_files::{
 const DEFAULT_MAX_TRANSCRIPT_BYTES: u64 = 20_000_000;
 const MIN_MAX_TRANSCRIPT_BYTES: u64 = 100_000;
 
-const PERSIAN_FORMAT_NOTE: &str = "Persian lines: prefix RLM (U+200F) + RLI (U+2067) before leading emoji or English; end with PDI (U+2069), including separate DONE: and REMAINING: paragraphs. Keep English-only lines plain LTR (no marks). Default font: Vazir (Vazirmatn). Never emit literal RTL/RLM/RLI/PDI tags, Hebrew letters (U+0590-U+05FF), or U+FFFD replacement chars.";
+const PERSIAN_FORMAT_NOTE: &str = "Persian lines: emit raw invisible UTF-8 U+200F + U+2067 before leading emoji or English and close with U+2069 (or native dir=\"rtl\"); end with language-matched bold plain-prose paragraphs (**انجام شد: ...** / **باقی‌مانده: ...** on Persian turns, never English DONE:/REMAINING:, never in a code fence). Keep English-only lines plain LTR (no marks). Default font: Vazir (Vazirmatn). Never emit literal RTL/RLM/RLI/PDI tags, Hebrew letters (U+0590-U+05FF), or U+FFFD replacement chars.";
 
 static RE_OWN_VOICE_LINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?im)^[ \t-]*(?:WRITING VOICE CHECK|VOICE:|WRITING VOICE:)").ok()
@@ -46,6 +47,22 @@ static RE_AGENT_PRIVATE_DIR: LazyLock<Option<Regex>> =
 struct VoiceSkillSpec {
     key: &'static str,
     read_pattern: &'static str,
+}
+
+const AVOID_AI_WRITING_SPEC: VoiceSkillSpec = VoiceSkillSpec {
+    key: "avoid-ai-writing:avoid-ai-writing",
+    read_pattern: r"(?i)(?:^|[\\/])avoid-ai-writing[\\/](?:.*[\\/])?SKILL\.md$",
+};
+const UX_WRITING_SPEC: VoiceSkillSpec = VoiceSkillSpec {
+    key: "ux-writing:ux-writing",
+    read_pattern: r"(?i)(?:^|[\\/])ux-writing[\\/](?:.*[\\/])?SKILL\.md$",
+};
+
+fn all_voice_specs() -> impl Iterator<Item = VoiceSkillSpec> {
+    ["persian", "russian", "english"]
+        .into_iter()
+        .flat_map(|lang| voice_specs(lang).iter().copied())
+        .chain([AVOID_AI_WRITING_SPEC, UX_WRITING_SPEC])
 }
 
 fn voice_specs(lang: &str) -> &'static [VoiceSkillSpec] {
@@ -138,7 +155,8 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
 
     if event_name == "SessionStart" {
         let mut msg = format!(
-            "WRITING VOICE: Persian (both): {persian_keys}; Russian: `anthropic-skills:great-russian`; English: `humanizer:humanizer`. Read global-writing-voice-rules.md FULL; load before prose. {PERSIAN_FORMAT_NOTE}"
+            "WRITING VOICE (6 mandatory skills): Persian (both): {persian_keys}; Russian: `anthropic-skills:great-russian`; English: `humanizer:humanizer`; ALL prose (chat/docs/UI): `{}`; ALL UI/website/app/product copy & interactive docs: `{}`. Read global-writing-voice-rules.md FULL; load before prose. {PERSIAN_FORMAT_NOTE}",
+            AVOID_AI_WRITING_SPEC.key, UX_WRITING_SPEC.key
         );
         match input.source.as_deref().unwrap_or("") {
             source if source.eq_ignore_ascii_case("compact") => {
@@ -174,25 +192,42 @@ pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
             "WritingVoiceCheck-seen-{}.txt",
             short_hash(session_id)
         ));
-        let seen = fs::read_to_string(&seen_path).unwrap_or_default();
-        let seen = seen.trim();
-        if format!(",{seen},").contains(&format!(",{lang},")) {
+        let seen_raw = fs::read_to_string(&seen_path).unwrap_or_default();
+        let seen_items: Vec<&str> = seen_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let is_ui = is_ui_prompt_or_project(prompt, input.cwd_str());
+        let need_lang = !seen_items.contains(&lang);
+        let need_ui = is_ui && !seen_items.contains(&"ui");
+        if !need_lang && !need_ui {
             return silent_output(event_name, client);
         }
-        let next_seen = if seen.is_empty() {
-            lang.to_owned()
-        } else {
-            format!("{seen},{lang}")
-        };
-        if fs::create_dir_all(sdir).is_err() || fs::write(&seen_path, next_seen).is_err() {
+        let mut next_items: Vec<&str> = seen_items;
+        if need_lang {
+            next_items.push(lang);
+        }
+        if need_ui {
+            next_items.push("ui");
+        }
+        if fs::create_dir_all(sdir).is_err() || fs::write(&seen_path, next_items.join(",")).is_err()
+        {
             return silent_output(event_name, client);
         }
-        let keys: Vec<&str> = voice_specs(lang).iter().map(|s| s.key).collect();
+        let mut keys: Vec<&str> = voice_specs(lang).iter().map(|s| s.key).collect();
+        keys.push(AVOID_AI_WRITING_SPEC.key);
+        if is_ui {
+            keys.push(UX_WRITING_SPEC.key);
+        }
         let mut msg = format!(
             "VOICE: reply in {} -> Skill {} before first sentence; reload after compaction.",
             voice_display_name(lang),
             format_voice_keys(&keys)
         );
+        if is_ui {
+            msg.push_str(" UI/website/app copy detected: include `ux-writing:ux-writing`.");
+        }
         if lang == "persian" {
             msg.push(' ');
             msg.push_str(PERSIAN_FORMAT_NOTE);
@@ -406,7 +441,29 @@ fn evaluate_stop_voice(
         }
     }
 
-    if language.is_empty() || language_loaded.get(language).copied().unwrap_or(false) {
+    let avoid_ai_loaded = loaded
+        .get(AVOID_AI_WRITING_SPEC.key)
+        .copied()
+        .unwrap_or(false);
+    let ux_loaded = loaded.get(UX_WRITING_SPEC.key).copied().unwrap_or(false);
+    let has_ui_write = public_artifacts
+        .iter()
+        .any(|item| item.kind == TranscriptEventKind::Write && is_ui_copy_file(&item.value));
+    let ui_copy_missing = has_ui_write && !ux_loaded;
+    let mut missing_for_reply: Vec<&'static str> = if language.is_empty() {
+        Vec::new()
+    } else {
+        let mut list = missing.get(language).cloned().unwrap_or_default();
+        if !avoid_ai_loaded {
+            list.push(AVOID_AI_WRITING_SPEC.key);
+        }
+        list
+    };
+    if ui_copy_missing {
+        missing_for_reply.push(UX_WRITING_SPEC.key);
+    }
+
+    if missing_for_reply.is_empty() {
         let combined = [artifact_note.as_str(), rtl_note.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -424,8 +481,7 @@ fn evaluate_stop_voice(
         return silent_output(event_name, client);
     }
 
-    let missing_for_reply = missing.get(language).map(Vec::as_slice).unwrap_or(&[]);
-    let keys = format_voice_keys(missing_for_reply);
+    let keys = format_voice_keys(&missing_for_reply);
     let fp = short_hash(&format!("{session_id}|{keys}|{compactions}"));
     if !test_new_gate_fingerprint("WritingVoiceCheck", cwd_text, &fp) {
         let combined = [artifact_note.as_str(), rtl_note.as_str()]
@@ -445,10 +501,22 @@ fn evaluate_stop_voice(
         return silent_output(event_name, client);
     }
 
-    let mut block_msg = format!(
-        "WRITING VOICE CHECK: replies are {}; no {keys} load since {since}. Load missing Skill keys (or SKILL.md) and re-check.",
-        voice_display_name(language)
-    );
+    let mut block_msg = if language.is_empty() || (ui_copy_missing && missing_for_reply.len() == 1)
+    {
+        format!(
+            "WRITING VOICE CHECK: UI/website/app/locale files edited; no {keys} load since {since}. Load missing Skill keys (or SKILL.md) and re-check."
+        )
+    } else {
+        let ui_suffix = if ui_copy_missing {
+            " UI/website/app/locale files edited."
+        } else {
+            ""
+        };
+        format!(
+            "WRITING VOICE CHECK: replies are {}; no {keys} load since {since}.{ui_suffix} Load missing Skill keys (or SKILL.md) and re-check.",
+            voice_display_name(language)
+        )
+    };
     if !artifact_note.is_empty() {
         block_msg.push('\n');
         block_msg.push_str(&artifact_note);
@@ -473,32 +541,26 @@ fn evaluate_stop_voice(
 
 static VOICE_READ_REGEXES: LazyLock<HashMap<&'static str, Option<Regex>>> = LazyLock::new(|| {
     let mut map = HashMap::new();
-    for lang_name in ["persian", "russian", "english"] {
-        for spec in voice_specs(lang_name) {
-            map.insert(spec.read_pattern, Regex::new(spec.read_pattern).ok());
-        }
+    for spec in all_voice_specs() {
+        map.insert(spec.read_pattern, Regex::new(spec.read_pattern).ok());
     }
     map
 });
 
 fn record_skill_or_read(item: &TranscriptToolEvent, loaded: &mut HashMap<&'static str, bool>) {
-    for lang_name in ["persian", "russian", "english"] {
-        for spec in voice_specs(lang_name) {
-            if item.kind == TranscriptEventKind::Skill {
-                let bare = spec.key.rsplit(':').next().unwrap_or(spec.key);
-                if item.value.eq_ignore_ascii_case(spec.key)
-                    || item.value.eq_ignore_ascii_case(bare)
-                {
-                    loaded.insert(spec.key, true);
-                }
-            } else if item.kind == TranscriptEventKind::Read
-                && VOICE_READ_REGEXES
-                    .get(spec.read_pattern)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|re| re.is_match(&item.value))
-            {
+    for spec in all_voice_specs() {
+        if item.kind == TranscriptEventKind::Skill {
+            let bare = spec.key.rsplit(':').next().unwrap_or(spec.key);
+            if item.value.eq_ignore_ascii_case(spec.key) || item.value.eq_ignore_ascii_case(bare) {
                 loaded.insert(spec.key, true);
             }
+        } else if item.kind == TranscriptEventKind::Read
+            && VOICE_READ_REGEXES
+                .get(spec.read_pattern)
+                .and_then(Option::as_ref)
+                .is_some_and(|re| re.is_match(&item.value))
+        {
+            loaded.insert(spec.key, true);
         }
     }
 }
@@ -594,17 +656,28 @@ fn check_code_comment_voice(ctx: &StopVoiceCtx<'_>) -> Option<HookOutput> {
 }
 
 fn contains_skill_token(skills_value: &str, bare: &str) -> bool {
-    let escaped = regex::escape(bare);
-    let Ok(re) = RegexBuilder::new(&escaped).case_insensitive(true).build() else {
+    if bare.is_empty() || !bare.is_ascii() {
         return false;
-    };
+    }
+    let hay = skills_value.as_bytes();
+    let needle = bare.as_bytes();
+    if needle.len() > hay.len() {
+        return false;
+    }
     let is_token_char = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '-';
-    for m in re.find_iter(skills_value) {
-        let before_ok = skills_value[..m.start()]
+    for start in 0..=(hay.len() - needle.len()) {
+        let end = start + needle.len();
+        if !skills_value.is_char_boundary(start)
+            || !skills_value.is_char_boundary(end)
+            || !hay[start..end].eq_ignore_ascii_case(needle)
+        {
+            continue;
+        }
+        let before_ok = skills_value[..start]
             .chars()
             .next_back()
             .is_none_or(|c| !is_token_char(c));
-        let after_ok = skills_value[m.end()..]
+        let after_ok = skills_value[end..]
             .chars()
             .next()
             .is_none_or(|c| !is_token_char(c));

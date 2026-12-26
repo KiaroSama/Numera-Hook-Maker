@@ -621,54 +621,65 @@ pub fn get_project_env_files(project_root: &Path, excluded_dirs: &[&str]) -> Vec
     };
 
     let mut out = Vec::new();
-    let iter = WalkDir::new(&root_clean)
-        .follow_links(false)
-        .max_depth(32)
-        .into_iter()
-        .filter_entry(|entry: &DirEntry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            if entry.file_type().is_symlink() {
-                return false;
-            }
-            if cfg!(windows) && is_reparse_or_symlink(entry.path()) {
-                return false;
-            }
-            if entry.file_type().is_dir() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if excl_set.contains(&name)
-                    || test_is_marker_pruned_directory(&entry.path().to_string_lossy())
-                {
-                    return false;
-                }
-            }
-            true
-        });
-
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root_clean.clone(), 0)];
     let started = std::time::Instant::now();
     let mut visited = 0usize;
-    for entry in iter.flatten() {
-        visited += 1;
-        if visited > 50_000 || started.elapsed() > std::time::Duration::from_secs(10) {
-            break;
-        }
-        if entry.file_type().is_dir() {
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 50_000 || started.elapsed() > std::time::Duration::from_secs(10) {
+                break 'walk;
+            }
+            #[cfg(windows)]
+            let is_dir = {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if is_reparse_metadata(&meta) {
+                    continue;
+                }
+                meta.is_dir()
+            };
+            #[cfg(not(windows))]
+            let is_dir = {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                ft.is_dir()
+            };
+            let path = entry.path();
+            let leaf = entry.file_name().to_string_lossy().into_owned();
+            if is_dir {
+                if depth + 1 >= 32 {
+                    continue;
+                }
+                let lower = leaf.to_ascii_lowercase();
+                if excl_set.contains(&lower)
+                    || test_is_marker_pruned_directory(&path.to_string_lossy())
+                {
+                    continue;
+                }
+                stack.push((path, depth + 1));
+                continue;
+            }
+            if !leaf.to_ascii_lowercase().starts_with(".env") || template_re.is_match(&leaf) {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&root_clean)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or(leaf);
+            out.push(ProjectEnvFile {
+                full_name: path,
+                name: rel,
+            });
         }
-        let leaf = entry.file_name().to_string_lossy().into_owned();
-        if !leaf.to_ascii_lowercase().starts_with(".env") || template_re.is_match(&leaf) {
-            continue;
-        }
-        let full = entry.into_path();
-        let rel = full
-            .strip_prefix(&root_clean)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or(leaf);
-        out.push(ProjectEnvFile {
-            full_name: full,
-            name: rel,
-        });
     }
 
     out.sort_by(|a, b| {

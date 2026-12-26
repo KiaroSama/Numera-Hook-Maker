@@ -325,6 +325,22 @@ fn writing_voice_execute_covers_session_prompt_stop_comments_and_rtl() {
         let s_out = writing_voice_check::execute(&start, Some(ClientId::Claude));
         assert_eq!(s_out.kind, HookResultKind::Context);
         assert!(s_out.message.contains("compacted"));
+        for required in [
+            "anthropic-skills:persian",
+            "persian-writing:persian-writing",
+            "anthropic-skills:great-russian",
+            "humanizer:humanizer",
+            "avoid-ai-writing:avoid-ai-writing",
+            "ux-writing:ux-writing",
+            "انجام شد:",
+            "باقی‌مانده:",
+        ] {
+            assert!(
+                s_out.message.contains(required),
+                "SessionStart missing {required}: {}",
+                s_out.message
+            );
+        }
 
         let start_resume = HookInput {
             source: Some("resume".to_owned()),
@@ -348,10 +364,27 @@ fn writing_voice_execute_covers_session_prompt_stop_comments_and_rtl() {
         assert_eq!(fa_out.kind, HookResultKind::Context);
         let fa_msg = &fa_out.message;
         assert!(fa_msg.contains("persian-writing"));
+        assert!(fa_msg.contains("avoid-ai-writing:avoid-ai-writing"));
         assert!(fa_msg.contains("English-only"));
-        // Dedup second Persian prompt in same session.
+        // Dedup second Persian non-UI prompt in same session.
         assert_eq!(
             writing_voice_check::execute(&ups_fa, Some(ClientId::Claude)).kind,
+            HookResultKind::Silent
+        );
+        // UI prompt adds ux-writing reminder once per session.
+        let ups_ui = HookInput {
+            hook_event_name: Some("UserPromptSubmit".to_owned()),
+            cwd: Some(cwd.to_owned()),
+            session_id: Some("vs-1".to_owned()),
+            prompt: Some("Update the button copy in our React website modal".to_owned()),
+            ..HookInput::default()
+        };
+        let ui_out = writing_voice_check::execute(&ups_ui, Some(ClientId::Claude));
+        assert_eq!(ui_out.kind, HookResultKind::Context);
+        assert!(ui_out.message.contains("avoid-ai-writing:avoid-ai-writing"));
+        assert!(ui_out.message.contains("ux-writing:ux-writing"));
+        assert_eq!(
+            writing_voice_check::execute(&ups_ui, Some(ClientId::Claude)).kind,
             HookResultKind::Silent
         );
 
@@ -430,6 +463,10 @@ fn writing_voice_execute_covers_session_prompt_stop_comments_and_rtl() {
                     "Read",
                     json!({"file_path": "/skills/persian-writing/SKILL.md"}),
                 ),
+                tool_use_line(
+                    "Read",
+                    json!({"file_path": "/skills/avoid-ai-writing/SKILL.md"}),
+                ),
                 tool_use_line("Write", json!({"file_path": "GUIDE.md", "content": "ok"})),
             ],
         );
@@ -451,6 +488,144 @@ fn writing_voice_execute_covers_session_prompt_stop_comments_and_rtl() {
         // Direct API check for Persian doc with zero false positives.
         let valid_fa = "سلام دنیا\n```\n[RLI] \u{05D0}\n```\n";
         assert!(detect_corrupted_persian_rtl(valid_fa).is_empty());
+
+        // Stop blocks once when avoid-ai-writing is missing on an English prose reply.
+        let t_no_avoid = root_path.join("t-no-avoid.jsonl");
+        write_jsonl(
+            &t_no_avoid,
+            &[
+                prompt_line("Summarize our release changes"),
+                tool_use_line("Skill", json!({"skill": "humanizer:humanizer"})),
+            ],
+        );
+        let stop_no_avoid = HookInput {
+            hook_event_name: Some("Stop".to_owned()),
+            cwd: Some(cwd.to_owned()),
+            session_id: Some("vs-stop-avoid".to_owned()),
+            transcript_path: Some(t_no_avoid.to_str().unwrap().to_owned()),
+            ..HookInput::default()
+        };
+        let na_out = writing_voice_check::execute(&stop_no_avoid, Some(ClientId::Claude));
+        assert_eq!(na_out.kind, HookResultKind::Block);
+        assert!(na_out.message.contains("avoid-ai-writing:avoid-ai-writing"));
+        // Repeat with same fingerprint stays silent.
+        assert_eq!(
+            writing_voice_check::execute(&stop_no_avoid, Some(ClientId::Claude)).kind,
+            HookResultKind::Silent
+        );
+
+        // Passes when avoid-ai-writing is loaded via Read of SKILL.md.
+        let t_avoid_read = root_path.join("t-avoid-read.jsonl");
+        write_jsonl(
+            &t_avoid_read,
+            &[
+                prompt_line("Summarize our release changes"),
+                tool_use_line("Skill", json!({"skill": "humanizer"})),
+                tool_use_line(
+                    "Read",
+                    json!({"file_path": "/plugins/avoid-ai-writing/skills/avoid-ai-writing/SKILL.md"}),
+                ),
+            ],
+        );
+        let stop_avoid_read = HookInput {
+            hook_event_name: Some("Stop".to_owned()),
+            cwd: Some(cwd.to_owned()),
+            session_id: Some("vs-stop-avoid-read".to_owned()),
+            transcript_path: Some(t_avoid_read.to_str().unwrap().to_owned()),
+            ..HookInput::default()
+        };
+        assert_eq!(
+            writing_voice_check::execute(&stop_avoid_read, Some(ClientId::Claude)).kind,
+            HookResultKind::Silent
+        );
+
+        // Stop blocks once when ux-writing is missing after editing UI/locale files.
+        for ui_file in ["src/App.tsx", "web/index.html", "locales/en.json"] {
+            let t_ui = root_path.join(format!("t-ui-{}.jsonl", ui_file.replace(['/', '.'], "-")));
+            write_jsonl(
+                &t_ui,
+                &[
+                    prompt_line("Update copy"),
+                    tool_use_line("Skill", json!({"skill": "humanizer"})),
+                    tool_use_line("Skill", json!({"skill": "avoid-ai-writing"})),
+                    tool_use_line("Write", json!({"file_path": ui_file, "content": "ok"})),
+                ],
+            );
+            let stop_ui = HookInput {
+                hook_event_name: Some("Stop".to_owned()),
+                cwd: Some(cwd.to_owned()),
+                session_id: Some(format!("vs-stop-ui-{ui_file}")),
+                transcript_path: Some(t_ui.to_str().unwrap().to_owned()),
+                ..HookInput::default()
+            };
+            let ui_block = writing_voice_check::execute(&stop_ui, Some(ClientId::Claude));
+            assert_eq!(ui_block.kind, HookResultKind::Block, "{ui_file}");
+            assert!(
+                ui_block.message.contains("ux-writing:ux-writing"),
+                "{ui_file}: {}",
+                ui_block.message
+            );
+        }
+
+        // Passes when ux-writing is loaded via Read of SKILL.md.
+        let t_ux_read = root_path.join("t-ux-read.jsonl");
+        write_jsonl(
+            &t_ux_read,
+            &[
+                prompt_line("Update copy"),
+                tool_use_line("Skill", json!({"skill": "humanizer"})),
+                tool_use_line("Skill", json!({"skill": "avoid-ai-writing"})),
+                tool_use_line(
+                    "Read",
+                    json!({"file_path": "/plugins/ux-writing/skills/ux-writing/SKILL.md"}),
+                ),
+                tool_use_line(
+                    "Write",
+                    json!({"file_path": "src/App.tsx", "content": "ok"}),
+                ),
+            ],
+        );
+        let stop_ux_read = HookInput {
+            hook_event_name: Some("Stop".to_owned()),
+            cwd: Some(cwd.to_owned()),
+            session_id: Some("vs-stop-ux-read".to_owned()),
+            transcript_path: Some(t_ux_read.to_str().unwrap().to_owned()),
+            ..HookInput::default()
+        };
+        assert_eq!(
+            writing_voice_check::execute(&stop_ux_read, Some(ClientId::Claude)).kind,
+            HookResultKind::Silent
+        );
+
+        // Pure non-UI backend .rs / .py writes do NOT trigger ux-writing.
+        let t_backend = root_path.join("t-backend.jsonl");
+        write_jsonl(
+            &t_backend,
+            &[
+                prompt_line("Refactor parser logic"),
+                tool_use_line("Skill", json!({"skill": "humanizer"})),
+                tool_use_line("Skill", json!({"skill": "avoid-ai-writing"})),
+                tool_use_line(
+                    "Write",
+                    json!({"file_path": "src/lib.rs", "content": "fn f() {}"}),
+                ),
+                tool_use_line(
+                    "Write",
+                    json!({"file_path": "scripts/tool.py", "content": "x = 1"}),
+                ),
+            ],
+        );
+        let stop_backend = HookInput {
+            hook_event_name: Some("Stop".to_owned()),
+            cwd: Some(cwd.to_owned()),
+            session_id: Some("vs-stop-backend".to_owned()),
+            transcript_path: Some(t_backend.to_str().unwrap().to_owned()),
+            ..HookInput::default()
+        };
+        assert_eq!(
+            writing_voice_check::execute(&stop_backend, Some(ClientId::Claude)).kind,
+            HookResultKind::Silent
+        );
         return;
     }
 
