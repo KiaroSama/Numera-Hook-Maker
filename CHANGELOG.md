@@ -14,6 +14,10 @@
 - Dependencies: update `proc-macro2` `1.0.107 -> 1.0.108` (`cc 1.16.0` intentionally skipped because it pulls in `tokio v1.55.0`).
 - Docs: update `docs/HOOKS.md`, `docs/HOOKS-FA.md`, `README.md`, `README-FA.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml` for V114 and `2.5.6`, and remove obsolete `"PowerShell help text"` phrasing.
 
+### Fixed
+
+- `nhm-core/src/json_io.rs`: retry transient `PermissionDenied` and Windows `ERROR_SHARING_VIOLATION` (`32`) errors in `acquire_file_lock` and `persist_json` to prevent intermittent concurrent route-update failures on Windows.
+
 ### Performance
 
 - `Writing-Voice-Check`: replace dynamic `RegexBuilder::new` compilation in `contains_skill_token` with zero-allocation ASCII case-insensitive token-boundary matching.

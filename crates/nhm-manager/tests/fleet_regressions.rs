@@ -267,8 +267,8 @@ fn regression_route_updates_serialize() {
                 false,
             )
         });
-        assert!(left.join().unwrap().is_ok());
-        assert!(right.join().unwrap().is_ok());
+        left.join().unwrap().expect("left route update");
+        right.join().unwrap().expect("right route update");
     });
     let roots = nhm_manager::relocate::get_sync_config_roots(&config);
     assert!(

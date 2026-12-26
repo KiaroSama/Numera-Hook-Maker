@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
@@ -42,16 +42,32 @@ pub fn acquire_file_lock(target_path: &Path, timeout_ms: u64) -> Result<FileLock
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create lock directory: {err}"))?;
     }
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|err| format!("failed to open lock file {}: {err}", lock_path.display()))?;
-
     let start = Instant::now();
     let deadline = Duration::from_millis(timeout_ms);
+    let file = loop {
+        match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+        {
+            Ok(file) => break file,
+            Err(err)
+                if (err.kind() == ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(32))
+                    && start.elapsed() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(LOCK_POLL_INTERVAL_MS));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "failed to open lock file {}: {err}",
+                    lock_path.display()
+                ));
+            }
+        }
+    };
     loop {
         match file.try_lock_exclusive() {
             Ok(()) => {
@@ -198,8 +214,23 @@ fn persist_json(value: Value, target: &Path, parent: &Path, path: &str) -> Resul
     temp.as_file()
         .sync_all()
         .map_err(|err| format!("failed to sync temp JSON for {path}: {err}"))?;
-    temp.persist(target)
-        .map_err(|err| format!("failed to persist JSON to {path}: {}", err.error))?;
+    let mut pending = temp;
+    for attempt in 0..10 {
+        match pending.persist(target) {
+            Ok(_) => return Ok(Value::Null),
+            Err(err)
+                if attempt < 9
+                    && (err.error.kind() == ErrorKind::PermissionDenied
+                        || err.error.raw_os_error() == Some(32)) =>
+            {
+                pending = err.file;
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(err) => {
+                return Err(format!("failed to persist JSON to {path}: {}", err.error));
+            }
+        }
+    }
     Ok(Value::Null)
 }
 
