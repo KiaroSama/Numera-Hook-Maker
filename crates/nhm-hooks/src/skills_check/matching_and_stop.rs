@@ -14,6 +14,42 @@ static RE_OXLINT_PROMPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     )
     .ok()
 });
+static RE_PERSIAN_PLUGIN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:persian|farsi)\b[^.\r\n]{0,48}\b(?:text|(?:bot |ui )?copy|prose|doc(?:ument)?s?|writ\w*|translat\w*)\b|[\u0600-\u06ff]{3}[^\r\n]{0,30}[\u0600-\u06ff]{3}",
+    )
+    .ok()
+});
+static RE_COMIC_BUILD: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:adapt|turn|convert)\w*\b[^.\r\n]{0,100}\b(?:into|to)\s+(?:an?\s+)?(?:english\s+)?(?:comic|manga|webtoon)\b",
+    )
+    .ok()
+});
+static RE_COMIC_COLOR: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\bcolori[sz]\w*\b[^\r\n]{0,80}\b(?:comics?|manga|manhwa|manhua)\b|\b(?:comics?|manga|manhwa|manhua)\b[^\r\n]{0,80}\bcolori[sz]\w*\b",
+    )
+    .ok()
+});
+static RE_NVSF: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:burn(?:ed|t)[ -]in|hard[- ]?coded|hard)[ -]+(?:video[ -]+)?subtitles?\b|\bnvsf(?:-(?:doctor|extract|project|queue))?\b",
+    )
+    .ok()
+});
+static RE_AVOID_AI_WRITING: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:avoid[- ]ai[- ]writing|humaniz\w*|de-?ai|ai[- ]?isms?|readme|changelog|documentation|prose|blog\s+post|release\s+notes|copywrit\w*)\b",
+    )
+    .ok()
+});
+static RE_UX_WRITING: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:ux[- ]?writing|microcopy|ui\s+copy|interface\s+copy|button\s+(?:label|copy)|empty\s+state|error\s+message|dialog|modal|toast|tooltip|placeholder|onboarding|website|web\s+app|desktop\s+app|mobile\s+app)\b|متن\s+رابط|رابط\s+کاربری|دکمه|دیالوگ|مودال",
+    )
+    .ok()
+});
 
 use super::index_drift::test_skill_candidate;
 use super::{LocalSkillEntry, SkillIndex};
@@ -317,49 +353,46 @@ pub(super) fn match_prompt_skills(
     let is_oxlint = is_oxlint_prompt(&stripped);
     let is_product_review = is_product_review_prompt(&stripped);
 
+    let special_plugin_rules: &[(&str, Option<&Regex>)] = &[
+        (
+            "persian-writing:persian-writing",
+            RE_PERSIAN_PLUGIN.as_ref(),
+        ),
+        (
+            "avoid-ai-writing:avoid-ai-writing",
+            RE_AVOID_AI_WRITING.as_ref(),
+        ),
+        ("ux-writing:ux-writing", RE_UX_WRITING.as_ref()),
+        (
+            "numera-comic-builder:numera-comic-builder",
+            RE_COMIC_BUILD.as_ref(),
+        ),
+        (
+            "numera-comic-colorizer:numera-comic-colorizer",
+            RE_COMIC_COLOR.as_ref(),
+        ),
+        (
+            "numera-video-sub-finder:numera-video-sub-finder",
+            RE_NVSF.as_ref(),
+        ),
+    ];
+    let has_special = special_plugin_rules
+        .iter()
+        .any(|(_, re)| re.is_some_and(|r| r.is_match(&stripped)));
+
     if tokens.is_empty()
         && !is_rust
         && !is_android_apk
         && !is_sofa
         && !is_oxlint
         && !is_product_review
+        && !has_special
     {
         return (Vec::new(), Vec::new());
     }
 
     let mut installed: Vec<InstalledMatch> = Vec::new();
     let mut library: Vec<LibraryMatch> = Vec::new();
-    let persian_re = Regex::new(
-        r"(?i)\b(?:persian|farsi)\b[^.\r\n]{0,48}\b(?:text|(?:bot |ui )?copy|prose|doc(?:ument)?s?|writ\w*|translat\w*)\b|[\u0600-\u06ff]{3}[^\r\n]{0,30}[\u0600-\u06ff]{3}",
-    )
-    .ok();
-    let comic_build_re = Regex::new(
-        r"(?i)\b(?:adapt|turn|convert)\w*\b[^.\r\n]{0,100}\b(?:into|to)\s+(?:an?\s+)?(?:english\s+)?(?:comic|manga|webtoon)\b",
-    )
-    .ok();
-    let comic_color_re = Regex::new(
-        r"(?i)\bcolori[sz]\w*\b[^\r\n]{0,80}\b(?:comics?|manga|manhwa|manhua)\b|\b(?:comics?|manga|manhwa|manhua)\b[^\r\n]{0,80}\bcolori[sz]\w*\b",
-    )
-    .ok();
-    let nvsf_re = Regex::new(
-        r"(?i)\b(?:burn(?:ed|t)[ -]in|hard[- ]?coded|hard)[ -]+(?:video[ -]+)?subtitles?\b|\bnvsf(?:-(?:doctor|extract|project|queue))?\b",
-    )
-    .ok();
-    let special_plugin_rules: &[(&str, Option<&Regex>)] = &[
-        ("persian-writing:persian-writing", persian_re.as_ref()),
-        (
-            "numera-comic-builder:numera-comic-builder",
-            comic_build_re.as_ref(),
-        ),
-        (
-            "numera-comic-colorizer:numera-comic-colorizer",
-            comic_color_re.as_ref(),
-        ),
-        (
-            "numera-video-sub-finder:numera-video-sub-finder",
-            nvsf_re.as_ref(),
-        ),
-    ];
     let product_review_skills: &[&str] = &[
         "product-engineer:ux-review",
         "product-engineer:happy-path-audit",
@@ -660,6 +693,8 @@ mod parity_tests {
                 make_plugin("product-engineer", "unhappy-paths"),
                 make_plugin("product-engineer", "accessibility-audit"),
                 make_plugin("product-engineer", "flow-test"),
+                make_plugin("avoid-ai-writing", "avoid-ai-writing"),
+                make_plugin("ux-writing", "ux-writing"),
             ],
             ..SkillIndex::default()
         };
@@ -718,6 +753,42 @@ mod parity_tests {
             ux_offered
                 .iter()
                 .any(|m| m.name == "product-engineer:accessibility-audit")
+        );
+
+        let (prose_offered, _) = match_prompt_skills(
+            "Polish the README documentation prose",
+            &BTreeMap::new(),
+            &index,
+            &HashSet::new(),
+        );
+        assert!(
+            prose_offered
+                .iter()
+                .any(|m| m.name == "avoid-ai-writing:avoid-ai-writing")
+        );
+
+        let (ui_copy_offered, _) = match_prompt_skills(
+            "Improve the button label and modal error message on our website",
+            &BTreeMap::new(),
+            &index,
+            &HashSet::new(),
+        );
+        assert!(
+            ui_copy_offered
+                .iter()
+                .any(|m| m.name == "ux-writing:ux-writing")
+        );
+
+        let (fa_ui_offered, _) = match_prompt_skills(
+            "متن رابط کاربری دکمه و مودال را اصلاح کن",
+            &BTreeMap::new(),
+            &index,
+            &HashSet::new(),
+        );
+        assert!(
+            fa_ui_offered
+                .iter()
+                .any(|m| m.name == "ux-writing:ux-writing")
         );
     }
 }

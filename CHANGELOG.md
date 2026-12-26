@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.5.7] - 2026-12-26
+
+### Added
+
+- `Skills-Check`: add direct V114 prompt routing for `avoid-ai-writing:avoid-ai-writing` and `ux-writing:ux-writing` (including pure-Persian UI prompts where ASCII token lists are empty), plus regression tests.
+
+### Changed
+
+- Dependencies: update `cc` `1.15.0 -> 1.16.0` (verified zero `tokio` added to `Cargo.lock`).
+- Docs: update `docs/HOOKS.md`, `docs/HOOKS-FA.md`, `README.md`, `README-FA.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml` for `2.5.7` and direct V114 writing-skill routing.
+
+### Performance
+
+- `Skills-Check`: hoist `RE_PERSIAN_PLUGIN`, `RE_COMIC_BUILD`, `RE_COMIC_COLOR`, and `RE_NVSF` from per-call `Regex::new` to module-level `LazyLock` statics in `matching_and_stop.rs`.
+
 ## [2.5.6] - 2026-12-26
 
 ### Added

@@ -71,7 +71,7 @@ body:
     attributes:
       label: Binary version
       description: Output of the binary or launcher with --version.
-      placeholder: Numera Hook Maker 2.5.6
+      placeholder: Numera Hook Maker 2.5.7
     validations:
       required: true
   - type: dropdown
