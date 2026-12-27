@@ -114,12 +114,10 @@ impl WindowsJobGuard {
                 std::ptr::null_mut(),
             )
         };
-        (ok != 0).then(|| {
-            (
-                (info.TotalUserTime as f64 + info.TotalKernelTime as f64) / 10_000_000.0,
-                info.ActiveProcesses as usize,
-            )
-        })
+        (ok != 0).then_some((
+            (info.TotalUserTime as f64 + info.TotalKernelTime as f64) / 10_000_000.0,
+            info.ActiveProcesses as usize,
+        ))
     }
 
     pub fn peak_memory_mb(&self) -> Option<f64> {

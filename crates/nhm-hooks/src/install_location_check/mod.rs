@@ -188,7 +188,7 @@ pub fn get_install_advisories(
                 ));
             } else {
                 lines.push(format!(
-                    "{head}BEFORE install/cleanup: global-environment-rules.md/global-project-lifecycle-rules.md FULL. Approved root/new G:\\Program Files\\<program-name>; ask if unavailable/different. Path!=consent."
+                    "{head}BEFORE install/cleanup: global-environment-rules.md/global-project-lifecycle-rules.md FULL. Approved root/new H:\\Program Files\\<program-name> / H:\\Programming Languages\\ / H:\\AI Tools\\; ask if unavailable/different. Path!=consent."
                 ));
             }
         }

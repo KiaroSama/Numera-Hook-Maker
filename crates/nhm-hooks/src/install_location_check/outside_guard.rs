@@ -1,26 +1,21 @@
 //! V107 outside-project (`tmp`/`Program`/unquoted spaces), V108 APK unpack/repack,
-//! and V112 protected shared reusable cache / NTFS junction wipe guards.
+//! and V115 protected shared reusable cache / NTFS junction wipe guards.
 
 use super::families::PolicyWarning;
 use super::physical_path::resolve_physical_path;
 
 const PROTECTED_SHARED_CACHES: &[&str] = &[
-    "g:/program files/rust/cargo/registry",
-    "g:/program files/rust/cargo/git",
-    "g:/program files/rust/sccache",
-    "g:/program files/uv/cache",
-    "g:/program files/pip/cache",
-    "g:/program files/pnpm/store",
-    "g:/program files/npm/cache",
-    "g:/program files/ms-playwright",
+    "h:/programming languages/rust/cargo/registry",
+    "h:/programming languages/rust/cargo/git",
+    "h:/programming languages/rust/sccache",
+    "h:/programming languages/python/uv/cache",
+    "h:/programming languages/python/pip/cache",
+    "h:/programming languages/nodejs/pnpm/store",
+    "h:/programming languages/nodejs/npm/cache",
+    "h:/ai tools/ms-playwright",
 ];
 
-const PROTECTED_JUNCTIONS: &[&str] = &[
-    "c:/users/mobin/.cargo",
-    "c:/users/mobin/.rustup",
-    "c:/users/mobin/appdata/local/rust-anything/target",
-    "c:/users/mobin/.fast-anything",
-];
+const PROTECTED_JUNCTIONS: &[&str] = &["c:/users/mobin/.fast-anything"];
 
 const FAST_ANYTHING_PROFILE_PREFIX: &str = "fast-anything-rust-profile";
 
@@ -533,9 +528,11 @@ fn is_protected_cache_or_junction(raw_target: &str) -> bool {
             return true;
         }
         let phys = resolve_physical_path(&candidate);
-        let (phys_lex, _) = canonical_lex_cross_platform(&phys);
-        if path_matches_protected(&phys_lex.to_ascii_lowercase()) {
-            return true;
+        if phys != candidate {
+            let (phys_lex, _) = canonical_lex_cross_platform(&phys);
+            if path_matches_protected(&phys_lex.to_ascii_lowercase()) {
+                return true;
+            }
         }
     }
     false
@@ -599,7 +596,7 @@ fn collect_protected_cache_wipe_warnings(
             out.push(PolicyWarning {
                 key: "protected-shared-cache-wipe".to_owned(),
                 message: format!(
-                    "PROTECTED CACHE/JUNCTION: never delete shared reusable cache or C:->G: NTFS junction `{cleaned}`. See global-project-lifecycle-rules.md Cleanup; rely on RustCacheSweepWeekly (sweep-rust-cache.ps1 -Days 14)."
+                    "PROTECTED CACHE/JUNCTION: never delete shared reusable cache or C:->H: NTFS junction `{cleaned}`. See global-project-lifecycle-rules.md Cleanup; rely on RustCacheSweepWeekly (sweep-rust-cache.ps1 -Days 14)."
                 ),
             });
             break;
@@ -707,19 +704,18 @@ mod tests {
     fn flags_protected_shared_caches_and_junctions_but_allows_project_caches() {
         let root = r"G:\Repos\demo";
         for cmd in [
-            r#"Remove-Item -Recurse -Force "G:\Program Files\Rust\sccache""#,
-            r#"rm -rf "C:\Users\mobin\.cargo\registry""#,
+            r#"Remove-Item -Recurse -Force "H:\Programming Languages\Rust\sccache""#,
+            r#"rm -rf "H:\Programming Languages\Rust\cargo\registry""#,
+            r#"rm -rf "H:\Programming Languages\Rust\cargo\git""#,
             r#"Remove-Item -Recurse "$env:TEMP\fast-anything-rust-profile-*""#,
             r#"rm -rf "%TEMP%\fast-anything-rust-profile-123""#,
             r#"rm -rf "C:\Users\mobin\.fast-anything""#,
-            r#"rd /s /q "C:\Users\mobin\.rustup""#,
-            r#"Remove-Item -Recurse "C:\Users\mobin\AppData\Local\rust-anything\target""#,
-            r#"python -c "import shutil; shutil.rmtree(r'G:\Program Files\uv\cache')""#,
-            r#"ri -Recurse -Force "G:\Program Files\pnpm\store""#,
-            r#"Remove-Item -Recurse -Force "G:\Program Files\npm\cache""#,
-            r#"rm -rf "G:/Program Files/npm/cache""#,
-            r#"del /s /q "G:\Program Files\ms-playwright\*""#,
-            r#"rm -rf "G:\Program Files\pip\cache""#,
+            r#"python -c "import shutil; shutil.rmtree(r'H:\Programming Languages\python\uv\cache')""#,
+            r#"ri -Recurse -Force "H:\Programming Languages\nodejs\pnpm\store\v11""#,
+            r#"Remove-Item -Recurse -Force "H:\Programming Languages\nodejs\npm\cache""#,
+            r#"rm -rf "H:/Programming Languages/nodejs/npm/cache""#,
+            r#"del /s /q "H:\AI Tools\ms-playwright\*""#,
+            r#"rm -rf "H:\Programming Languages\python\pip\cache""#,
         ] {
             assert!(
                 warns(cmd, root)

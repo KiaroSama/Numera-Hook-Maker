@@ -57,7 +57,7 @@ fn collect_cargo_config_warnings(wsl: bool, tokens: &[String], out: &mut Vec<Pol
     let expected = if wsl {
         "/home/mobin/.cache/rust-build-cache/linux"
     } else {
-        "G:/Program Files/Rust/Rust Build Cache/windows"
+        "H:/Programming Languages/Rust/Rust Build Cache/windows"
     };
     if wsl {
         let default = "/home/mobin/.cargo/config.toml";
@@ -66,8 +66,8 @@ fn collect_cargo_config_warnings(wsl: bool, tokens: &[String], out: &mut Vec<Pol
         if path.is_empty() && (Path::new(default).is_file() || mentioned) {
             path = default.to_owned();
         }
-    } else if path.is_empty() && Path::new(r"G:\Program Files\Rust\cargo").is_dir() {
-        path = r"G:\Program Files\Rust\cargo\config.toml".to_owned();
+    } else if path.is_empty() && Path::new(r"H:\Programming Languages\Rust\cargo").is_dir() {
+        path = r"H:\Programming Languages\Rust\cargo\config.toml".to_owned();
     }
     if path.is_empty() {
         return;
@@ -134,7 +134,7 @@ fn collect_cargo_cache_warnings(tokens_in: &[String], out: &mut Vec<PolicyWarnin
     {
         out.push(PolicyWarning {
             key: "cargo-incremental-enabled".to_owned(),
-            message: "SSD/SCCACHE: do not set CARGO_INCREMENTAL=1; keep CARGO_INCREMENTAL=0 for global sccache (G:\\Program Files\\Rust\\cargo\\config.toml).".to_owned(),
+            message: "SSD/SCCACHE: do not set CARGO_INCREMENTAL=1; keep CARGO_INCREMENTAL=0 for global sccache (H:\\Programming Languages\\Rust\\cargo\\config.toml).".to_owned(),
         });
     }
 
@@ -514,7 +514,7 @@ pub fn get_segment_policy_warnings(
     {
         out.push(PolicyWarning {
             key: "npm-cache-clean".to_owned(),
-            message: "SSD/NPM CACHE: avoid `npm cache clean` (wipes offline G:\\Program Files\\npm\\cache); use `npm cache verify` instead.".to_owned(),
+            message: "SSD/NPM CACHE: avoid `npm cache clean` (wipes offline H:\\Programming Languages\\nodejs\\npm\\cache); use `npm cache verify` instead.".to_owned(),
         });
     }
 
@@ -593,7 +593,7 @@ mod tests {
         assert!(warn_keys("uv cache clean").contains(&"uv-cache-clean".to_owned()));
         assert!(warn_keys("uv cache clean --force").contains(&"uv-cache-clean".to_owned()));
         assert!(
-            warn_keys(r#"uv cache clean --cache-dir "G:\Program Files\uv\cache""#)
+            warn_keys(r#"uv cache clean --cache-dir "H:\Programming Languages\python\uv\cache""#)
                 .contains(&"uv-cache-clean".to_owned())
         );
         assert!(!warn_keys("uv cache prune").contains(&"uv-cache-clean".to_owned()));

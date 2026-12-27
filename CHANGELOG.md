@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.5.8] - 2026-12-27
+
+### Changed
+
+- `Install-Location-Check`: align V115 `PROTECTED_SHARED_CACHES`, `PROTECTED_JUNCTIONS` (`C:\Users\mobin\.fast-anything` only), Windows Cargo `build-dir`/`config.toml` lookup, `CARGO_INCREMENTAL=1` and `npm cache clean` advisories, and approved-root guidance to the live `H:\` layout (`H:\Programming Languages\`, `H:\AI Tools\`, `H:\Program Files\`). `G:\Program Files\Hermes\config.yaml` and `G:\Program Files\Portable\Scripts` remain untouched on `G:`.
+- `Test-Temp-Cleanup` & `Test-Run-Guard`: update shared-cache warning label from `shared G: caches` to `shared H: caches`.
+- Toolchain & dependencies: align `Cargo.toml` `rust-version` (`1.101.0`) and README badges with `rust-toolchain.toml` (`1.101.0`); update `proc-macro2` `1.0.108 -> 1.0.112` and `syn` `3.0.10 -> 3.0.11` (skipping wasm-only `js-sys`/`wasm-bindgen*` which pull `tokio v1.55.0`).
+- Docs: update `docs/HOOKS.md`, `docs/HOOKS-FA.md`, `README.md`, `README-FA.md`, and `.github/ISSUE_TEMPLATE/bug_report.yml` for V115 `H:\` paths, live `H:\AI Tools\jq\jq.exe`, Rust `1.101.0`, and `2.5.8`.
+
+### Performance
+
+- `Install-Location-Check`: skip duplicate `canonical_lex_cross_platform` and lowercase allocations in `is_protected_cache_or_junction` when `resolve_physical_path` returns an unchanged path.
+
 ## [2.5.7] - 2026-12-26
 
 ### Added

@@ -12,7 +12,7 @@
 [![Proprietary software license](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![Latest Git tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![Latest signed release](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
-[![Built with Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](rust-toolchain.toml)
+[![Built with Rust 1.101.0](https://img.shields.io/badge/Rust-1.101.0-8b5cf6)](rust-toolchain.toml)
 [![64-bit Windows and Linux platforms](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2)](.github/workflows/release.yml)
 [![Install signed binary or launcher](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5)](#quick-start)
 [![Hook reference documentation](https://img.shields.io/badge/docs-Hook%20reference-0284c7)](docs/HOOKS.md)
@@ -106,7 +106,7 @@ openssl pkey -pubin -in publisher-key.pem -outform DER | openssl dgst -sha256
 Compare the displayed hash with the trusted value. Stop if they differ or the command fails. Then check the selected ZIP (substitute the downloaded filename).
 
 ```sh
-openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.7-linux-x64.zip.sig numera-hook-maker-2.5.7-linux-x64.zip
+openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.8-linux-x64.zip.sig numera-hook-maker-2.5.8-linux-x64.zip
 ```
 
 If all four ZIPs are present along with `SHA256SUMS` and `SHA256SUMS.sig`, verify the signed manifest with that same trusted key and check all listed hashes.

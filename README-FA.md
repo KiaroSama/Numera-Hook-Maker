@@ -12,7 +12,7 @@
 [![مجوز اختصاصی نرم‌افزار](https://img.shields.io/badge/license-Proprietary-2563eb)](LICENSE)
 [![آخرین تگ Git](https://img.shields.io/github/v/tag/KiaroSama/Numera-Hook-Maker?style=flat-square&color=c2415b&label=tag)](#releases-and-tags)
 [![آخرین نسخه امضاشده](https://img.shields.io/github/v/release/KiaroSama/Numera-Hook-Maker?style=flat-square&color=e11d48&label=release)](https://github.com/KiaroSama/Numera-Hook-Maker/releases)
-[![ساخته‌شده با Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6)](rust-toolchain.toml)
+[![ساخته‌شده با Rust 1.101.0](https://img.shields.io/badge/Rust-1.101.0-8b5cf6)](rust-toolchain.toml)
 [![پشتیبانی از ویندوز و لینوکس ۶۴بیتی](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2)](.github/workflows/release.yml)
 [![نصب باینری امضاشده و لانچر](https://img.shields.io/badge/install-Signed%20binary%20%2B%20launcher-4f46e5)](#شروع-کار)
 [![مرجع هوک‌ها](https://img.shields.io/badge/docs-Hook%20reference-0284c7)](docs/HOOKS-FA.md)
@@ -94,7 +94,7 @@ openssl pkey -pubin -in publisher-key.pem -outform DER | openssl dgst -sha256
 ‏⁧هش نمایش‌داده‌شده را با مقدار معتبر مقایسه کنید. اگر متفاوت بود یا فرمان خطا داد، ادامه ندهید. سپس امضای بسته را با نام واقعی فایل خود بررسی کنید.⁩
 
 ```sh
-openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.7-linux-x64.zip.sig numera-hook-maker-2.5.7-linux-x64.zip
+openssl dgst -sha256 -verify publisher-key.pem -signature numera-hook-maker-2.5.8-linux-x64.zip.sig numera-hook-maker-2.5.8-linux-x64.zip
 ```
 
 ‏⁧اگر هر چهار ZIP همراه با `SHA256SUMS` و `SHA256SUMS.sig` در دسترس است، با همان کلید معتبر، امضای فهرست و سپس هش همهٔ بسته‌ها را بررسی کنید.⁩
