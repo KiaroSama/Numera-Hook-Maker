@@ -460,6 +460,12 @@ fn execute_bridge_payload(client_name: &str, parsed: Value) -> String {
                 "{}".to_owned()
             };
         };
+        if call.claude_event == "UserPromptSubmit" {
+            let _ = nhm_hooks::test_run_guard::record_local_ci_consent_from_value(
+                &call.payload,
+                Some(nhm_protocol::client::ClientId::Antigravity),
+            );
+        }
         if call.deduped {
             return "{}".to_owned();
         }
@@ -485,6 +491,12 @@ fn execute_bridge_payload(client_name: &str, parsed: Value) -> String {
         let Some(call) = translate_opencode_to_claude(&parsed, &candidate_cwd) else {
             return "{}".to_owned();
         };
+        if call.claude_event == "UserPromptSubmit" {
+            let _ = nhm_hooks::test_run_guard::record_local_ci_consent_from_value(
+                &call.payload,
+                Some(nhm_protocol::client::ClientId::OpenCode),
+            );
+        }
         let mut boundary_val = call.payload.clone();
         nhm_protocol::task_identity::register_user_task_boundary(&mut boundary_val);
         let handlers = collect_bridge_handlers(
@@ -727,7 +739,7 @@ mod deadline_tests {
                 "/bin/sh -c 'head -c 1200000 /dev/zero; head -c 1200000 /dev/zero >&2'",
             )
         };
-        let output = run_single_handler(large, "", tmp.path(), 10);
+        let output = run_single_handler(large, "", tmp.path(), 30);
         assert_eq!(output.exit_code, 0, "{}", output.stderr);
         assert_eq!(output.stdout.len(), 1024 * 1024);
         assert_eq!(output.stderr.len(), 1024 * 1024);

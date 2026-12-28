@@ -126,6 +126,12 @@ pub const INSTALLED_EVENT_MIGRATIONS: &[EventMigrationRule] = &[
         from: &["SessionStart", "UserPromptSubmit", "Stop", "SubagentStop"],
         reason: "the prior shipped default had no PreToolUse, so mid-turn MCP pairing and carryover notices arrived only at Stop after the turn ended",
     },
+    EventMigrationRule {
+        version: 13,
+        hook: "Test-Run-Guard",
+        from: &["PreToolUse", "PostToolUse"],
+        reason: "the prior shipped default had no UserPromptSubmit, so ::allow-local-ci conversation consent was not persisted before PreToolUse",
+    },
 ];
 
 pub const HOOK_CATALOG: &[HookCatalogEntry] = &[
@@ -394,7 +400,7 @@ pub const HOOK_CATALOG: &[HookCatalogEntry] = &[
         label: "Test-Run-Guard",
         when: HookTimingWhen::Both,
         description: "current local consent; bounded, identity-safe runner",
-        recommended_events: &["PreToolUse", "PostToolUse"],
+        recommended_events: &["UserPromptSubmit", "PreToolUse", "PostToolUse"],
         explicit_timeout_seconds: Some(30),
         is_sync_engine: false,
         supports_native_pre_push: false,

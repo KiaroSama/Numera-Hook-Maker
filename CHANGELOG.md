@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.5.9] - 2026-12-28
+
+### Fixed
+
+- `Test-Run-Guard`: persist `::allow-local-ci "<abs root>" <test|build|ci|all>` directives from `UserPromptSubmit` / `PreInvocation` into conversation-scoped state (`TestRunGuard-consent-<hash>.json`) so `PreToolUse` honors them across separate turns, combined single-line submissions (including `,`, `;`, `&`, `&&`, `|`, `+`, `and`, and Persian `و`), slash/case/trailing-separator differences, and symlinks; keep in-project `--manifest-path` / `-C` / `--project-dir` values scoped for consent while keeping escaping/dynamic paths denied; emit secret-free `stderr` diagnostics on parse/lookup failures; clarify stale `projectFingerprint` messages (`files changed since test run (stale projectFingerprint)`).
+- Fleet catalog: register `Test-Run-Guard` on `UserPromptSubmit` alongside `PreToolUse` and `PostToolUse` (migration v13).
+- `Skills-Check`: allow internal `SKILL.md` symlinks strictly inside their plugin root (fixes `persian-writing@persian-writing skill unreadable`) while still rejecting escaping symlinks, and pass inferred plugin roots during index validation.
+- Tests & CI: raise `installer::bridges::deadline_tests` cold `powershell.exe` timeout from `10s` to `30s` to stop Windows CI runner flakes; update `.github/scripts/test_release_contract.py` fixture versions to `1.101.0` / `1.100.1`; add `antigravity_consent_bridge` end-to-end CLI test plus unit tests for separate/combined/stale consent and internal symlinks.
+
+### Performance
+
+- `Skills-Check`: parallelize `read_skill_index` hash validation and `build_skill_index` cache/library scans via `rayon` and `std::thread::scope`.
+
 ## [2.5.8] - 2026-12-27
 
 ### Changed

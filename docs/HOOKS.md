@@ -41,7 +41,7 @@ Hooks explain closing requirements such as `MCP used:`, `Skills used:` and the s
 | [`Dependency-Version-Check`](#dependency-version-check) | pre-task (SessionStart, UserPromptSubmit) + post-task (Stop, SubagentStop) | Detector / Advisory | flags outdated dependencies and requests a decision |
 | [`Test-Temp-Cleanup`](#test-temp-cleanup) | pre-task (SessionStart) + post-task (Stop; SubagentStop opt-in) | Detector / Advisory | reports residue for independently owned cleanup; deletes nothing |
 | [`Test-Plan-Check`](#test-plan-check) | pre-task (SessionStart, UserPromptSubmit) | Detector / Advisory | reports test-health risks before test or CI work |
-| [`Test-Run-Guard`](#test-run-guard) | before and after shell calls (PreToolUse, PostToolUse) | Advisory / Gate | refuses unapproved local CI, tests and builds; preserves runner safeguards |
+| [`Test-Run-Guard`](#test-run-guard) | prompt + before/after shell calls (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`) | Advisory / Gate | persists `::allow-local-ci` consent and refuses unapproved local CI, tests and builds |
 | [`Test-Completion-Check`](#test-completion-check) | post-task (Stop, SubagentStop) | Detector / Advisory; Gate for verified live/leaked processes | reports historical evidence without turning it into success |
 | [`Utf8-Encoding-Check`](#utf8-encoding-check) | pre-task (SessionStart) + post-task (Stop, SubagentStop) + native Git pre-push | Detector / Advisory | reports non-UTF-8 text; native stage exits 0 by default |
 | [`Docs-Freshness-Check`](#docs-freshness-check) | pre-task (SessionStart) + before git push (PreToolUse) + post-task (Stop) | Detector / Advisory | requests tracked-doc review and fingerprint-bound acknowledgment |
@@ -598,7 +598,9 @@ An invalid value is reported once in plain text and the default is used: a malfo
 ## `Test-Run-Guard`
 
 
-**Runs:** pre-task + post-task (PreToolUse, PostToolUse).
+**Runs:** prompt + pre-task + post-task (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`; fleet migration v13).
+
+`UserPromptSubmit` / `PreInvocation` persists `::allow-local-ci "<abs root>" <test|build|ci|all>` lines per conversation and normalized canonical root (supporting multiple directives on one line separated by whitespace, `,`, `;`, `&`, `&&`, `|`, `+`, `and`, or Persian `و`) into `TestRunGuard-consent-<hash>.json`, merging `build` and `test` into `ci`. Invalid or unmatched consent directives write concise secret-free diagnostics to `stderr`. When a test receipt differs only in `projectFingerprint`, `PostToolUse` reports that files changed since the test run (`outcome UNPROVEN`).
 
 Clean and untracked-only acquisition uses three Git launches with the exact ordinal v1 fingerprint, including space-path quoting. Initially tracked-dirty trees retain the four-launch route. Present-empty Git configuration is preserved from the environment block on both hosts; absent pairs refuse. The four-second admission deadline, physical-root checks and exact-root approval remain unchanged. See the [recovery contract](TEST-HOOK-RECOVERY.md).
 

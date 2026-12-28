@@ -17,6 +17,8 @@ struct TaskFileGuard {
 impl Drop for TaskFileGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        let lock_path = PathBuf::from(format!("{}.lock", self.path.to_string_lossy()));
+        let _ = fs::remove_file(&lock_path);
     }
 }
 
@@ -381,4 +383,204 @@ fn local_consent_supports_multiline_antigravity_case_and_multipart_text() {
     )
     .unwrap();
     assert_eq!(get_local_ci_consent(Some(&claude_in), &root), "");
+}
+
+#[test]
+fn antigravity_separate_consent_messages_authorize_dashboard_build_and_scope_to_session() {
+    use nhm_protocol::client::HookResultKind;
+    use uuid::Uuid;
+
+    let dir = tempdir().unwrap();
+    let root = normalize_path(&dir.path().to_string_lossy());
+    let alt_root = if cfg!(windows) {
+        format!("{}\\", root.replace('/', "\\").to_lowercase())
+    } else {
+        format!("{root}/")
+    };
+    let sid = format!("agy-sep-{}", Uuid::new_v4().simple());
+    let other_sid = format!("agy-other-{}", Uuid::new_v4().simple());
+    let _agy_guard = push_hook_client_override(Some(ClientId::Antigravity));
+    let _consent_cleanup = TaskFileGuard {
+        path: super::consent_state_path(ClientId::Antigravity, &sid),
+    };
+
+    for scope in ["test", "build"] {
+        let prompt =
+            format!("<USER_REQUEST>\n::allow-local-ci \"{alt_root}\" {scope}\n</USER_REQUEST>");
+        let ups = HookInput::from_value(json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": sid,
+            "cwd": root,
+            "prompt": prompt,
+        }))
+        .unwrap();
+        let out = super::super::execute(&ups, Some(ClientId::Antigravity));
+        assert_eq!(out.kind, HookResultKind::Silent);
+    }
+
+    let pre = HookInput::from_value(json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": sid,
+        "cwd": root,
+        "tool_name": "Bash",
+        "tool_input": {
+            "command": "cargo run --locked --manifest-path dashboard/Cargo.toml --bin dashboard-build"
+        }
+    }))
+    .unwrap();
+    let out = super::super::execute(&pre, Some(ClientId::Antigravity));
+    assert_eq!(out.kind, HookResultKind::Silent, "{}", out.message);
+
+    // Escaping --manifest-path outside the consented project root must stay denied.
+    let pre_escape = HookInput::from_value(json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": sid,
+        "cwd": root,
+        "tool_name": "Bash",
+        "tool_input": {
+            "command": "cargo run --locked --manifest-path ../outside/Cargo.toml --bin dashboard-build"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        super::super::execute(&pre_escape, Some(ClientId::Antigravity)).kind,
+        HookResultKind::Deny
+    );
+
+    // Different conversation must stay denied.
+    let pre_other = HookInput::from_value(json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": other_sid,
+        "cwd": root,
+        "tool_name": "Bash",
+        "tool_input": {
+            "command": "cargo run --locked --manifest-path dashboard/Cargo.toml --bin dashboard-build"
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        super::super::execute(&pre_other, Some(ClientId::Antigravity)).kind,
+        HookResultKind::Deny
+    );
+}
+
+#[test]
+fn antigravity_combined_persian_conjunction_message_authorizes_build_and_test() {
+    use nhm_protocol::client::HookResultKind;
+    use uuid::Uuid;
+
+    let dir = tempdir().unwrap();
+    let root = normalize_path(&dir.path().to_string_lossy());
+    let sid = format!("agy-comb-{}", Uuid::new_v4().simple());
+    let _agy_guard = push_hook_client_override(Some(ClientId::Antigravity));
+    let _consent_cleanup = TaskFileGuard {
+        path: super::consent_state_path(ClientId::Antigravity, &sid),
+    };
+
+    let ups = HookInput::from_value(json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": sid,
+        "cwd": root,
+        "prompt": format!(
+            "<USER_REQUEST>\n::allow-local-ci \"{root}\" build و ::allow-local-ci \"{root}\" test\n</USER_REQUEST>"
+        ),
+    }))
+    .unwrap();
+    assert_eq!(
+        super::super::execute(&ups, Some(ClientId::Antigravity)).kind,
+        HookResultKind::Silent
+    );
+
+    let pre_build = HookInput::from_value(json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": sid,
+        "cwd": root,
+        "tool_name": "Bash",
+        "tool_input": {
+            "command": "cargo run --locked --manifest-path dashboard/Cargo.toml --bin dashboard-build"
+        }
+    }))
+    .unwrap();
+    let out_build = super::super::execute(&pre_build, Some(ClientId::Antigravity));
+    assert_eq!(
+        out_build.kind,
+        HookResultKind::Silent,
+        "{}",
+        out_build.message
+    );
+
+    let pre_test = HookInput::from_value(json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": sid,
+        "cwd": root,
+        "tool_name": "Bash",
+        "tool_input": { "command": "cargo test --workspace" }
+    }))
+    .unwrap();
+    let out_test = super::super::execute(&pre_test, Some(ClientId::Antigravity));
+    assert_ne!(
+        out_test.kind,
+        HookResultKind::Deny,
+        "test consent should bypass local-ci deny gate: {}",
+        out_test.message
+    );
+}
+
+#[test]
+fn stale_project_fingerprint_reports_files_changed_since_test_run() {
+    use nhm_protocol::client::HookResultKind;
+    use uuid::Uuid;
+
+    let dir = tempdir().unwrap();
+    let root = normalize_path(&dir.path().to_string_lossy());
+    let state_fp = super::super::get_state_fingerprint_for(&root);
+    let project_key = nhm_protocol::stop_ledger::get_local_project_key(&root);
+    let run_id = Uuid::new_v4().simple().to_string();
+    let result_path = super::super::state_io::guard_state_dir()
+        .join(format!("TestRunGuard-result-{project_key}-{run_id}.json"));
+    let report_path = super::super::state_io::guard_state_dir()
+        .join(format!("TestRunGuard-report-{project_key}.txt"));
+    let _result_cleanup = TaskFileGuard {
+        path: result_path.clone(),
+    };
+    let _report_cleanup = TaskFileGuard { path: report_path };
+    let exe = "cargo";
+    let args_json = r#"["test","-p","demo"]"#;
+    let cmd_fp = super::super::get_command_fingerprint(
+        exe,
+        &["test".to_owned(), "-p".to_owned(), "demo".to_owned()],
+    );
+    fs::write(
+        &result_path,
+        json!({
+            "runId": run_id,
+            "projectKey": project_key,
+            "commandFingerprint": cmd_fp,
+            "projectFingerprint": "stale-fp-000",
+            "overall": "pass",
+            "exitCode": 0,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let cmd = format!(
+        "\"Numera Hook Maker.exe\" run-tests-guarded --file-path {exe} --arguments-json '{args_json}' --run-id {run_id} --project-fingerprint {state_fp} --working-directory \"{root}\" --result-path \"{}\"",
+        result_path.to_string_lossy()
+    );
+    let post = HookInput::from_value(json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": format!("stale-fp-{run_id}"),
+        "cwd": root,
+        "tool_name": "Bash",
+        "tool_input": { "command": cmd }
+    }))
+    .unwrap();
+    let out = super::super::execute(&post, Some(ClientId::Claude));
+    assert_eq!(out.kind, HookResultKind::Advisory);
+    assert!(
+        out.message
+            .contains("files changed since test run (stale projectFingerprint)"),
+        "{}",
+        out.message
+    );
 }

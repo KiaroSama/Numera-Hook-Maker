@@ -13,7 +13,7 @@ use super::desktop_skills::get_desktop_discovery;
 use super::discovery_clients::{ClaudePluginSurface, SkillOverrideState, get_plugin_skill_folders};
 use super::discovery_core::{
     DISCOVERY_MAX_SKILLS, SkillDiscoveryConfig, SkillIndex, add_discovered_skill,
-    convert_to_discovery_ticks, get_discovery_skill_hash, new_discovered_skill,
+    convert_to_discovery_ticks, get_discovery_skill_hash_within, new_discovered_skill,
     read_discovery_json,
 };
 
@@ -162,6 +162,7 @@ fn add_claude_plugin_skill(
     mut skill: DiscoveredSkill,
     key: &str,
     known: bool,
+    plugin_root: &Path,
     inv_map: &mut HashMap<String, Vec<usize>>,
 ) {
     skill.installation_key = key.to_owned();
@@ -169,7 +170,7 @@ fn add_claude_plugin_skill(
         skill.invocation.clear();
         skill.status = "unknown".to_owned();
     }
-    let hash = get_discovery_skill_hash(Path::new(&skill.path));
+    let hash = get_discovery_skill_hash_within(Path::new(&skill.path), Some(plugin_root));
     skill.definition_hash = hash.clone();
     if hash.is_empty() {
         skill.status = "unknown".to_owned();
@@ -308,6 +309,7 @@ pub(super) fn get_claude_discovery(cfg: &SkillDiscoveryConfig, cwd: &str, result
         surface: ClaudePluginSurface,
         enabled: bool,
         version: String,
+        root_path: PathBuf,
         folders: Vec<PathBuf>,
     }
     let mut pending = Vec::new();
@@ -373,6 +375,7 @@ pub(super) fn get_claude_discovery(cfg: &SkillDiscoveryConfig, cwd: &str, result
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned(),
+            root_path: root_path.to_path_buf(),
             folders,
         });
     }
@@ -409,7 +412,14 @@ pub(super) fn get_claude_discovery(cfg: &SkillDiscoveryConfig, cwd: &str, result
                     "claude",
                     false,
                 );
-                add_claude_plugin_skill(result, skill, &item.key, item.surface.known, &mut inv_map);
+                add_claude_plugin_skill(
+                    result,
+                    skill,
+                    &item.key,
+                    item.surface.known,
+                    &item.root_path,
+                    &mut inv_map,
+                );
             }
         }
     }

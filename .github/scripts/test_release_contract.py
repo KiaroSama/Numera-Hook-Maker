@@ -192,9 +192,9 @@ class PreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             work = pathlib.Path(directory)
             (work / "Cargo.toml").write_text(
-                '[workspace.package]\nrust-version = "1.100.1"\n', encoding="utf-8"
+                '[workspace.package]\nrust-version = "1.101.0"\n', encoding="utf-8"
             )
-            for pin in ("1.100.1", "1.100.0"):
+            for pin in ("1.101.0", "1.100.1"):
                 (work / "rust-toolchain.toml").write_text(
                     f'[toolchain]\nchannel = "{pin}"\n', encoding="utf-8"
                 )
@@ -203,7 +203,7 @@ class PreflightTests(unittest.TestCase):
                     cwd=work,
                     capture_output=True,
                 )
-                self.assertEqual(result.returncode == 0, pin == "1.100.1")
+                self.assertEqual(result.returncode == 0, pin == "1.101.0")
 
 
 class ArchiveTests(unittest.TestCase):

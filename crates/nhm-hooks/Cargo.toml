@@ -12,6 +12,7 @@ globset.workspace = true
 hex.workspace = true
 nhm-core = { path = "../nhm-core" }
 nhm-protocol = { path = "../nhm-protocol" }
+rayon.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

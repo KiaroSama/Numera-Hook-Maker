@@ -246,14 +246,63 @@ pub(super) fn read_discovery_json(
 }
 
 pub(super) fn get_discovery_skill_hash(folder: &Path) -> String {
+    get_discovery_skill_hash_within(folder, None)
+}
+
+pub(super) fn infer_plugin_root_for_skill(folder: &Path) -> Option<&Path> {
+    let parent = folder.parent()?;
+    if parent
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("skills"))
+    {
+        parent.parent()
+    } else {
+        None
+    }
+}
+
+pub(super) fn get_discovery_skill_hash_within(
+    folder: &Path,
+    boundary_root: Option<&Path>,
+) -> String {
     let path = folder.join("SKILL.md");
     let Ok(meta) = fs::symlink_metadata(&path) else {
         return String::new();
     };
-    if meta.len() > MAX_SKILL_HASH_BYTES || is_reparse_or_symlink(&path) {
-        return String::new();
-    }
-    let Ok(bytes) = read_regular_single_link(&path, MAX_SKILL_HASH_BYTES) else {
+    let read_path = if is_reparse_or_symlink(&path) {
+        let Some(root) = boundary_root else {
+            return String::new();
+        };
+        if is_reparse_or_symlink(root) {
+            return String::new();
+        }
+        let Ok(bnd_canon) = fs::canonicalize(root) else {
+            return String::new();
+        };
+        let Ok(target_canon) = fs::canonicalize(&path) else {
+            return String::new();
+        };
+        let bnd_raw = bnd_canon.to_string_lossy();
+        let target_raw = target_canon.to_string_lossy();
+        let bnd_str = bnd_raw.strip_prefix(r"\\?\").unwrap_or(&bnd_raw);
+        let target_str = target_raw.strip_prefix(r"\\?\").unwrap_or(&target_raw);
+        if !is_path_inside(target_str, bnd_str) || is_reparse_or_symlink(&target_canon) {
+            return String::new();
+        }
+        let Ok(target_meta) = fs::symlink_metadata(&target_canon) else {
+            return String::new();
+        };
+        if !target_meta.is_file() || target_meta.len() > MAX_SKILL_HASH_BYTES {
+            return String::new();
+        }
+        target_canon
+    } else {
+        if meta.len() > MAX_SKILL_HASH_BYTES {
+            return String::new();
+        }
+        path
+    };
+    let Ok(bytes) = read_regular_single_link(&read_path, MAX_SKILL_HASH_BYTES) else {
         return String::new();
     };
     if std::str::from_utf8(&bytes).is_err() {
@@ -405,3 +454,74 @@ pub(super) fn add_discovered_skill(result: &mut SkillIndex, skill: DiscoveredSki
 #[cfg(test)]
 #[path = "../../tests/coverage_cases/skills_discovery.rs"]
 mod coverage_skills_discovery;
+
+#[cfg(test)]
+mod symlink_hash_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+
+    #[test]
+    fn skill_hash_allows_internal_symlink_and_rejects_escape() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let plugin_root = tmp.path().join("plugin-root");
+        let skill_dir = plugin_root.join("skills").join("demo");
+        let outside_dir = tmp.path().join("outside");
+        fs::create_dir_all(&skill_dir).expect("mkdir skill");
+        fs::create_dir_all(&outside_dir).expect("mkdir outside");
+
+        let real_skill = plugin_root.join("SKILL.md");
+        let content = b"---\nname: demo\ndescription: test\n---\nhello\n";
+        fs::write(&real_skill, content).expect("write root SKILL.md");
+        let outside_skill = outside_dir.join("SKILL.md");
+        fs::write(&outside_skill, b"outside secret").expect("write outside SKILL.md");
+
+        let internal_link = skill_dir.join("SKILL.md");
+        let rel_target = if cfg!(windows) {
+            Path::new(r"..\..\SKILL.md")
+        } else {
+            Path::new("../../SKILL.md")
+        };
+        if symlink_file(rel_target, &internal_link).is_err() {
+            // Unprivileged Windows host without Developer Mode cannot create symlinks.
+            return;
+        }
+        let bnd_canon = fs::canonicalize(&plugin_root).expect("canon root");
+        let target_canon = fs::canonicalize(&internal_link).expect("canon internal link");
+        let bnd_raw = bnd_canon.to_string_lossy();
+        let target_raw = target_canon.to_string_lossy();
+        let bnd_str = bnd_raw.strip_prefix(r"\\?\").unwrap_or(&bnd_raw);
+        let target_str = target_raw.strip_prefix(r"\\?\").unwrap_or(&target_raw);
+        assert!(
+            is_path_inside(target_str, bnd_str),
+            "target={target_str} not inside root={bnd_str}"
+        );
+        assert_eq!(
+            read_regular_single_link(&target_canon, MAX_SKILL_HASH_BYTES).expect("read target"),
+            content
+        );
+        assert_eq!(
+            get_discovery_skill_hash_within(&skill_dir, Some(&plugin_root)),
+            sha256_hex(content)
+        );
+        assert!(get_discovery_skill_hash(&skill_dir).is_empty());
+        assert_eq!(
+            infer_plugin_root_for_skill(&skill_dir),
+            Some(plugin_root.as_path())
+        );
+
+        let escape_dir = plugin_root.join("skills").join("escape");
+        fs::create_dir_all(&escape_dir).expect("mkdir escape");
+        let escape_link = escape_dir.join("SKILL.md");
+        symlink_file(&outside_skill, &escape_link).expect("symlink escape");
+        assert!(get_discovery_skill_hash_within(&escape_dir, Some(&plugin_root)).is_empty());
+    }
+}

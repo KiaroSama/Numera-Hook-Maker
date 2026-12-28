@@ -123,7 +123,7 @@ fn skills_catalog_contract_matches_a_usable_source_and_detects_stale_bytes() {
         ..DiscoveredSkill::default()
     };
     let path = folder.join("SKILL.md").display().to_string();
-    let digest = get_discovery_skill_hash(&folder).to_ascii_uppercase();
+    let digest = get_discovery_skill_hash_within(&folder, None).to_ascii_uppercase();
     let valid = json!({
         "name":"palette","provider":"palette@studio","sha256":digest,
         "sources":[

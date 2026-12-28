@@ -47,7 +47,9 @@ pub use local_build::{
     LocalBuildFinding, expand_semicolon_tokens, get_local_ci_operation,
     get_local_heavy_build_finding, test_local_ci_context_change, test_scoped_cargo_clean,
 };
-pub use local_consent::get_local_ci_consent;
+pub use local_consent::{
+    get_local_ci_consent, record_local_ci_consent_from_input, record_local_ci_consent_from_value,
+};
 pub use state_io::{
     get_list_setting, get_per_run_state_entries, get_per_run_state_path, get_state_fingerprint_for,
     test_should_report, write_observed_record,
@@ -158,9 +160,16 @@ fn resolve_project_root(input: &HookInput) -> String {
         .unwrap_or_default()
 }
 
-/// Executes the `Test-Run-Guard` hook for `PreToolUse` (gate) and `PostToolUse` (detector).
+/// Executes the `Test-Run-Guard` hook for `UserPromptSubmit` (consent capture),
+/// `PreToolUse` (gate), and `PostToolUse` (detector).
 pub fn execute(input: &HookInput, client: Option<ClientId>) -> HookOutput {
+    let _client_guard =
+        client.map(|c| nhm_protocol::client_override::push_hook_client_override(Some(c)));
     let event_name = input.event_name_str().trim();
+    if event_name == "UserPromptSubmit" {
+        let _ = record_local_ci_consent_from_input(input, client);
+        return silent_output("UserPromptSubmit", client);
+    }
     if event_name != "PreToolUse" && event_name != "PostToolUse" {
         return silent_output(
             if event_name.is_empty() {

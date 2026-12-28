@@ -41,7 +41,7 @@
 | [`Dependency-Version-Check`](#dependency-version-check) | قبل از تسک (SessionStart، UserPromptSubmit) + بعد از تسک (Stop، SubagentStop) | تشخیص‌دهنده / مشورتی | وابستگی قدیمی را گزارش می‌کند و تصمیم می‌خواهد |
 | [`Test-Temp-Cleanup`](#test-temp-cleanup) | قبل از تسک (SessionStart) + بعد از تسک (Stop؛ SubagentStop اختیاری) | تشخیص‌دهنده / مشورتی | پسماند را برای پاک‌سازی با مالکیت مستقل گزارش می‌کند؛ حذف نمی‌کند |
 | [`Test-Plan-Check`](#test-plan-check) | قبل از تسک (SessionStart، UserPromptSubmit) | تشخیص‌دهنده / مشورتی | ریسک سلامت آزمون را پیش از تست یا CI گزارش می‌کند |
-| [`Test-Run-Guard`](#test-run-guard) | پیش و پس از فرمان شل (`PreToolUse`، `PostToolUse`) | راهنما و محدودکننده | اجرای محلی CI، تست و ساخت را بدون اجازه رد می‌کند؛ حفاظت‌های رانر برقرارند |
+| [`Test-Run-Guard`](#test-run-guard) | پرامپت + پیش و پس از فرمان شل (`UserPromptSubmit`، `PreToolUse`، `PostToolUse`) | راهنما و محدودکننده | رضایت `::allow-local-ci` را ثبت می‌کند و اجرای محلی CI، تست و ساخت بدون اجازه را رد می‌کند |
 | [`Test-Completion-Check`](#test-completion-check) | بعد از تسک (Stop، SubagentStop) | تشخیص‌دهنده / مشورتی؛ گیت برای پردازش زنده یا نشت‌کردهٔ تأییدشده | شواهد تاریخی را گزارش می‌کند، نه موفقیت تازه |
 | [`Utf8-Encoding-Check`](#utf8-encoding-check) | قبل از تسک (SessionStart) + بعد از تسک (Stop، SubagentStop) + Git pre-push بومی | تشخیص‌دهنده / مشورتی | متن غیر UTF-8 را گزارش می‌کند؛ مرحلهٔ بومی پیش‌فرض خروجی ۰ دارد |
 | [`Docs-Freshness-Check`](#docs-freshness-check) | قبل از تسک (SessionStart) + قبل از git push (PreToolUse) + بعد از تسک (Stop) | تشخیص‌دهنده / مشورتی | بازبینی مستند tracked و تأیید وابسته به fingerprint می‌خواهد |
@@ -588,7 +588,9 @@ baseline و وضعیت گزارش با کلید پروژه و هش شناسهٔ 
 
 ## `Test-Run-Guard`
 
-‏⁧**زمان اجرا:** پیش و پس از فراخوانی ابزار (`PreToolUse` و `PostToolUse`).⁩
+**اجرا:** پرامپت و پیش و پس از فرمان شل (`UserPromptSubmit`، `PreToolUse`، `PostToolUse`؛ مهاجرت ناوگان نسخهٔ ۱۳).
+
+رویداد `UserPromptSubmit` / `PreInvocation` دستورهای `::allow-local-ci "<abs root>" <test|build|ci|all>` (حتی چند دستور در یک خط با جداکننده‌های فاصله، `,`، `;`، `&`، `&&`، `|`، `+`، `and` یا «و») را به‌ازای هر نشست و مسیر نرمال‌شده/واقعی در `TestRunGuard-consent-<hash>.json` ذخیره می‌کند و ترکیب `build` و `test` را به `ci` ارتقا می‌دهد. اگر پارس یا تطبیق رضایت شکست بخورد، یک پیام کوتاه بدون افشای راز در `stderr` نوشته می‌شود. در صورت تغییر فایل‌ها بین اجرای تست و بررسی (`projectFingerprint` کهنه)، `PostToolUse` صریح گزارش می‌دهد که فایل‌ها پس از تست تغییر کرده‌اند و نتیجه اثبات‌نشده (`UNPROVEN`) است.
 
 ‏⁧**اجرای محلی CI، تست و ساخت.** برای اجرای دستورهای شناسایی‌شده، حتی اسکریپت‌های تستِ تحت نظارت، کاربر باید در همان کار پیام `::allow-local-ci "<absolute project root>" test` را بفرستد؛ برای ساخت از `build` و برای همهٔ کارهای محلی CI در همان نوبت از `ci` استفاده کند. دستور را در همان مخزن اجرا کنید. پیام فعلی کاربر باید با متن ثبت‌شدهٔ نشست هم‌خوان باشد. پیامِ کار قبلی، متن عامل یا ابزار، مانع پرداخت و تنظیم دائمی مجوز نیستند. اجازهٔ محلی محدودیت‌های رانر، پاک‌سازی، ابزار ساخت و محیط دسکتاپ را کنار نمی‌زند. دستورهای `cargo fmt --check` و `git diff --check` همچنان بدون این اجازه در دسترس‌اند.⁩
 

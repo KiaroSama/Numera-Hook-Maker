@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-use nhm_core::paths::is_path_inside;
+use nhm_core::paths::{is_path_inside, is_path_inside_or_resolved, normalize_path};
 use nhm_core::tokens::{program_name, split_command_segments, tokenize_command};
 use nhm_protocol::client::HookInput;
 use regex::Regex;
@@ -278,6 +278,7 @@ pub fn expand_semicolon_tokens(tokens: &[String]) -> Vec<String> {
 
 fn get_local_heavy_build_segment(
     segment: &[String],
+    project_root: &str,
     headed_approved: bool,
     extra_fragments: &[String],
     depth: usize,
@@ -347,10 +348,7 @@ fn get_local_heavy_build_segment(
     let prog = program_name(&segment[idx]);
     let argv = &segment[idx + 1..];
     let command_tokens = &segment[idx..];
-    if argv
-        .iter()
-        .any(|a| RE_SCOPING_FLAG.as_ref().is_some_and(|re| re.is_match(a)))
-    {
+    if scoping_flag_leaves_project(argv, project_root) {
         scoped = false;
     }
 
@@ -374,6 +372,7 @@ fn get_local_heavy_build_segment(
                 }
                 for mut hit in get_local_heavy_build_segment(
                     &part,
+                    project_root,
                     headed_approved,
                     extra_fragments,
                     depth + 1,
@@ -546,6 +545,58 @@ fn get_local_heavy_build_segment(
     }]
 }
 
+fn scoping_flag_leaves_project(argv: &[String], project_root: &str) -> bool {
+    let Some(re) = RE_SCOPING_FLAG.as_ref() else {
+        return false;
+    };
+    let mut i = 0usize;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "--" {
+            break;
+        }
+        if !re.is_match(arg) {
+            i += 1;
+            continue;
+        }
+        if project_root.trim().is_empty() {
+            return true;
+        }
+        let val = if let Some((_, rhs)) = arg.split_once('=') {
+            rhs
+        } else if i + 1 < argv.len() {
+            i += 1;
+            argv[i].as_str()
+        } else {
+            return true;
+        };
+        let raw = val.trim_matches(|c| c == '"' || c == '\'').trim();
+        if raw.is_empty() || raw.contains('$') || raw.contains('%') || raw.contains('`') {
+            return true;
+        }
+        let b = raw.as_bytes();
+        let is_abs = Path::new(raw).is_absolute()
+            || (b.len() >= 3
+                && b[0].is_ascii_alphabetic()
+                && b[1] == b':'
+                && (b[2] == b'\\' || b[2] == b'/'));
+        let resolved = if is_abs {
+            raw.to_owned()
+        } else {
+            Path::new(project_root)
+                .join(raw)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let norm_resolved = normalize_path(&resolved);
+        if norm_resolved.is_empty() || !is_path_inside_or_resolved(&norm_resolved, project_root) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn segment_leaves_project_scope(segment: &[String], project_root: &str) -> bool {
     if !test_local_ci_context_change(segment) {
         return false;
@@ -624,8 +675,13 @@ pub fn get_local_heavy_build_finding(
         if segment_leaves_project_scope(&segment, project_root) {
             scoped = false;
         }
-        for mut hit in get_local_heavy_build_segment(&segment, headed_approved, extra_fragments, 0)
-        {
+        for mut hit in get_local_heavy_build_segment(
+            &segment,
+            project_root,
+            headed_approved,
+            extra_fragments,
+            0,
+        ) {
             if !hit.allow_bypass {
                 hit.reason = match hit.kind {
                     "desktop-headed" => "Use agent-desktop Cross-platform Headless (semantic_api). Never switch to --headed after POLICY_DENIED or ACTION_NOT_SUPPORTED. Headed mode needs explicit user approval.".to_owned(),

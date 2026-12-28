@@ -127,6 +127,14 @@ pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
     }) {
         result = Some(newest.doc.clone());
         result_age_minutes = newest.age_minutes;
+    } else if let Some(stale_fp_match) = result_entries.iter().find(|entry| {
+        !this_run_id.is_empty()
+            && val_str(&entry.doc, "runId") == this_run_id
+            && !this_cmd_fp.is_empty()
+            && val_str(&entry.doc, "commandFingerprint") == this_cmd_fp
+    }) {
+        result = Some(stale_fp_match.doc.clone());
+        result_age_minutes = stale_fp_match.age_minutes;
     }
 
     let identity_matches = match (&observed, &result) {
@@ -191,7 +199,17 @@ pub(crate) fn handle_post_tool_use(ctx: &GuardRunContext<'_>) -> HookOutput {
         } else if result.is_none() {
             "guarded receipt absent".to_owned()
         } else if !identity_matches {
-            "receipt run/command/state differs; outcome UNPROVEN".to_owned()
+            let only_state_changed = result.as_ref().is_some_and(|res_doc| {
+                !this_run_id.is_empty()
+                    && val_str(res_doc, "runId") == this_run_id
+                    && val_str(res_doc, "commandFingerprint") == this_cmd_fp
+                    && val_str(res_doc, "projectFingerprint") != state_fp
+            });
+            if only_state_changed {
+                "files changed since test run (stale projectFingerprint)".to_owned()
+            } else {
+                "receipt run/command/state differs".to_owned()
+            }
         } else {
             format!("stale receipt ({}m old)", result_age_minutes.round() as i64)
         };

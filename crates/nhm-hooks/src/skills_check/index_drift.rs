@@ -16,7 +16,8 @@ use walkdir::WalkDir;
 
 use super::codex_discovery::invoke_skill_discovery;
 use super::discovery_core::{
-    SKILL_INDEX_VERSION, convert_to_skill_index_field, get_discovery_skill_hash, get_skill_identity,
+    SKILL_INDEX_VERSION, convert_to_skill_index_field, get_discovery_skill_hash_within,
+    get_skill_identity, infer_plugin_root_for_skill,
 };
 use super::{DiscoveredSkill, LibrarySkill, SkillDiscoveryConfig, SkillIndex};
 
@@ -98,85 +99,143 @@ pub(super) fn read_skill_index(inp: &IndexBuildInputs<'_>) -> Option<SkillIndex>
     }
 
     let clock = Instant::now();
-    for sk in &out.plugin {
-        if clock.elapsed().as_secs_f64() > 2.0 {
-            return None;
-        }
-        if !sk.definition_hash.is_empty()
-            && get_discovery_skill_hash(Path::new(&sk.path)) != sk.definition_hash
-        {
-            return None;
-        }
+    let valid = {
+        use rayon::prelude::*;
+        out.plugin.par_iter().all(|sk| {
+            if clock.elapsed().as_secs_f64() > 3.0 {
+                return false;
+            }
+            sk.definition_hash.is_empty()
+                || get_discovery_skill_hash_within(
+                    Path::new(&sk.path),
+                    infer_plugin_root_for_skill(Path::new(&sk.path)),
+                ) == sk.definition_hash
+        })
+    };
+    if !valid {
+        return None;
     }
     Some(out)
 }
 
 pub(super) fn build_skill_index(inp: &IndexBuildInputs<'_>) -> SkillIndex {
-    let mut cache_walk: Vec<DiscoveredSkill> = Vec::new();
     let max_plugin = 600usize;
     let max_library = 4000usize;
 
-    if inp.has_plugin_root {
-        let proot = Path::new(inp.plugin_root);
-        'outer: for entry in WalkDir::new(proot)
-            .min_depth(4)
-            .max_depth(4)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if !entry.file_type().is_dir() || entry.file_name() != "skills" {
-                continue;
-            }
-            let sdir = entry.path();
-            if sdir
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .contains(".disabled-by-policy")
-            {
-                continue;
-            }
-            let plugin_name = sdir
-                .parent()
-                .and_then(Path::parent)
-                .and_then(Path::file_name)
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if plugin_name.is_empty() {
-                continue;
-            }
-            if let Ok(rd) = fs::read_dir(sdir) {
-                for child in rd.filter_map(Result::ok) {
-                    let dp = child.path();
-                    if !dp.is_dir() || is_reparse_or_symlink(&dp) {
+    let (mut cache_walk, discovered, mut library): (
+        Vec<DiscoveredSkill>,
+        SkillIndex,
+        Vec<LibrarySkill>,
+    ) = std::thread::scope(|scope| {
+        let h_cache = scope.spawn(|| {
+            let mut items: Vec<DiscoveredSkill> = Vec::new();
+            if inp.has_plugin_root {
+                let proot = Path::new(inp.plugin_root);
+                'outer: for entry in WalkDir::new(proot)
+                    .min_depth(4)
+                    .max_depth(4)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                {
+                    if !entry.file_type().is_dir() || entry.file_name() != "skills" {
                         continue;
                     }
-                    let leaf = child.file_name().to_string_lossy().into_owned();
-                    if leaf == ".disabled-by-policy" {
+                    let sdir = entry.path();
+                    if sdir
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .contains(".disabled-by-policy")
+                    {
                         continue;
                     }
-                    let id = get_skill_identity(&dp.join("SKILL.md"), 4096);
-                    cache_walk.push(DiscoveredSkill {
-                        plugin: plugin_name.clone(),
-                        leaf,
-                        name: id.name,
-                        description: id.description,
-                        path: dp.to_string_lossy().into_owned(),
-                        source: "cache-walk".to_owned(),
-                        version: String::new(),
-                        status: "unknown".to_owned(),
-                        explicit: if id.explicit { "1" } else { "0" }.to_owned(),
-                        ..Default::default()
-                    });
-                    if cache_walk.len() >= max_plugin {
-                        break 'outer;
+                    let plugin_name = sdir
+                        .parent()
+                        .and_then(Path::parent)
+                        .and_then(Path::file_name)
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if plugin_name.is_empty() {
+                        continue;
+                    }
+                    if let Ok(rd) = fs::read_dir(sdir) {
+                        for child in rd.filter_map(Result::ok) {
+                            let dp = child.path();
+                            if !dp.is_dir() || is_reparse_or_symlink(&dp) {
+                                continue;
+                            }
+                            let leaf = child.file_name().to_string_lossy().into_owned();
+                            if leaf == ".disabled-by-policy" {
+                                continue;
+                            }
+                            let id = get_skill_identity(&dp.join("SKILL.md"), 4096);
+                            items.push(DiscoveredSkill {
+                                plugin: plugin_name.clone(),
+                                leaf,
+                                name: id.name,
+                                description: id.description,
+                                path: dp.to_string_lossy().into_owned(),
+                                source: "cache-walk".to_owned(),
+                                version: String::new(),
+                                status: "unknown".to_owned(),
+                                explicit: if id.explicit { "1" } else { "0" }.to_owned(),
+                                ..Default::default()
+                            });
+                            if items.len() >= max_plugin {
+                                break 'outer;
+                            }
+                        }
                     }
                 }
             }
-        }
-    }
+            items
+        });
+        let h_disc = scope.spawn(|| invoke_skill_discovery(inp.discovery, inp.cwd));
+        let h_lib = scope.spawn(|| {
+            let mut skill_files = Vec::new();
+            if inp.has_library {
+                for entry in WalkDir::new(inp.library_dir)
+                    .max_depth(3)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                {
+                    if entry.file_type().is_file() && entry.file_name() == "SKILL.md" {
+                        skill_files.push(entry.into_path());
+                        if skill_files.len() >= max_library {
+                            break;
+                        }
+                    }
+                }
+            }
+            use rayon::prelude::*;
+            skill_files
+                .par_iter()
+                .filter_map(|p| {
+                    let dir = p.parent()?;
+                    let leaf = dir
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let id = get_skill_identity(p, 4096);
+                    Some(LibrarySkill {
+                        leaf,
+                        name: id.name,
+                        description: id.description,
+                        path: dir.to_string_lossy().into_owned(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        (
+            h_cache.join().unwrap_or_default(),
+            h_disc.join().unwrap_or_default(),
+            h_lib.join().unwrap_or_default(),
+        )
+    });
+    cache_walk.sort_by(|a, b| a.path.cmp(&b.path));
+    library.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let discovered = invoke_skill_discovery(inp.discovery, inp.cwd);
     let auth_paths: HashSet<String> = discovered
         .plugin
         .iter()
@@ -197,36 +256,6 @@ pub(super) fn build_skill_index(inp: &IndexBuildInputs<'_>) -> SkillIndex {
         );
         if seen.insert(ik) {
             plugin.push(s);
-        }
-    }
-
-    let mut library: Vec<LibrarySkill> = Vec::new();
-    if inp.has_library {
-        for entry in WalkDir::new(inp.library_dir)
-            .max_depth(3)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if entry.file_type().is_file() && entry.file_name() == "SKILL.md" {
-                let Some(dir) = entry.path().parent() else {
-                    continue;
-                };
-                let leaf = dir
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let id = get_skill_identity(entry.path(), 4096);
-                library.push(LibrarySkill {
-                    leaf,
-                    name: id.name,
-                    description: id.description,
-                    path: dir.to_string_lossy().into_owned(),
-                });
-                if library.len() >= max_library {
-                    break;
-                }
-            }
         }
     }
 
@@ -472,7 +501,11 @@ fn test_skill_catalogue_contract(skill: &DiscoveredSkill, record: &Value, client
             if !hex_re.as_ref().is_some_and(|r| r.is_match(expected)) {
                 continue;
             }
-            let actual = get_discovery_skill_hash(Path::new(&skill.path));
+            let skill_path = Path::new(&skill.path);
+            let actual = get_discovery_skill_hash_within(
+                skill_path,
+                infer_plugin_root_for_skill(skill_path),
+            );
             if actual.is_empty() || actual != expected.to_ascii_lowercase() {
                 continue;
             }
